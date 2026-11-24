@@ -45,6 +45,11 @@ private:
     int testSeqSeen_ = 0;    // só a thread de áudio
     int testPos_ = 1 << 30;  // só a thread de áudio
     bool onlyCue_ = false;   // ouvir só click e guia (banda e pad zerados)
+    bool exclusive_ = true;          // preferir WASAPI exclusivo (salvo no config)
+    bool exclusiveActive_ = false;   // o que de fato abriu
+    double periodNs_ = 1e7;          // período do buffer (escrito antes de iniciar a placa)
+    int64_t lastCbNs_ = 0;           // só a thread de áudio
+    std::atomic<int> lateCallbacks_{0};
     bool monoWindows_ = false;
     double monoCheckedAt_ = -10;
     void checkWindowsMono();
