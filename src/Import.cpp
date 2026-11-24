@@ -170,7 +170,8 @@ ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, d
             std::nth_element(d.begin(), d.begin() + std::ptrdiff_t(d.size() / 2), d.end());
             const size_t period = d[d.size() / 2];
             if (period >= 2 && period <= 7) {
-                out.beatsPerBar = int(period);
+                // Acento a cada 2 tempos quase sempre é 4/4 com o tempo 3 acentuado (2/4 é raro em VS); o usuário pode corrigir no .palco.
+                out.beatsPerBar = period == 2 ? 4 : int(period);
                 // primeiro tempo 1: o primeiro click forte, recuando compassos inteiros
                 size_t first = strong.front();
                 while (first >= period) first -= period;
