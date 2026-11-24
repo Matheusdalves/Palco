@@ -17,7 +17,15 @@ que depois será usado pela interface (Flutter) em iOS, Android, macOS e Windows
 - Leitura de WAV, FLAC e MP3, com conversão de taxa de amostragem.
 - Drivers via miniaudio: Core Audio (Mac/iOS), WASAPI (Windows), AAudio (Android), ALSA/Pulse (Linux).
 
-Ainda não tem: setlist com transições, troca de tom/andamento, MIDI, ASIO e interface gráfica.
+- Setlist com transições entre músicas:
+  - **parar**: para no fim e deixa a próxima preparada;
+  - **automático**: emenda na próxima, com contagem de click no intervalo;
+  - **crossfade**: começa a próxima antes do fim, com fade cruzado.
+- Pad contínuo que segue o tom de cada música e não para entre elas.
+- Controle por MIDI (pedaleiras, teclados): program change escolhe a música,
+  notas pulam seções, CC de pedal toca/pausa. O mapa é configurável.
+
+Ainda não tem: troca de tom/andamento, ASIO e interface gráfica.
 
 ## Compilar
 
@@ -44,9 +52,38 @@ ctest --test-dir build -C Release --output-on-failure
 
 No Windows os executáveis ficam em `build\Release\`.
 
+Com `--demo` toca uma setlist de 3 músicas sintetizadas (em E, A e D), com
+crossfade da 1ª para a 2ª e contagem automática da 2ª para a 3ª.
+
 Comandos durante a execução: `p` tocar/pausar, `j 3` pular para a seção 3 no
 próximo compasso, `jn 3` pular agora, `l` loop, `e` parar no fim da seção,
-`m 1` mutar stem 1, `v 1 0.5` volume do click, `r 0 3 4` banda nas saídas 3 e 4, `q` sair.
+`n`/`b` próxima/anterior música, `g 2` ir para a música 2, `pad` liga o pad,
+`m 1` mutar stem 1, `v 1 0.5` volume do click, `r 0 3 4` banda nas saídas 3 e 4,
+`s` status, `q` sair.
+
+## Setlist
+
+Um arquivo `.setlist` lista as músicas e a transição de cada uma para a próxima
+(veja `examples/culto.setlist`):
+
+```
+title Culto de domingo
+song luz-da-manha/musica.palco crossfade 4
+song rio-de-graca/musica.palco auto 2
+song ao-teu-altar/musica.palco stop
+```
+
+`./build/palco_play examples/culto.setlist --outputs 4`
+
+## MIDI
+
+`palco_play --list` mostra também as entradas MIDI. Para usar a porta 0:
+`./build/palco_play --demo --midi 0`
+
+Mapa padrão: program change N vai para a música N+1; nota 36 (C1) toca/pausa;
+37/38 próxima/anterior; 39 loop; 40 parar no fim da seção; 41 pad; notas 48 a 59
+(C2 a B2) pulam para as seções 1 a 12 no próximo compasso; CC 64 (sustain)
+toca/pausa. Para outro mapa: `--midi-map examples/pedaleira.midimap`.
 
 ## Usar seus próprios stems
 
@@ -56,6 +93,7 @@ Crie um arquivo `.palco` na mesma pasta dos stems:
 title Minha Música
 bpm 72
 beats 4
+key E
 section Intro 1 4
 section Verso 5 8
 section Refrao 13 8
@@ -76,3 +114,4 @@ E rode `./build/palco_play minha-musica.palco --outputs 4`.
 ## Licenças de terceiros
 
 miniaudio (domínio público / MIT-0), em `third_party/miniaudio`.
+RtMidi 6.0.0 (licença tipo MIT), em `third_party/rtmidi`.

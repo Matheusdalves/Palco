@@ -10,6 +10,7 @@ namespace palco {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr int64_t kNever = std::numeric_limits<int64_t>::max();
+constexpr double kPadFadeSeconds = 1.5;
 }  // namespace
 
 Engine::Engine(const EngineConfig& config) : config_(config) {
@@ -19,7 +20,7 @@ Engine::Engine(const EngineConfig& config) : config_(config) {
     busBuffers_.assign(size_t(kNumBuses) * 2 * size_t(config_.maxBlockSize), 0.0f);
     scratch_.assign(size_t(config_.numOutputs) * size_t(config_.maxBlockSize), 0.0f);
     scratchPtrs_.resize(size_t(config_.numOutputs));
-    for (int o = 0; o < config_.numOutputs; ++o) scratchPtrs_[o] = scratch_.data() + size_t(o) * config_.maxBlockSize;
+    for (int o = 0; o < config_.numOutputs; ++o) scratchPtrs_[size_t(o)] = scratch_.data() + size_t(o) * size_t(config_.maxBlockSize);
     for (int b = 0; b < kNumBuses; ++b) busGain_[b] = busGainCurrent_[b] = 1.0f;
     applyDefaultRouting();
 }
@@ -27,8 +28,8 @@ Engine::Engine(const EngineConfig& config) : config_(config) {
 Engine::~Engine() {
     Command c;
     while (commands_.pop(c))
-        if (c.type == CmdType::SetSong) delete c.song;
-    delete song_;
+        if (c.type == CmdType::SetSetlist) delete c.setlist;
+    delete setlist_;
     collectGarbage();
 }
 
@@ -40,8 +41,8 @@ Engine::~Engine() {
 void Engine::applyDefaultRouting() {
     std::fill(matrix_.begin(), matrix_.end(), 0.0f);
     const int n = config_.numOutputs;
-    auto mono = [&](int bus, int out) { route(bus, 0, out) = 0.5f; route(bus, 1, out) = 0.5f; };
-    auto stereo = [&](int bus, int l, int r) { route(bus, 0, l) = 1.0f; route(bus, 1, r) = 1.0f; };
+    auto mono = [&](int b, int out) { route(b, 0, out) = 0.5f; route(b, 1, out) = 0.5f; };
+    auto stereo = [&](int b, int l, int r) { route(b, 0, l) = 1.0f; route(b, 1, r) = 1.0f; };
     if (n >= 4) {
         stereo(BusBand, 0, 1);
         stereo(BusPad, 0, 1);
@@ -59,91 +60,175 @@ void Engine::applyDefaultRouting() {
     }
 }
 
-// ---------------- Thread de controle ----------------
+// ---------------- Controle ----------------
+
+bool Engine::send(const Command& c) {
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    return commands_.push(c);
+}
+
+bool Engine::setSetlist(std::vector<std::unique_ptr<Song>> songs, std::vector<Transition> transitions) {
+    auto list = std::make_unique<Setlist>();
+    for (auto& s : songs)
+        if (s) {
+            s->finalize();
+            list->songs.push_back(std::move(s));
+        }
+    list->transitions = std::move(transitions);
+    Command c;
+    c.type = CmdType::SetSetlist;
+    c.setlist = list.get();
+    if (!send(c)) return false;
+    list.release();
+    return true;
+}
 
 bool Engine::setSong(std::unique_ptr<Song> song) {
     if (!song) return false;
-    song->finalize();
-    Command c;
-    c.type = CmdType::SetSong;
-    c.song = song.get();
-    if (!send(c)) return false;
-    song.release();
-    return true;
+    std::vector<std::unique_ptr<Song>> v;
+    v.push_back(std::move(song));
+    return setSetlist(std::move(v));
 }
+
 bool Engine::play() { Command c; c.type = CmdType::Play; return send(c); }
 bool Engine::pause() { Command c; c.type = CmdType::Pause; return send(c); }
 bool Engine::seek(int64_t frame) { Command c; c.type = CmdType::Seek; c.frame = frame; return send(c); }
+bool Engine::goToSong(int i) { Command c; c.type = CmdType::GoToSong; c.a = i; return send(c); }
+bool Engine::nextSong() { Command c; c.type = CmdType::StepSong; c.a = 1; return send(c); }
+bool Engine::previousSong() { Command c; c.type = CmdType::StepSong; c.a = -1; return send(c); }
 bool Engine::jumpToSection(int s, Quantize q) { Command c; c.type = CmdType::Jump; c.a = s; c.quantize = q; return send(c); }
 bool Engine::setLoopSection(bool e) { Command c; c.type = CmdType::Loop; c.a = e; return send(c); }
 bool Engine::setStopAtSectionEnd(bool e) { Command c; c.type = CmdType::StopAtEnd; c.a = e; return send(c); }
+bool Engine::setPadEnabled(bool e) { Command c; c.type = CmdType::Pad; c.a = e; return send(c); }
 bool Engine::setStemGain(int s, float g) { Command c; c.type = CmdType::StemGain; c.a = s; c.value = g; return send(c); }
 bool Engine::setStemMute(int s, bool m) { Command c; c.type = CmdType::StemMute; c.a = s; c.b = m; return send(c); }
 bool Engine::setBusGain(int b, float g) { Command c; c.type = CmdType::BusGain; c.a = b; c.value = g; return send(c); }
-bool Engine::setRoute(int bus, int ch, int out, float g) {
-    Command c; c.type = CmdType::Route; c.a = bus; c.b = ch; c.c = out; c.value = g; return send(c);
+bool Engine::setRoute(int b, int ch, int out, float g) {
+    Command c; c.type = CmdType::Route; c.a = b; c.b = ch; c.c = out; c.value = g; return send(c);
 }
-bool Engine::clearRoutes(int bus) { Command c; c.type = CmdType::ClearRoutes; c.a = bus; return send(c); }
-bool Engine::routeStereo(int bus, int l, int r) {
-    return clearRoutes(bus) && setRoute(bus, 0, l, 1.0f) && setRoute(bus, 1, r, 1.0f);
+bool Engine::clearRoutes(int b) { Command c; c.type = CmdType::ClearRoutes; c.a = b; return send(c); }
+bool Engine::routeStereo(int b, int l, int r) {
+    return clearRoutes(b) && setRoute(b, 0, l, 1.0f) && setRoute(b, 1, r, 1.0f);
 }
-bool Engine::routeMono(int bus, int out) {
-    return clearRoutes(bus) && setRoute(bus, 0, out, 0.5f) && setRoute(bus, 1, out, 0.5f);
+bool Engine::routeMono(int b, int out) {
+    return clearRoutes(b) && setRoute(b, 0, out, 0.5f) && setRoute(b, 1, out, 0.5f);
 }
 
 void Engine::collectGarbage() {
-    Song* s = nullptr;
+    Setlist* s = nullptr;
     while (retired_.pop(s)) delete s;
 }
 
 // ---------------- Thread de áudio ----------------
 
+void Engine::loadIntoMain(int index, int64_t startPos) {
+    main_ = Deck{};
+    main_.song = setlist_->songs[size_t(index)].get();
+    main_.index = index;
+    main_.pos = startPos;
+    main_.active = true;
+    loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
+
+    // Pad acompanha o tom da nova música.
+    const int key = main_.song->key >= 0 ? main_.song->key : 0;
+    PadVoice& cur = padVoices_[padCurrent_];
+    if (cur.key != key) {
+        if (cur.gain == 0.0f && cur.target == 0.0f) {
+            cur.key = key;
+            cur.target = padEnabled_ ? 1.0f : 0.0f;
+        } else {
+            cur.target = 0.0f;
+            padCurrent_ = 1 - padCurrent_;
+            PadVoice& nv = padVoices_[padCurrent_];
+            nv = PadVoice{};
+            nv.key = key;
+            nv.target = padEnabled_ ? 1.0f : 0.0f;
+        }
+    }
+}
+
+void Engine::startCrossfade(int index, double seconds) {
+    const float frames = float(std::max(1.0, seconds * config_.sampleRate));
+    out_ = main_;
+    out_.fadeStep = -out_.fade / frames;
+    loadIntoMain(index, 0);
+    main_.fade = 0.0f;
+    main_.fadeStep = 1.0f / frames;
+}
+
+// Troca de música com o transporte rodando, respeitando a transição da atual.
+void Engine::changeSong(int index, bool keepPlaying) {
+    const Transition t = setlist_->transitionAfter(main_.index);
+    if (keepPlaying && t.mode == TransitionMode::Crossfade && main_.song) {
+        startCrossfade(index, t.crossfadeSeconds);
+    } else if (keepPlaying && t.mode == TransitionMode::AutoAdvance) {
+        out_.active = false;
+        loadIntoMain(index, -std::llround(t.gapSeconds * config_.sampleRate));
+    } else {
+        out_.active = false;
+        loadIntoMain(index, 0);
+    }
+}
+
 void Engine::applyCommand(const Command& c) {
+    const int numSongs = setlist_ ? int(setlist_->songs.size()) : 0;
+    Song* song = main_.song;
     switch (c.type) {
-        case CmdType::SetSong:
-            if (song_ && !retired_.push(song_)) {
-                // Fila de descarte cheia: melhor vazar do que alocar/liberar aqui.
+        case CmdType::SetSetlist:
+            if (setlist_ && !retired_.push(setlist_)) {
+                // Fila de descarte cheia: melhor vazar do que liberar memória aqui.
             }
-            song_ = c.song;
-            pos_ = 0;
+            setlist_ = c.setlist;
+            main_ = Deck{};
+            out_ = Deck{};
             playing_ = loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
+            if (!setlist_->songs.empty()) loadIntoMain(0, 0);
             break;
-        case CmdType::Play: playing_ = song_ != nullptr; break;
+        case CmdType::Play: playing_ = song != nullptr; break;
         case CmdType::Pause: playing_ = false; break;
         case CmdType::Seek:
-            pos_ = std::max<int64_t>(0, c.frame);
+            main_.pos = std::max<int64_t>(0, c.frame);
             jumpPending_ = false;
             break;
+        case CmdType::GoToSong:
+        case CmdType::StepSong: {
+            const int target = c.type == CmdType::GoToSong ? c.a : main_.index + c.a;
+            if (target < 0 || target >= numSongs) break;
+            if (playing_) changeSong(target, true);
+            else { out_.active = false; loadIntoMain(target, 0); }
+            break;
+        }
         case CmdType::Jump: {
-            if (!song_ || c.a < 0 || c.a >= int(song_->sections.size())) break;
-            const int64_t target = song_->sectionStart(c.a);
-            int64_t at = pos_;
-            if (playing_) {
-                const double fpb = song_->framesPerBeat();
+            if (!song || c.a < 0 || c.a >= int(song->sections.size())) break;
+            const int64_t pos = main_.pos;
+            const int64_t target = song->sectionStart(c.a);
+            int64_t at = pos;
+            if (playing_ && pos >= 0) {
+                const double fpb = song->framesPerBeat();
                 switch (c.quantize) {
-                    case Quantize::Immediate: at = pos_; break;
+                    case Quantize::Immediate: break;
                     case Quantize::NextBeat: {
-                        int64_t k = int64_t(std::floor(double(pos_) / fpb)) + 1;
-                        while (song_->beatToFrame(k - 1) > pos_) --k;
-                        at = song_->beatToFrame(k);
+                        int64_t k = int64_t(std::floor(double(pos) / fpb)) + 1;
+                        while (song->beatToFrame(k - 1) > pos) --k;
+                        at = song->beatToFrame(k);
                         break;
                     }
                     case Quantize::NextBar: {
-                        const int bpb = song_->beatsPerBar;
-                        int64_t bar = int64_t(std::floor(double(pos_) / (fpb * bpb))) + 1;
-                        while (song_->beatToFrame((bar - 1) * bpb) > pos_) --bar;
-                        at = song_->beatToFrame(bar * bpb);
+                        const int bpb = song->beatsPerBar;
+                        int64_t bar = int64_t(std::floor(double(pos) / (fpb * bpb))) + 1;
+                        while (song->beatToFrame((bar - 1) * bpb) > pos) --bar;
+                        at = song->beatToFrame(bar * bpb);
                         break;
                     }
                     case Quantize::SectionEnd: {
-                        const int s = song_->sectionAt(pos_);
-                        at = s >= 0 ? song_->sectionEnd(s) : pos_;
+                        const int s = song->sectionAt(pos);
+                        at = s >= 0 ? song->sectionEnd(s) : pos;
                         break;
                     }
                 }
             }
-            if (!playing_ || at <= pos_) {
-                pos_ = target;
+            if (!playing_ || at <= pos) {
+                main_.pos = target;
                 jumpPending_ = false;
             } else {
                 jumpPending_ = true;
@@ -154,11 +239,18 @@ void Engine::applyCommand(const Command& c) {
         }
         case CmdType::Loop: loopSection_ = c.a != 0; break;
         case CmdType::StopAtEnd: stopAtSectionEnd_ = c.a != 0; break;
+        case CmdType::Pad: {
+            padEnabled_ = c.a != 0;
+            PadVoice& v = padVoices_[padCurrent_];
+            if (v.key < 0) v.key = (song && song->key >= 0) ? song->key : 0;
+            v.target = padEnabled_ ? 1.0f : 0.0f;
+            break;
+        }
         case CmdType::StemGain:
-            if (song_ && c.a >= 0 && c.a < int(song_->stems.size())) song_->stems[c.a].gain = std::max(0.0f, c.value);
+            if (song && c.a >= 0 && c.a < int(song->stems.size())) song->stems[size_t(c.a)].gain = std::max(0.0f, c.value);
             break;
         case CmdType::StemMute:
-            if (song_ && c.a >= 0 && c.a < int(song_->stems.size())) song_->stems[c.a].muted = c.b != 0;
+            if (song && c.a >= 0 && c.a < int(song->stems.size())) song->stems[size_t(c.a)].muted = c.b != 0;
             break;
         case CmdType::BusGain:
             if (c.a >= 0 && c.a < kNumBuses) busGain_[c.a] = std::max(0.0f, c.value);
@@ -176,24 +268,30 @@ void Engine::applyCommand(const Command& c) {
 }
 
 Engine::Boundary Engine::nextBoundary() const {
+    const Song* song = main_.song;
+    const int64_t pos = main_.pos;
     Boundary best{kNever, Event::None};
     auto consider = [&](int64_t f, Event e) {
         if (f < best.frame) best = {f, e};  // empate: vence quem foi considerado primeiro
     };
     if (jumpPending_) consider(jumpAt_, Event::Jump);
-    const int s = song_->sectionAt(pos_);
+    const int s = pos >= 0 ? song->sectionAt(pos) : -1;
     if (s >= 0) {
-        if (stopAtSectionEnd_) consider(song_->sectionEnd(s), Event::StopAtEnd);
-        if (loopSection_) consider(song_->sectionEnd(s), Event::Loop);
+        if (stopAtSectionEnd_) consider(song->sectionEnd(s), Event::StopAtEnd);
+        if (loopSection_) consider(song->sectionEnd(s), Event::Loop);
     }
-    consider(song_->lengthFrames, Event::SongEnd);
+    const int next = main_.index + 1;
+    const Transition t = setlist_->transitionAfter(main_.index);
+    if (t.mode == TransitionMode::Crossfade && next < int(setlist_->songs.size()))
+        consider(song->lengthFrames - std::llround(t.crossfadeSeconds * config_.sampleRate), Event::CrossfadeStart);
+    consider(song->lengthFrames, Event::SongEnd);
     return best;
 }
 
 void Engine::handleEvent(Event e) {
     switch (e) {
         case Event::Jump:
-            pos_ = jumpTarget_;
+            main_.pos = jumpTarget_;
             jumpPending_ = false;
             break;
         case Event::StopAtEnd:
@@ -201,35 +299,52 @@ void Engine::handleEvent(Event e) {
             stopAtSectionEnd_ = false;
             break;
         case Event::Loop: {
-            const int s = song_->sectionAt(pos_ - 1);
-            if (s >= 0) pos_ = song_->sectionStart(s);
+            const int s = main_.song->sectionAt(main_.pos - 1);
+            if (s >= 0) main_.pos = main_.song->sectionStart(s);
             break;
         }
-        case Event::SongEnd: playing_ = false; break;
+        case Event::CrossfadeStart:
+            startCrossfade(main_.index + 1, setlist_->transitionAfter(main_.index).crossfadeSeconds);
+            break;
+        case Event::SongEnd: {
+            const int next = main_.index + 1;
+            if (next >= int(setlist_->songs.size())) {
+                playing_ = false;  // fim da setlist
+                break;
+            }
+            const Transition t = setlist_->transitionAfter(main_.index);
+            if (t.mode == TransitionMode::Stop) {
+                loadIntoMain(next, 0);
+                playing_ = false;
+            } else if (t.mode == TransitionMode::AutoAdvance) {
+                loadIntoMain(next, -std::llround(t.gapSeconds * config_.sampleRate));
+            } else {
+                loadIntoMain(next, 0);  // crossfade que não chegou a começar
+            }
+            break;
+        }
         case Event::None: break;
     }
 }
 
-void Engine::renderSegment(int offset, int n) {
-    const int maxB = config_.maxBlockSize;
-    auto busPtr = [&](int bus, int ch) { return busBuffers_.data() + (size_t(bus) * 2 + size_t(ch)) * maxB + offset; };
-
-    // Stems
-    for (auto& stem : song_->stems) {
+void Engine::renderDeck(Deck& d, int offset, int n) {
+    for (auto& stem : d.song->stems) {
         const float target = stem.muted ? 0.0f : stem.gain;
         const float start = stem.currentGain;
         stem.currentGain = target;
         if (start == 0.0f && target == 0.0f) continue;
-        const int bus = (stem.bus >= 0 && stem.bus < kNumBuses) ? stem.bus : BusBand;
-        float* L = busPtr(bus, 0);
-        float* R = busPtr(bus, 1);
+        const int b = (stem.bus >= 0 && stem.bus < kNumBuses) ? stem.bus : BusBand;
+        float* L = bus(b, 0) + offset;
+        float* R = bus(b, 1) + offset;
         const int64_t len = stem.numFrames();
         const float step = (target - start) / float(n);
         const float* data = stem.samples.data();
         for (int i = 0; i < n; ++i) {
-            const int64_t f = pos_ + i;
+            const int64_t f = d.pos + i;
+            if (f < 0) continue;
             if (f >= len) break;
-            const float g = start + step * float(i + 1);
+            const float fade = std::clamp(d.fade + d.fadeStep * float(i + 1), 0.0f, 1.0f);
+            const float g = (start + step * float(i + 1)) * fade;
             if (stem.numChannels == 1) {
                 const float v = data[f] * g;
                 L[i] += v;
@@ -240,27 +355,60 @@ void Engine::renderSegment(int offset, int n) {
             }
         }
     }
+}
 
-    // Click: senoide curta com decaimento; acento (tom mais agudo) no tempo 1.
-    {
-        float* L = busPtr(BusClick, 0);
-        float* R = busPtr(BusClick, 1);
-        const double fpb = song_->framesPerBeat();
-        const double sr = song_->sampleRate;
-        const int64_t clickLen = int64_t(sr * 0.04);
+// Click: senoide curta com decaimento; acento (tom mais agudo) no tempo 1.
+// Também soa antes da música começar (posição negativa) como contagem.
+void Engine::renderClick(int offset, int n) {
+    const Song* song = main_.song;
+    float* L = bus(BusClick, 0) + offset;
+    float* R = bus(BusClick, 1) + offset;
+    const double fpb = song->framesPerBeat();
+    const double sr = song->sampleRate;
+    const int64_t clickLen = int64_t(sr * 0.04);
+    for (int i = 0; i < n; ++i) {
+        const int64_t f = main_.pos + i;
+        if (f >= song->lengthFrames) break;
+        int64_t k = int64_t(std::floor(double(f) / fpb));
+        while (song->beatToFrame(k) > f) --k;
+        while (song->beatToFrame(k + 1) <= f) ++k;
+        const int64_t d = f - song->beatToFrame(k);
+        if (d >= clickLen) continue;
+        const bool accent = (k % song->beatsPerBar) == 0;
+        const double freq = accent ? 1600.0 : 1000.0;
+        const double t = double(d) / sr;
+        const float v = float(std::sin(2.0 * kPi * freq * t) * std::exp(-t / 0.01) * 0.6);
+        L[i] += v;
+        R[i] += v;
+    }
+}
+
+// Pad contínuo: acorde aberto (tônica, quinta, oitavas) com leve desafinação
+// entre L e R. Toca mesmo com o transporte parado, entre as músicas.
+void Engine::renderPad(int n) {
+    static const double ratio[6] = {1.0, 1.5, 2.0, 2.006, 3.0, 4.0};
+    static const float amp[6] = {0.05f, 0.03f, 0.035f, 0.02f, 0.012f, 0.008f};
+    const double sr = config_.sampleRate;
+    const float rate = float(1.0 / (kPadFadeSeconds * sr));
+    float* L = bus(BusPad, 0);
+    float* R = bus(BusPad, 1);
+    for (auto& v : padVoices_) {
+        if (v.gain == 0.0f && v.target == 0.0f) continue;
+        const double root = 65.406 * std::pow(2.0, v.key / 12.0);  // C2
+        double inc[6];
+        for (int p = 0; p < 6; ++p) inc[p] = 2.0 * kPi * root * ratio[p] / sr;
         for (int i = 0; i < n; ++i) {
-            const int64_t f = pos_ + i;
-            int64_t k = int64_t(std::floor(double(f) / fpb));
-            while (song_->beatToFrame(k) > f) --k;
-            while (song_->beatToFrame(k + 1) <= f) ++k;
-            const int64_t d = f - song_->beatToFrame(k);
-            if (d >= clickLen) continue;
-            const bool accent = (k % song_->beatsPerBar) == 0;
-            const double freq = accent ? 1600.0 : 1000.0;
-            const double t = double(d) / sr;
-            const float v = float(std::sin(2.0 * kPi * freq * t) * std::exp(-t / 0.01) * 0.6);
-            L[i] += v;
-            R[i] += v;
+            if (v.gain < v.target) v.gain = std::min(v.target, v.gain + rate);
+            else if (v.gain > v.target) v.gain = std::max(v.target, v.gain - rate);
+            float l = 0.0f, r = 0.0f;
+            for (int p = 0; p < 6; ++p) {
+                const float s = float(std::sin(v.phase[p])) * amp[p];
+                v.phase[p] += inc[p];
+                if (v.phase[p] > 2.0 * kPi) v.phase[p] -= 2.0 * kPi;
+                if (p == 3) r += s; else if (p == 2) l += s; else { l += s; r += s; }
+            }
+            L[i] += l * v.gain;
+            R[i] += r * v.gain;
         }
     }
 }
@@ -269,36 +417,49 @@ void Engine::processBlock(float* const* outputs, int n) {
     Command c;
     while (commands_.pop(c)) applyCommand(c);
 
-    const int maxB = config_.maxBlockSize;
     std::fill(busBuffers_.begin(), busBuffers_.end(), 0.0f);
+
+    auto advance = [](Deck& d, int seg) {
+        d.pos += seg;
+        if (d.fadeStep != 0.0f) {
+            d.fade += d.fadeStep * float(seg);
+            if (d.fade >= 1.0f) { d.fade = 1.0f; d.fadeStep = 0.0f; }
+            if (d.fade <= 0.0f) { d.fade = 0.0f; d.fadeStep = 0.0f; d.active = false; }
+        }
+        if (d.song && d.pos >= d.song->lengthFrames && d.fadeStep < 0.0f) d.active = false;
+    };
 
     int done = 0;
     int guard = 0;
-    while (done < n && playing_ && song_) {
+    while (done < n && playing_ && main_.song) {
         const Boundary b = nextBoundary();
-        if (b.frame <= pos_) {
+        if (b.frame <= main_.pos) {
             handleEvent(b.event);
             if (++guard > 64) break;  // proteção contra laço infinito
             continue;
         }
-        const int seg = int(std::min<int64_t>(n - done, b.frame - pos_));
-        renderSegment(done, seg);
-        pos_ += seg;
+        const int seg = int(std::min<int64_t>(n - done, b.frame - main_.pos));
+        renderDeck(main_, done, seg);
+        if (out_.active) renderDeck(out_, done, seg);
+        renderClick(done, seg);
+        advance(main_, seg);
+        if (out_.active) advance(out_, seg);
         done += seg;
-        if (pos_ == b.frame) handleEvent(b.event);
+        if (main_.pos == b.frame) handleEvent(b.event);
     }
+    renderPad(n);
 
     // Ganho dos barramentos com rampa (sem estalos) e mixagem pela matriz.
     for (int o = 0; o < config_.numOutputs; ++o) std::memset(outputs[o], 0, sizeof(float) * size_t(n));
-    for (int bus = 0; bus < kNumBuses; ++bus) {
-        const float g0 = busGainCurrent_[bus], g1 = busGain_[bus];
-        busGainCurrent_[bus] = g1;
+    for (int b = 0; b < kNumBuses; ++b) {
+        const float g0 = busGainCurrent_[b], g1 = busGain_[b];
+        busGainCurrent_[b] = g1;
         if (g0 == 0.0f && g1 == 0.0f) continue;
         const float step = (g1 - g0) / float(n);
         for (int ch = 0; ch < 2; ++ch) {
-            const float* src = busBuffers_.data() + (size_t(bus) * 2 + size_t(ch)) * maxB;
+            const float* src = bus(b, ch);
             for (int o = 0; o < config_.numOutputs; ++o) {
-                const float r = route(bus, ch, o);
+                const float r = route(b, ch, o);
                 if (r == 0.0f) continue;
                 float* dst = outputs[o];
                 for (int i = 0; i < n; ++i) dst[i] += src[i] * r * (g0 + step * float(i + 1));
@@ -306,14 +467,18 @@ void Engine::processBlock(float* const* outputs, int n) {
         }
     }
 
-    position_.store(pos_, std::memory_order_relaxed);
+    position_.store(main_.pos, std::memory_order_relaxed);
     playingPub_.store(playing_, std::memory_order_relaxed);
-    sectionPub_.store(song_ ? song_->sectionAt(pos_) : -1, std::memory_order_relaxed);
+    sectionPub_.store(main_.song && main_.pos >= 0 ? main_.song->sectionAt(main_.pos) : -1, std::memory_order_relaxed);
+    songPub_.store(main_.index, std::memory_order_relaxed);
+    loopPub_.store(loopSection_, std::memory_order_relaxed);
+    padPub_.store(padEnabled_, std::memory_order_relaxed);
+    xfadePub_.store(out_.active, std::memory_order_relaxed);
 }
 
 void Engine::process(float* const* outputs, int numFrames) {
     float* ptrs[64];
-    const int nOut = std::min(config_.numOutputs, 64);
+    const int nOut = config_.numOutputs;
     int done = 0;
     while (done < numFrames) {
         const int n = std::min(config_.maxBlockSize, numFrames - done);
@@ -329,9 +494,9 @@ void Engine::processInterleaved(float* output, int numFrames) {
     while (done < numFrames) {
         const int n = std::min(config_.maxBlockSize, numFrames - done);
         processBlock(scratchPtrs_.data(), n);
-        float* dst = output + size_t(done) * nOut;
+        float* dst = output + size_t(done) * size_t(nOut);
         for (int i = 0; i < n; ++i)
-            for (int o = 0; o < nOut; ++o) dst[size_t(i) * nOut + o] = scratchPtrs_[o][i];
+            for (int o = 0; o < nOut; ++o) dst[size_t(i) * size_t(nOut) + size_t(o)] = scratchPtrs_[size_t(o)][i];
         done += n;
     }
 }

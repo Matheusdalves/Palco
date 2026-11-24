@@ -76,6 +76,14 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
             ss >> song->bpm;
         } else if (key == "beats") {
             ss >> song->beatsPerBar;
+        } else if (key == "key") {
+            std::string k;
+            ss >> k;
+            song->key = parseKey(k);
+            if (song->key < 0) {
+                error = "linha " + std::to_string(lineNo) + ": tom inválido '" + k + "'";
+                return nullptr;
+            }
         } else if (key == "section") {
             Section s;
             if (!(ss >> s.name >> s.startBar >> s.lengthBars)) {
@@ -104,17 +112,20 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     return song;
 }
 
-std::unique_ptr<Song> makeDemoSong(double sr) {
+std::unique_ptr<Song> makeDemoSong(double sr, double bpm, int key, const std::string& title) {
     constexpr double kPi = 3.14159265358979323846;
     auto song = std::make_unique<Song>();
-    song->title = "Demo";
+    song->title = title;
     song->sampleRate = sr;
-    song->bpm = 90;
+    song->bpm = bpm;
     song->beatsPerBar = 4;
+    song->key = ((key % 12) + 12) % 12;
     song->sections = {{"Intro", 1, 4}, {"Verso", 5, 8}, {"Refrao", 13, 8}, {"Final", 21, 4}};
     const int64_t len = song->sectionEnd(3);
-    // Acordes (frequências fundamentais) por seção: C, Am, F, G.
-    const double roots[] = {130.81, 110.0, 174.61, 196.0};
+    // Acordes por seção: I, vi, IV, V no tom da música.
+    const double tonic = 130.81 * std::pow(2.0, song->key / 12.0);
+    const double roots[] = {tonic, tonic * std::pow(2.0, -3 / 12.0), tonic * std::pow(2.0, 5 / 12.0),
+                            tonic * std::pow(2.0, 7 / 12.0)};
 
     Stem band{"teclado", 2, std::vector<float>(size_t(len) * 2), BusBand};
     Stem bass{"baixo", 1, std::vector<float>(size_t(len)), BusBand};
@@ -140,6 +151,81 @@ std::unique_ptr<Song> makeDemoSong(double sr) {
     song->stems = {std::move(band), std::move(bass), std::move(guide)};
     song->finalize();
     return song;
+}
+
+bool loadSetlistFile(const std::string& path, double sampleRate, LoadedSetlist& out, std::string& error) {
+    std::ifstream in(path);
+    if (!in) {
+        error = "arquivo não encontrado: " + path;
+        return false;
+    }
+    out = LoadedSetlist{};
+    const std::string dir = directoryOf(path);
+    std::string line;
+    int lineNo = 0;
+    while (std::getline(in, line)) {
+        ++lineNo;
+        if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
+        std::istringstream ss(line);
+        std::string cmd;
+        if (!(ss >> cmd)) continue;
+        const std::string where = "linha " + std::to_string(lineNo) + ": ";
+        if (cmd == "title") {
+            std::getline(ss >> std::ws, out.title);
+            continue;
+        }
+        if (cmd != "song") {
+            error = where + "comando desconhecido '" + cmd + "'";
+            return false;
+        }
+        std::string file;
+        ss >> file;
+        std::unique_ptr<Song> song;
+        if (file == "demo") {
+            double bpm = 90;
+            std::string k = "C";
+            ss >> bpm >> k;
+            ss.clear();
+            song = makeDemoSong(sampleRate, bpm, std::max(0, parseKey(k)), "Demo " + std::to_string(out.songs.size() + 1));
+        } else {
+            std::string err;
+            song = loadSongFile(dir + file, sampleRate, err);
+            if (!song) {
+                error = where + err;
+                return false;
+            }
+        }
+        Transition t;
+        std::string mode;
+        if (ss >> mode) {
+            if (mode == "stop") t.mode = TransitionMode::Stop;
+            else if (mode == "auto") { t.mode = TransitionMode::AutoAdvance; ss >> t.gapSeconds; }
+            else if (mode == "crossfade") { t.mode = TransitionMode::Crossfade; ss >> t.crossfadeSeconds; }
+            else {
+                error = where + "transição deve ser stop, auto ou crossfade";
+                return false;
+            }
+        }
+        out.songs.push_back(std::move(song));
+        out.transitions.push_back(t);
+    }
+    if (out.songs.empty()) {
+        error = "a setlist não tem músicas";
+        return false;
+    }
+    return true;
+}
+
+LoadedSetlist makeDemoSetlist(double sr) {
+    LoadedSetlist s;
+    s.title = "Setlist demo";
+    s.songs.push_back(makeDemoSong(sr, 90, 4, "Demo em E"));
+    s.songs.push_back(makeDemoSong(sr, 120, 9, "Demo em A"));
+    s.songs.push_back(makeDemoSong(sr, 72, 2, "Demo em D"));
+    Transition crossfade{TransitionMode::Crossfade, 0.0, 4.0};
+    Transition autoAdvance{TransitionMode::AutoAdvance, 2.0, 0.0};
+    s.transitions = {crossfade, autoAdvance, Transition{}};
+    return s;
 }
 
 }  // namespace palco

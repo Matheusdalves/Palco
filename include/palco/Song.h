@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -41,6 +42,7 @@ struct Song {
     double sampleRate = 48000.0;
     double bpm = 120.0;          // andamento constante nesta prova técnica
     int beatsPerBar = 4;
+    int key = -1;                // tom: 0=C, 1=C#, ... 11=B; -1 = não informado
     std::vector<Stem> stems;
     std::vector<Section> sections;
     int64_t lengthFrames = 0;    // calculado por finalize()
@@ -69,5 +71,30 @@ struct Song {
         for (int i = 0; i < int(sections.size()); ++i) lengthFrames = std::max(lengthFrames, sectionEnd(i));
     }
 };
+
+// Como a música i passa para a música i+1 na setlist.
+enum class TransitionMode {
+    Stop,         // para no fim e deixa a próxima preparada
+    AutoAdvance,  // emenda na próxima, com contagem opcional (click) no intervalo
+    Crossfade     // começa a próxima antes do fim, com fade cruzado
+};
+
+struct Transition {
+    TransitionMode mode = TransitionMode::Stop;
+    double gapSeconds = 0.0;        // AutoAdvance: intervalo com click antes da próxima
+    double crossfadeSeconds = 4.0;  // Crossfade: duração do fade
+};
+
+// Converte "C", "C#", "Db", "Am", "F#m"... em 0..11. Retorna -1 se inválido.
+inline int parseKey(const std::string& s) {
+    if (s.empty()) return -1;
+    static const int base[] = {9, 11, 0, 2, 4, 5, 7};  // A B C D E F G
+    const char c = char(s[0] & ~0x20);
+    if (c < 'A' || c > 'G') return -1;
+    int k = base[c - 'A'];
+    if (s.size() > 1 && s[1] == '#') ++k;
+    if (s.size() > 1 && s[1] == 'b') --k;
+    return (k + 12) % 12;
+}
 
 }  // namespace palco

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "palco/Engine.h"
+#include "palco/MidiControl.h"
 
 using namespace palco;
 
@@ -228,6 +229,184 @@ static void test_commands_from_another_thread() {
     CHECK(true);  // não travou nem corrompeu memória (rode com -fsanitize=thread/address)
 }
 
+
+// Música curta (2 compassos = 192000 frames) cujo valor é offset + frame.
+static std::unique_ptr<Song> shortSong(float offset, int key = 0) {
+    auto s = std::make_unique<Song>();
+    s->sampleRate = kSr;
+    s->bpm = 120;
+    s->beatsPerBar = 4;
+    s->key = key;
+    s->sections = {{"A", 1, 1}, {"B", 2, 1}};
+    Stem st;
+    st.name = "rampa";
+    st.numChannels = 1;
+    st.samples.resize(192000);
+    for (int64_t i = 0; i < 192000; ++i) st.samples[size_t(i)] = offset + float(i);
+    s->stems.push_back(std::move(st));
+    return s;
+}
+constexpr float kSong2 = 10000000.0f;
+
+static void setTwo(Engine& e, Transition t) {
+    std::vector<std::unique_ptr<Song>> v;
+    v.push_back(shortSong(0));
+    v.push_back(shortSong(kSong2, 7));
+    e.setSetlist(std::move(v), {t});
+}
+
+static void test_setlist_stop_cues_next() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{TransitionMode::Stop, 0, 0});
+    rig.engine.play();
+    rig.run(200000);
+    CHECK(rig.out[0][191999] == 191999.0f);
+    CHECK(rig.out[0][192000] == 0.0f);
+    CHECK(!rig.engine.isPlaying());
+    CHECK(rig.engine.currentSong() == 1);
+    CHECK(rig.engine.positionFrames() == 0);
+    rig.engine.play();
+    rig.run(10);
+    CHECK(rig.out[0][0] == kSong2);
+}
+
+static void test_setlist_auto_advance_with_count_in() {
+    Rig rig(4, 512, true);  // click na saída 3, banda nas 1-2
+    setTwo(rig.engine, Transition{TransitionMode::AutoAdvance, 1.0, 0});
+    rig.engine.play();
+    rig.run(192000 + 48000 + 100);
+    CHECK(rig.out[0][191999] == 191999.0f);
+    bool gapSilent = true;
+    double clickEnergy = 0;
+    for (size_t i = 192000; i < 240000; ++i) {
+        gapSilent &= rig.out[0][i] == 0.0f;
+        clickEnergy += double(rig.out[2][i]) * rig.out[2][i];
+    }
+    CHECK(gapSilent);              // banda em silêncio durante a contagem
+    CHECK(clickEnergy > 1.0);      // mas o click conta no ponto
+    CHECK(rig.out[0][240000] == kSong2);
+    CHECK(rig.engine.isPlaying());
+    CHECK(rig.engine.currentSong() == 1);
+}
+
+static void test_setlist_crossfade() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{TransitionMode::Crossfade, 0, 1.0});  // começa em 144000
+    rig.engine.play();
+    rig.run(168000);
+    CHECK(rig.engine.isCrossfading());
+    CHECK(rig.engine.currentSong() == 1);
+    rig.run(1);  // frame 168000: meio do fade
+    const float expected = 0.5f * 168000.0f + 0.5f * (kSong2 + 24000.0f);
+    CHECK(std::fabs(rig.out[0][0] - expected) / expected < 0.001f);
+    rig.run(48000);
+    CHECK(!rig.engine.isCrossfading());
+    CHECK(rig.out[0][47999] == kSong2 + 72000.0f);  // só a nova, volume cheio
+}
+
+static void test_seek_past_crossfade_point() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{TransitionMode::Crossfade, 0, 1.0});
+    rig.engine.seek(190000);
+    rig.engine.play();
+    rig.run(100000);
+    CHECK(rig.engine.currentSong() == 1);
+    CHECK(rig.engine.isPlaying());
+}
+
+static void test_go_to_song_and_steps() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{});
+    rig.engine.goToSong(1);
+    rig.run(10);
+    CHECK(rig.engine.currentSong() == 1);
+    rig.engine.nextSong();  // já é a última: ignora
+    rig.run(10);
+    CHECK(rig.engine.currentSong() == 1);
+    rig.engine.previousSong();
+    rig.engine.play();
+    rig.run(10);
+    CHECK(rig.engine.currentSong() == 0);
+    CHECK(rig.out[0][9] == 9.0f);
+    rig.engine.goToSong(1);  // tocando, transição Stop: corta e segue tocando
+    rig.run(10);
+    CHECK(rig.out[0][0] == kSong2 && rig.engine.isPlaying());
+}
+
+static double energy(const std::vector<float>& v, size_t from, size_t to) {
+    double e = 0;
+    for (size_t i = from; i < to; ++i) e += double(v[i]) * v[i];
+    return e;
+}
+
+static void test_pad_continuous_between_songs() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{});
+    rig.engine.setPadEnabled(true);
+    rig.run(96000);  // parado: pad soa mesmo assim
+    CHECK(energy(rig.out[0], 72000, 96000) > 1.0);
+    CHECK(rig.engine.isPadEnabled());
+    rig.engine.goToSong(1);  // muda o tom: pad faz fade, sem buraco
+    rig.run(96000);
+    double minWindow = 1e9;
+    for (size_t w = 0; w + 4800 <= 96000; w += 4800) minWindow = std::min(minWindow, energy(rig.out[0], w, w + 4800));
+    CHECK(minWindow > 0.05);
+    rig.engine.setPadEnabled(false);
+    rig.run(96000);  // fade de 1,5 s
+    CHECK(energy(rig.out[0], 80000, 96000) == 0.0);
+}
+
+static void test_midi_default_map() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{});
+    MidiController midi(rig.engine);
+    const uint8_t pc[] = {0xC0, 1};
+    CHECK(midi.handleMessage(pc, 2));
+    rig.run(10);
+    CHECK(rig.engine.currentSong() == 1);
+    const uint8_t prev[] = {0x90, 38, 100};
+    midi.handleMessage(prev, 3);
+    const uint8_t play[] = {0x90, 36, 100};
+    midi.handleMessage(play, 3);
+    rig.run(10);
+    CHECK(rig.engine.isPlaying() && rig.engine.currentSong() == 0);
+    const uint8_t noteOff[] = {0x90, 36, 0};
+    CHECK(!midi.handleMessage(noteOff, 3));  // velocidade 0 = soltar
+    const uint8_t pedalUp[] = {0xB0, 64, 0};
+    CHECK(!midi.handleMessage(pedalUp, 3));
+    const uint8_t section2[] = {0x90, 49, 90};
+    midi.handleMessage(section2, 3);
+    rig.run(96000 + 10);
+    CHECK(rig.engine.currentSection() == 1);
+    const uint8_t pedalDown[] = {0xB0, 64, 127};
+    midi.handleMessage(pedalDown, 3);
+    rig.run(10);
+    CHECK(!rig.engine.isPlaying());
+}
+
+static void test_midi_custom_map() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{});
+    MidiController midi(rig.engine);
+    std::string err;
+    CHECK(midi.loadMap("# pedaleira\ncc 80 next\nnote 60 song 1 ch 10\nprogram * song\n", err));
+    CHECK(midi.bindings().size() == 3);
+    const uint8_t cc[] = {0xB0, 80, 127};
+    midi.handleMessage(cc, 3);
+    rig.run(10);
+    CHECK(rig.engine.currentSong() == 1);
+    const uint8_t wrongCh[] = {0x90, 60, 100};  // canal 1, regra pede 10
+    CHECK(!midi.handleMessage(wrongCh, 3));
+    const uint8_t ch10[] = {0x99, 60, 100};
+    CHECK(midi.handleMessage(ch10, 3));
+    rig.run(10);
+    CHECK(rig.engine.currentSong() == 0);
+    CHECK(!midi.loadMap("note 60 voar", err) && err.find("linha 1") != std::string::npos);
+    CHECK(midi.bindings().size() == 3);  // mapa anterior mantido
+    CHECK(!midi.loadMap("note 200 next", err));
+    CHECK(!midi.loadMap("note 60 song", err));
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"roteamento: click nunca vai para o PA", test_routing_click_never_reaches_foh},
@@ -241,6 +420,14 @@ int main() {
         {"modo estéreo dividido", test_split_stereo_mode},
         {"troca de música e coleta de lixo", test_song_swap_and_garbage},
         {"comandos vindos de outra thread", test_commands_from_another_thread},
+        {"setlist: parar e preparar a próxima", test_setlist_stop_cues_next},
+        {"setlist: automático com contagem", test_setlist_auto_advance_with_count_in},
+        {"setlist: crossfade", test_setlist_crossfade},
+        {"setlist: avançar além do ponto de crossfade", test_seek_past_crossfade_point},
+        {"setlist: ir para música, próxima e anterior", test_go_to_song_and_steps},
+        {"pad contínuo entre músicas", test_pad_continuous_between_songs},
+        {"MIDI: mapa padrão", test_midi_default_map},
+        {"MIDI: mapa personalizado", test_midi_custom_map},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;
