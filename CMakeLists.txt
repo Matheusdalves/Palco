@@ -27,7 +27,7 @@ endif()
 add_library(palco_core STATIC src/Engine.cpp src/MidiControl.cpp src/Import.cpp)
 target_include_directories(palco_core PUBLIC include)
 
-add_library(palco_io STATIC src/SongLoader.cpp)
+add_library(palco_io STATIC src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp)
 target_link_libraries(palco_io PUBLIC palco_core miniaudio)
 
 if(MSVC)

@@ -1,5 +1,9 @@
 // Testes do reconhecimento de VS. Rodar com: ctest --output-on-failure
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <thread>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -8,7 +12,9 @@
 #include <vector>
 
 #include "miniaudio.h"
+#include "palco/AudioFile.h"
 #include "palco/Engine.h"
+#include "palco/Prefetcher.h"
 #include "palco/Import.h"
 #include "palco/SongLoader.h"
 
@@ -200,6 +206,147 @@ static void test_engine_click_off_counts_in_only() {
     CHECK(countIn > 1.0);
 }
 
+
+// WAV escrito à mão: formato PCM 16/24 bits ou float, com um chunk LIST de
+// tamanho ímpar antes do "data" (para testar a leitura dos chunks).
+static void writeRawWav(const fs::path& path, const std::vector<float>& interleaved, int channels, int rate, int bits, bool isFloat) {
+    std::vector<uint8_t> data;
+    for (float v : interleaved) {
+        if (isFloat) {
+            uint8_t b[4];
+            std::memcpy(b, &v, 4);
+            data.insert(data.end(), b, b + 4);
+        } else if (bits == 16) {
+            const int16_t x = int16_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
+            data.push_back(uint8_t(x & 0xFF));
+            data.push_back(uint8_t((x >> 8) & 0xFF));
+        } else {
+            const int32_t x = int32_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 8388607.0f));
+            data.push_back(uint8_t(x & 0xFF));
+            data.push_back(uint8_t((x >> 8) & 0xFF));
+            data.push_back(uint8_t((x >> 16) & 0xFF));
+        }
+    }
+    auto u32 = [](std::vector<uint8_t>& o, uint32_t v) { for (int i = 0; i < 4; ++i) o.push_back(uint8_t(v >> (8 * i))); };
+    auto u16 = [](std::vector<uint8_t>& o, uint16_t v) { o.push_back(uint8_t(v)); o.push_back(uint8_t(v >> 8)); };
+    std::vector<uint8_t> f = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' '};
+    u32(f, 16);
+    u16(f, isFloat ? 3 : 1);
+    u16(f, uint16_t(channels));
+    u32(f, uint32_t(rate));
+    u32(f, uint32_t(rate * channels * bits / 8));
+    u16(f, uint16_t(channels * bits / 8));
+    u16(f, uint16_t(bits));
+    const char list[] = {'L', 'I', 'S', 'T', 3, 0, 0, 0, 'a', 'b', 'c', 0};  // tamanho 3 + 1 byte de alinhamento
+    f.insert(f.end(), list, list + sizeof list);
+    f.insert(f.end(), {'d', 'a', 't', 'a'});
+    u32(f, uint32_t(data.size()));
+    f.insert(f.end(), data.begin(), data.end());
+    const uint32_t riff = uint32_t(f.size() - 8);
+    std::memcpy(&f[4], &riff, 4);
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(f.data()), std::streamsize(f.size()));
+}
+
+static void test_wav_is_memory_mapped() {
+    const fs::path base = fs::temp_directory_path() / "palco_wav_test";
+    fs::remove_all(base);
+    fs::create_directories(base);
+    const int rate = 44100;
+    std::vector<float> st(size_t(rate) * 2);
+    for (int i = 0; i < rate; ++i) { st[size_t(i) * 2] = 0.5f * std::sin(i * 0.01f); st[size_t(i) * 2 + 1] = -0.25f; }
+    struct { const char* name; int bits; bool flt; float tol; } kinds[] = {
+        {"i16.wav", 16, false, 1.0f / 16000}, {"i24.wav", 24, false, 1.0f / 4000000}, {"f32.wav", 32, true, 0.0f}};
+    for (const auto& k : kinds) {
+        writeRawWav(base / k.name, st, 2, rate, k.bits, k.flt);
+        std::string err;
+        const auto u = (base / k.name).u8string();
+        auto a = openAudioFile(std::string(u.begin(), u.end()), 48000, err);
+        CHECK(a != nullptr);
+        if (!a) { std::printf("  %s: %s\n", k.name, err.c_str()); continue; }
+        CHECK(a->memoryMapped());
+        CHECK(a->owned.empty());
+        CHECK(a->frames == rate && a->channels == 2 && a->sampleRate == rate);
+        float maxErr = 0;
+        for (int i = 0; i < rate; i += 37) {
+            maxErr = std::max(maxErr, std::fabs(a->sample(i, 0) - st[size_t(i) * 2]));
+            maxErr = std::max(maxErr, std::fabs(a->sample(i, 1) - st[size_t(i) * 2 + 1]));
+        }
+        if (maxErr > k.tol) std::printf("  %s: erro %g\n", k.name, maxErr);
+        CHECK(maxErr <= k.tol);
+    }
+    fs::remove_all(base);
+}
+
+static void test_engine_plays_mapped_wav_with_rate_conversion() {
+    // WAV a 44,1 kHz tocando num Engine a 48 kHz: um tom de 441 Hz deve continuar em 441 Hz.
+    const fs::path base = fs::temp_directory_path() / "palco_rate_test";
+    fs::remove_all(base);
+    fs::create_directories(base);
+    const int rate = 44100;
+    std::vector<float> tone(size_t(rate) * 2);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * float(std::sin(2 * 3.14159265358979 * 441 * double(i) / rate));
+    writeRawWav(base / "Teclado.wav", tone, 1, rate, 16, false);
+    std::string err;
+    const auto u = base.u8string();
+    auto song = importFolder(std::string(u.begin(), u.end()), 48000, err);
+    CHECK(song != nullptr);
+    if (!song) { std::printf("  %s\n", err.c_str()); return; }
+    CHECK(song->stems[0].audio && song->stems[0].audio->memoryMapped());
+    CHECK(std::fabs(song->stems[0].rate - 44100.0 / 48000.0) < 1e-12);
+    CHECK(std::llabs(song->stems[0].numFrames() - 96000) <= 1);
+
+    // Copiar a música não duplica o áudio.
+    palco::Song copy = *song;
+    CHECK(copy.stems[0].audio == song->stems[0].audio);
+
+    Engine engine(EngineConfig{48000, 2, 512, false});
+    engine.clearRoutes(BusClick);
+    engine.setSong(std::make_unique<Song>(copy));
+    engine.play();
+    std::vector<float> l(48000), r(48000);
+    float* p[2] = {l.data(), r.data()};
+    engine.process(p, 48000);
+    int crossings = 0;
+    for (size_t i = 1; i < l.size(); ++i) crossings += (l[i - 1] < 0) != (l[i] < 0);
+    if (std::abs(crossings - 882) > 2) std::printf("  cruzamentos: %d\n", crossings);
+    CHECK(std::abs(crossings - 882) <= 2);  // 441 Hz por 1 s = 882 cruzamentos
+    float peak = 0;
+    for (float v : l) peak = std::max(peak, std::fabs(v));
+    CHECK(peak > 0.49f && peak < 0.51f);
+    fs::remove_all(base);
+}
+
+static void test_prefetcher_runs_alongside_engine() {
+    const fs::path base = fs::temp_directory_path() / "palco_prefetch_test";
+    fs::remove_all(base);
+    fs::create_directories(base);
+    std::vector<float> noise(size_t(48000) * 10 * 2);
+    for (size_t i = 0; i < noise.size(); ++i) noise[i] = float((i * 2654435761u) % 1000) / 2000.0f - 0.25f;
+    for (const char* n : {"01 Click.wav", "Bateria.wav", "Baixo.wav"}) writeRawWav(base / n, noise, 2, 48000, 24, false);
+    std::string err;
+    const auto u = base.u8string();
+    auto song = importFolder(std::string(u.begin(), u.end()), 48000, err);
+    CHECK(song != nullptr);
+    if (!song) return;
+    Engine engine(EngineConfig{48000, 2, 256, false});
+    {
+        Prefetcher prefetch(engine);
+        prefetch.setSongs({song.get()});
+        engine.setSong(std::make_unique<Song>(*song));
+        engine.play();
+        std::vector<float> l(256), r(256);
+        float* p[2] = {l.data(), r.data()};
+        for (int i = 0; i < 400; ++i) {
+            engine.process(p, 256);
+            if (i % 50 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        prefetch.setSongs({});
+    }
+    CHECK(engine.positionFrames() == 400 * 256);
+    fs::remove_all(base);
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"reconhece stems pelo nome", test_classify_names},
@@ -207,6 +354,9 @@ int main() {
         {"BPM, início e compasso pelo click", test_analyze_click},
         {"importa pasta de VS, grava e reabre .palco, setlist", test_import_folder},
         {"VS com click próprio: só contagem", test_engine_click_off_counts_in_only},
+        {"WAV 16/24/float lido direto do disco", test_wav_is_memory_mapped},
+        {"WAV 44,1 kHz tocando a 48 kHz, sem duplicar ao copiar", test_engine_plays_mapped_wav_with_rate_conversion},
+        {"leitura antecipada do disco junto com o motor", test_prefetcher_runs_alongside_engine},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

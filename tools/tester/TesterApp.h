@@ -3,6 +3,7 @@
 // escolhe placa de som e saídas, e testa o MIDI. Não é a interface final.
 #include <deque>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -11,6 +12,7 @@
 #include "miniaudio.h"
 #include "palco/Engine.h"
 #include "palco/MidiControl.h"
+#include "palco/Prefetcher.h"
 #include "palco/SongLoader.h"
 
 class RtMidiIn;
@@ -47,6 +49,9 @@ private:
     void defaultRoutes();
     void applyStemState(int songIndex);
     bool addSource(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
+    static std::unique_ptr<Entry> makeEntry(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
+    void startLoad(const std::string& source, double bpm, int key, palco::Transition t);
+    void collectLoads();
     void saveSettings();
     void loadSettings();
     void refreshMidiPorts();
@@ -75,12 +80,19 @@ private:
     bool deviceOpen_ = false;
     std::string audioStatus_;
     std::unique_ptr<palco::Engine> engine_;
+    std::unique_ptr<palco::Prefetcher> prefetch_;  // destruído antes do engine_ (declarado depois)
 
     // Setlist
     std::vector<Entry> songs_;
     int selected_ = -1;
     int lastSong_ = -1;
     std::string message_;
+    char pathBuf_[1024] = {};
+    struct LoadJob {
+        std::string source;
+        std::future<std::pair<std::unique_ptr<Entry>, std::string>> result;
+    };
+    std::deque<LoadJob> loads_;  // carregamentos em segundo plano, na ordem da setlist
 
     // Controles
     int quantize_ = 2;

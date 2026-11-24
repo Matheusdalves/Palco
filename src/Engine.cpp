@@ -340,6 +340,33 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
         float* R = bus(b, 1) + offset;
         const int64_t len = stem.numFrames();
         const float step = (target - start) / float(n);
+        if (stem.audio) {
+            // Áudio do arquivo: lê na taxa do arquivo com interpolação linear.
+            const StemAudio& a = *stem.audio;
+            const bool stereo = a.channels >= 2;
+            const int64_t last = a.frames - 1;
+            for (int i = 0; i < n; ++i) {
+                const int64_t f = d.pos + i;
+                if (f < 0) continue;
+                if (f >= len) break;
+                const float fade = std::clamp(d.fade + d.fadeStep * float(i + 1), 0.0f, 1.0f);
+                const float g = (start + step * float(i + 1)) * fade;
+                const double p = double(f) * stem.rate;
+                const int64_t i0 = int64_t(p);
+                const float fr = float(p - double(i0));
+                const int64_t i1 = std::min(i0 + 1, last);
+                float l = a.sample(i0, 0);
+                if (fr != 0.0f) l += (a.sample(i1, 0) - l) * fr;
+                float r = l;
+                if (stereo) {
+                    r = a.sample(i0, 1);
+                    if (fr != 0.0f) r += (a.sample(i1, 1) - r) * fr;
+                }
+                L[i] += l * g;
+                R[i] += r * g;
+            }
+            continue;
+        }
         const float* data = stem.samples.data();
         for (int i = 0; i < n; ++i) {
             const int64_t f = d.pos + i;
