@@ -103,8 +103,13 @@ static void test_analyze_click() {
 static void writeWav(const fs::path& path, const std::vector<float>& mono, double sr) {
     ma_encoder_config cfg = ma_encoder_config_init(ma_encoding_format_wav, ma_format_f32, 1, ma_uint32(sr));
     ma_encoder enc;
-    const auto u = path.u8string();
-    ma_encoder_init_file(std::string(u.begin(), u.end()).c_str(), &cfg, &enc);
+#ifdef _WIN32
+    const ma_result r = ma_encoder_init_file_w(path.wstring().c_str(), &cfg, &enc);
+#else
+    const ma_result r = ma_encoder_init_file(path.string().c_str(), &cfg, &enc);
+#endif
+    CHECK(r == MA_SUCCESS);
+    if (r != MA_SUCCESS) return;
     ma_encoder_write_pcm_frames(&enc, mono.data(), mono.size(), nullptr);
     ma_encoder_uninit(&enc);
 }
