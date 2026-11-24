@@ -62,16 +62,18 @@ endif()
 
 add_executable(palco_play tools/play.cpp)
 target_link_libraries(palco_play PRIVATE palco_io rtmidi)
-if(WIN32)
-  target_link_libraries(palco_play PRIVATE shell32)
-  target_link_libraries(palco_import PRIVATE shell32)
-endif()
 
 add_executable(palco_import tools/import.cpp)
 target_link_libraries(palco_import PRIVATE palco_io)
 
 add_executable(palco_render tools/render.cpp)
 target_link_libraries(palco_render PRIVATE palco_io)
+
+if(WIN32)
+  target_link_libraries(palco_play PRIVATE shell32)
+  target_link_libraries(palco_import PRIVATE shell32)
+  target_link_libraries(palco_render PRIVATE shell32)
+endif()
 
 enable_testing()
 add_executable(palco_tests tests/engine_tests.cpp)
