@@ -11,6 +11,12 @@
 #include <sstream>
 
 #include "RtMidi.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "palco/Import.h"
@@ -67,8 +73,8 @@ std::string fmtTime(double s) {
 }
 
 void audioCallback(ma_device* d, void* out, const void*, ma_uint32 frames) {
-    auto* engine = static_cast<palco::Engine*>(d->pUserData);
-    if (engine) engine->processInterleaved(static_cast<float*>(out), int(frames));
+    auto* app = static_cast<TesterApp*>(d->pUserData);
+    if (app) app->renderAudio(static_cast<float*>(out), int(frames));
 }
 
 void midiCallback(double, std::vector<unsigned char>* msg, void* user) {
@@ -157,7 +163,7 @@ void TesterApp::openAudio() {
     cfg.periodSizeInFrames = ma_uint32(kBuffers[bufferIdx_]);
     cfg.performanceProfile = ma_performance_profile_low_latency;
     cfg.dataCallback = audioCallback;
-    cfg.pUserData = engine_.get();
+    cfg.pUserData = this;
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) cfg.playback.pDeviceID = &devices_[size_t(deviceIdx_)].id;
     if (ma_device_init(&ctx_, &cfg, &device_) != MA_SUCCESS || ma_device_start(&device_) != MA_SUCCESS) {
         audioStatus_ = "Não consegui abrir a saída com " + std::to_string(outputs_) +
@@ -234,7 +240,67 @@ void TesterApp::applyStemMutes(int i) {
 
 void TesterApp::applyBusGains() {
     if (!engine_) return;
-    for (int b = 0; b < palco::kNumBuses; ++b) engine_->setBusGain(b, dbToGain(busDb_[b]) * dbToGain(masterDb_));
+    for (int b = 0; b < palco::kNumBuses; ++b) {
+        const bool cut = onlyCue_ && (b == palco::BusBand || b == palco::BusPad);
+        engine_->setBusGain(b, cut ? 0.0f : dbToGain(busDb_[b]) * dbToGain(masterDb_));
+    }
+}
+
+// Thread de áudio: o motor e, por cima, o bip do teste de lado (2 s, bipes de 0,25 s a 880 Hz).
+void TesterApp::renderAudio(float* out, int frames) {
+    engine_->processInterleaved(out, frames);
+    const int seq = testSeq_.load(std::memory_order_acquire);
+    if (seq != testSeqSeen_) {
+        testSeqSeen_ = seq;
+        testPos_ = 0;
+    }
+    const int side = testSide_.load(std::memory_order_relaxed);
+    const int ch = outputs_;
+    const int total = 96000;
+    if (side < 0 || side >= ch || testPos_ >= total) return;
+    for (int i = 0; i < frames && testPos_ < total; ++i, ++testPos_) {
+        const int inBeep = testPos_ % 24000;
+        if (inBeep >= 12000) continue;
+        const float env = std::min(1.0f, std::min(float(inBeep), float(12000 - inBeep)) / 240.0f);
+        out[size_t(i) * size_t(ch) + size_t(side)] += 0.25f * env * std::sin(2.0f * 3.14159265f * 880.0f * float(testPos_) / 48000.0f);
+    }
+}
+
+void LevelMeter::feed(float peak, double now, float dt) {
+    const float in = peak > 1e-5f ? 20.0f * std::log10(peak) : -90.0f;
+    db = in > db ? in : std::max(in, db - 26.0f * dt);  // sobe na hora, desce ~26 dB/s
+    if (in >= peakDb) {
+        peakDb = in;
+        peakAt = now;
+    } else if (now - peakAt > 1.0) {
+        peakDb = std::max(db, peakDb - 30.0f * dt);
+    }
+    if (peak >= 1.0f) clipAt = now;
+}
+
+void TesterApp::updateMeters() {
+    if (!engine_) return;
+    const double now = ImGui::GetTime();
+    const float dt = ImGui::GetIO().DeltaTime;
+    const int cur = engine_->currentSong();
+    const size_t n = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master->stems.size() : 0;
+    if (stemMeters_.size() != n) stemMeters_.assign(n, LevelMeter{});
+    for (size_t i = 0; i < n; ++i) stemMeters_[i].feed(engine_->takeStemPeak(int(i)), now, dt);
+    for (int b = 0; b < palco::kNumBuses; ++b) busMeters_[b].feed(engine_->takeBusPeak(b), now, dt);
+    float m = 0;
+    for (int o = 0; o < outputs_; ++o) m = std::max(m, engine_->takeOutputPeak(o));
+    masterMeter_.feed(m, now, dt);
+}
+
+// Lê (sem mudar) se o "Áudio mono" de acessibilidade do Windows está ligado: ele soma
+// esquerda e direita em todos os programas e desfaz o estéreo dividido.
+void TesterApp::checkWindowsMono() {
+#ifdef _WIN32
+    DWORD v = 0, sz = sizeof v;
+    monoWindows_ = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Multimedia\\Audio", L"AccessibilityMonoMixState",
+                                RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS &&
+                   v != 0;
+#endif
 }
 
 namespace {
@@ -775,8 +841,30 @@ bool chipButton(const char* id, ImVec2 p, ImVec2 size, const char* label, bool o
 }
 
 // Uma faixa do mixer: M/S, fader desenhado (arrastar, rodinha do mouse, clique duplo = 0 dB), valor e nome.
+// Medidor em segmentos (estilo LED): verde até -12 dBFS, âmbar até -3, vermelho acima; pico segurado e luz de clip.
+void drawMeter(ImDrawList* dl, float x0, float x1, float y0, float y1, const LevelMeter& m) {
+    const float S = ui();
+    const double now = ImGui::GetTime();
+    auto yOfDb = [&](float d) { return y1 - (std::clamp(d, -54.0f, 0.0f) + 54.0f) / 54.0f * (y1 - y0); };
+    dl->AddRectFilled(ImVec2(x0 - 1, y0 - 1), ImVec2(x1 + 1, y1 + 1), col(0.02f, 0.025f, 0.035f), 2 * S);
+    const float seg = 3 * S, gapS = 1 * S;
+    for (float y = y1; y - seg >= y0; y -= seg + gapS) {
+        const float dMid = -54.0f + 54.0f * (y1 - (y - seg / 2)) / (y1 - y0);
+        const ImVec4 c = dMid > -3 ? kRed : dMid > -12 ? kAmber : kAccent;
+        const bool lit = dMid <= m.db;
+        dl->AddRectFilled(ImVec2(x0, y - seg), ImVec2(x1, y), lit ? col(c) : col(c, 0.07f), 1);
+    }
+    if (m.peakDb > -54) {
+        const float yp = yOfDb(m.peakDb);
+        const ImVec4 c = m.peakDb > -3 ? kRed : m.peakDb > -12 ? kAmber : kAccent;
+        dl->AddRectFilled(ImVec2(x0, yp - 1.5f * S), ImVec2(x1, yp), col(lighten(c, 0.3f)));
+    }
+    const bool clip = now - m.clipAt < 1.5;
+    dl->AddRectFilled(ImVec2(x0, y0 - 7 * S), ImVec2(x1, y0 - 3 * S), clip ? col(kRed) : col(kRed, 0.12f), 1);
+}
+
 bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float* db, bool* mute, bool* solo, float w, float h,
-                bool dimmed, bool master = false) {
+                bool dimmed, bool master = false, const LevelMeter* meter = nullptr) {
     const float S = ui();
     bool changed = false;
     ImGui::PushID(id);
@@ -806,8 +894,9 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
     ImFont* lf = uiFonts().label;
     const float labelArea = 18 * S + 6 * S + FS(lf) * 1.15f * 2 + 8 * S;
     const float fy0 = y + 10 * S, fy1 = std::max(fy0 + 30 * S, p0.y + h - labelArea - 2 * S);
-    const float tx = p0.x + w * 0.5f + 6 * S;
+    const float tx = p0.x + w * 0.5f - (meter ? 3 * S : -6 * S);
     auto yOf = [&](float v) { return fy1 - (std::clamp(v, -40.0f, 6.0f) + 40.0f) / 46.0f * (fy1 - fy0); };
+    if (meter) drawMeter(dl, p0.x + w - 13 * S, p0.x + w - 7 * S, fy0, fy1, *meter);
 
     // escala
     for (float m : {6.0f, 0.0f, -6.0f, -12.0f, -24.0f, -40.0f}) {
@@ -851,7 +940,7 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
 
     // capa do fader
     const float cy = yOf(*db);
-    const float cw = std::min(w * 0.56f, 38 * S), chh = 18 * S;
+    const float cw = std::min(w * (meter ? 0.48f : 0.56f), 36 * S), chh = 18 * S;
     const ImVec2 ca(tx - cw / 2, cy - chh / 2), cb(tx + cw / 2, cy + chh / 2);
     dl->AddRectFilled(ca + ImVec2(0, 3 * S), cb + ImVec2(0, 4 * S), col(0, 0, 0, 0.45f), 4 * S);
     gradRect(dl, ca, cb, mix(ImVec4(0.86f, 0.88f, 0.91f, 1), ImVec4(1, 1, 1, 1), hv * 0.6f), ImVec4(0.58f, 0.61f, 0.66f, 1), 4 * S);
@@ -884,6 +973,11 @@ void TesterApp::draw() {
             lastSong_ = cur;
             applyStemState(cur);
         }
+    }
+    updateMeters();
+    if (ImGui::GetTime() - monoCheckedAt_ > 2.0) {
+        monoCheckedAt_ = ImGui::GetTime();
+        checkWindowsMono();
     }
     const float S = ui();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -998,14 +1092,14 @@ void TesterApp::drawHeader() {
     float x = wp.x + 22 * S;
 
     // BPM
-    char big[48], small[96];
+    char big[48], sub[96];
     std::snprintf(big, sizeof big, "%s", s ? "" : "--");
     if (s) std::snprintf(big, sizeof big, "%g", s->bpm);
     const ImVec2 bs = textSize(uiFonts().big, big);
     text(dl, uiFonts().big, ImVec2(x, cy - bs.y / 2 - 9 * S), kText, big);
-    std::snprintf(small, sizeof small, "BPM  ·  %d/4", s ? s->beatsPerBar : 4);
-    text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + bs.y / 2 - 8 * S), kMuted, small);
-    x += std::max(bs.x, textSize(uiFonts().label, small).x) + 22 * S;
+    std::snprintf(sub, sizeof sub, "BPM  ·  %d/4", s ? s->beatsPerBar : 4);
+    text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + bs.y / 2 - 8 * S), kMuted, sub);
+    x += std::max(bs.x, textSize(uiFonts().label, sub).x) + 22 * S;
     dl->AddLine(ImVec2(x, wp.y + 18 * S), ImVec2(x, wp.y + ws.y - 18 * S), col(kLine));
     x += 22 * S;
 
@@ -1021,16 +1115,16 @@ void TesterApp::drawHeader() {
         } else {
             std::snprintf(big, sizeof big, "%s", fmtTime(pos / s->sampleRate).c_str());
         }
-        std::snprintf(small, sizeof small, "COMPASSO %d.%d  ·  DE %s", pos < 0 ? 0 : bar < 0 ? 1 : int(std::floor(bar)) + 1,
+        std::snprintf(sub, sizeof sub, "COMPASSO %d.%d  ·  DE %s", pos < 0 ? 0 : bar < 0 ? 1 : int(std::floor(bar)) + 1,
                       pos < 0 ? 0 : bar < 0 ? 1 : beat, fmtTime(double(s->lengthFrames) / s->sampleRate).c_str());
     } else {
         std::snprintf(big, sizeof big, "0:00");
-        std::snprintf(small, sizeof small, "SEM MÚSICA");
+        std::snprintf(sub, sizeof sub, "SEM MÚSICA");
     }
-    const float timeW = std::max(textSize(uiFonts().big, "00:00").x, textSize(uiFonts().label, small).x);
+    const float timeW = std::max(textSize(uiFonts().big, "00:00").x, textSize(uiFonts().label, sub).x);
     const ImVec2 ts = textSize(uiFonts().big, big);
     text(dl, uiFonts().big, ImVec2(x, cy - ts.y / 2 - 9 * S), tc, big);
-    text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + ts.y / 2 - 8 * S), kMuted, small);
+    text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + ts.y / 2 - 8 * S), kMuted, sub);
     x += std::max(timeW, ts.x) + 22 * S;
     dl->AddLine(ImVec2(x, wp.y + 18 * S), ImVec2(x, wp.y + ws.y - 18 * S), col(kLine));
     x += 22 * S;
@@ -1116,6 +1210,14 @@ void TesterApp::drawFooter() {
     ImGui::PushFont(F(uiFonts().label));
     if (deviceOpen_) ImGui::TextColored(kMuted, "%s", audioStatus_.c_str());
     else ImGui::TextColored(kRed, "Sem saída de áudio: veja Saídas.  %s", audioStatus_.c_str());
+    if (monoWindows_ && split_) {
+        ImGui::SameLine(0, 24 * S);
+        ImGui::TextColored(kRed, "\"Áudio mono\" do Windows ligado: o estéreo dividido não funciona (veja Saídas)");
+    }
+    if (onlyCue_) {
+        ImGui::SameLine(0, 24 * S);
+        ImGui::TextColored(kAmber, "Teste: banda e pad em silêncio");
+    }
     if (!loads_.empty()) {
         ImGui::SameLine(0, 24 * S);
         ImGui::TextColored(kBlue, "carregando %d música(s)...", int(loads_.size()));
@@ -1470,7 +1572,8 @@ void TesterApp::drawMixer(Entry& e) {
         const bool silent = m || (anySolo && !so);
         if (i) ImGui::SameLine(0, gap);
         if (faderStrip(std::to_string(i).c_str(), stemLabel(s.stems[size_t(i)].name), roleColor(role, s.stems[size_t(i)].bus),
-                       &e.stemDb[size_t(i)], &m, &so, stripW, sh, silent)) {
+                       &e.stemDb[size_t(i)], &m, &so, stripW, sh, silent, false,
+                       size_t(i) < stemMeters_.size() ? &stemMeters_[size_t(i)] : nullptr)) {
             engine_->setStemGain(i, dbToGain(e.stemDb[size_t(i)]));
             if (m != bool(e.stemMute[size_t(i)]) || so != bool(e.stemSolo[size_t(i)])) {
                 e.stemMute[size_t(i)] = m;
@@ -1487,11 +1590,13 @@ void TesterApp::drawMixer(Entry& e) {
     const float bh = ImGui::GetContentRegionAvail().y;
     for (int b = 0; b < palco::kNumBuses; ++b) {
         if (b) ImGui::SameLine(0, gap);
-        if (faderStrip(kBusShort[b], kBusShort[b], busColor(b), &busDb_[b], nullptr, nullptr, busStrip, bh, busDb_[b] <= -40))
+        const bool cut = onlyCue_ && (b == palco::BusBand || b == palco::BusPad);
+        if (faderStrip(kBusShort[b], kBusShort[b], busColor(b), &busDb_[b], nullptr, nullptr, busStrip, bh, busDb_[b] <= -40 || cut,
+                       false, &busMeters_[b]))
             applyBusGains();
     }
     ImGui::SameLine(0, gap);
-    if (faderStrip("master", "Master", kAccent, &masterDb_, nullptr, nullptr, masterStrip, bh, masterDb_ <= -40, true))
+    if (faderStrip("master", "Master", kAccent, &masterDb_, nullptr, nullptr, masterStrip, bh, masterDb_ <= -40, true, &masterMeter_))
         applyBusGains();
     ImGui::EndChild();
 }
@@ -1852,6 +1957,40 @@ void TesterApp::drawOutputs() {
         return false;
     }();
     if (leak) ImGui::TextColored(kRed, "Atenção: click ou guia está saindo junto com a banda (PA).");
+
+    // Teste de lado: confirmar no fone que cada saída vai para o lado certo.
+    ImGui::Dummy(ImVec2(0, 14 * S));
+    caps("TESTE DE LADO (PARA CONFERIR NO FONE)");
+    if (monoWindows_) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.30f, 0.10f, 0.10f, 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_Border, alpha(kRed, 0.6f));
+        ImGui::BeginChild("monowarn", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        ImGui::TextColored(lighten(kRed, 0.3f), "O \"Áudio mono\" do Windows está LIGADO.");
+        ImGui::TextWrapped("Ele junta esquerda e direita em todos os programas, então o click e a guia não conseguem sair "
+                           "num lado só. Para desligar: Configurações > Acessibilidade > Áudio > Áudio mono.");
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+    }
+    ImGui::PushFont(F(uiFonts().label));
+    ImGui::TextColored(kMuted, "Cada botão toca 4 bipes curtos numa saída só. Com 2 saídas, a Saída 1 é o lado esquerdo e a Saída 2 o direito.");
+    ImGui::PopFont();
+    for (int o = 0; o < std::min(outputs_, 8); ++o) {
+        if (o) ImGui::SameLine();
+        char lab[48];
+        std::snprintf(lab, sizeof lab, outputs_ == 2 ? (o == 0 ? "Bip na Saída 1 (esquerda)" : "Bip na Saída 2 (direita)") : "Bip na Saída %d",
+                      o + 1);
+        if (ImGui::Button(lab)) {
+            testSide_.store(o, std::memory_order_relaxed);
+            testSeq_.fetch_add(1, std::memory_order_release);
+        }
+    }
+    if (ImGui::Checkbox("Ouvir só o click e a guia (banda e pad ficam em silêncio)", &onlyCue_)) applyBusGains();
+    ImGui::PushFont(F(uiFonts().label));
+    if (split_ && outputs_ == 2)
+        ImGui::TextColored(kMuted, "Com \"Estéreo dividido\", aperte TOCAR: o click e a guia devem sair só no lado ESQUERDO e a banda só no DIREITO.");
+    else
+        ImGui::TextColored(kMuted, "Aperte TOCAR: o click e a guia devem sair só nas saídas indicadas na tabela acima.");
+    ImGui::PopFont();
 }
 
 void TesterApp::drawMidi() {
