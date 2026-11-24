@@ -145,7 +145,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_EnableDpiAwareness();
     WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, wndProc, 0, 0, hInst, nullptr, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, L"PalcoTester", nullptr};
     RegisterClassExW(&wc);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Palco - programa de teste", WS_OVERLAPPEDWINDOW, 80, 60, 1280, 800,
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Palco", WS_OVERLAPPEDWINDOW, 80, 60, 1280, 800,
                               nullptr, nullptr, hInst, nullptr);
     if (!createDevice(hwnd)) {
         cleanupDevice();
@@ -163,6 +163,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // Fonte do Windows com acentos (a fonte padrão do ImGui não tem).
     if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f * scale, nullptr, io.Fonts->GetGlyphRangesDefault()))
         io.Fonts->AddFontDefault();
+    // Fonte maior em negrito para os números do topo (BPM, tempo) e os cartões da setlist.
+    io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 30.0f * scale, nullptr, io.Fonts->GetGlyphRangesDefault());
     setupStyle();
     ImGui::GetStyle().ScaleAllSizes(scale);
     ImGui_ImplWin32_Init(hwnd);
