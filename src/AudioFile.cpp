@@ -187,4 +187,24 @@ std::vector<float> readFrames(const StemAudio& a, int64_t maxFrames) {
     return out;
 }
 
+void releasePages(const StemAudio& a, int64_t fromFrame, int64_t toFrame) {
+    if (!a.memoryMapped()) return;
+    fromFrame = std::clamp<int64_t>(fromFrame, 0, a.frames);
+    toFrame = std::clamp<int64_t>(toFrame, 0, a.frames);
+    if (toFrame <= fromFrame) return;
+    const size_t frameBytes = size_t(a.channels) * size_t(a.bytesPerSample());
+    const uintptr_t page = 4096;
+    // Só páginas inteiras dentro do trecho (arredonda o começo para cima e o fim para baixo).
+    const uintptr_t begin = (reinterpret_cast<uintptr_t>(a.data) + size_t(fromFrame) * frameBytes + page - 1) & ~(page - 1);
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(a.data) + size_t(toFrame) * frameBytes) & ~(page - 1);
+    if (end <= begin) return;
+#ifdef _WIN32
+    // Em páginas que não estão travadas, VirtualUnlock tira as páginas do
+    // conjunto de trabalho do processo (o "erro" que ela devolve é esperado).
+    VirtualUnlock(reinterpret_cast<void*>(begin), size_t(end - begin));
+#else
+    madvise(reinterpret_cast<void*>(begin), size_t(end - begin), MADV_DONTNEED);
+#endif
+}
+
 }  // namespace palco

@@ -183,6 +183,29 @@ static void test_mute_and_bus_gain_are_smooth() {
     CHECK(rig.out[0][511] == 0.0f);
 }
 
+static void test_meters() {
+    Rig rig(2);
+    auto song = rampSong();
+    for (auto& v : song->stems[0].samples) v = 0.5f;
+    rig.engine.setSong(std::move(song));
+    rig.engine.setBusGain(BusClick, 0.0f);
+    rig.engine.setStemGain(0, 0.5f);
+    rig.engine.play();
+    rig.run(1024);
+    rig.engine.takeStemPeak(0);  // descarta a rampa inicial do volume
+    rig.run(1024);
+    CHECK(std::fabs(rig.engine.takeStemPeak(0) - 0.25f) < 1e-4f);
+    CHECK(rig.engine.takeStemPeak(0) == 0.0f);  // ler zera
+    CHECK(rig.engine.takeBusPeak(BusBand) > 0.2f);
+    CHECK(rig.engine.takeOutputPeak(0) > 0.0f);
+    CHECK(rig.engine.takeStemPeak(5) == 0.0f && rig.engine.takeStemPeak(-1) == 0.0f && rig.engine.takeOutputPeak(9) == 0.0f);
+    rig.engine.setStemMute(0, true);
+    rig.run(1024);
+    rig.engine.takeStemPeak(0);
+    rig.run(512);
+    CHECK(rig.engine.takeStemPeak(0) == 0.0f);
+}
+
 static void test_split_stereo_mode() {
     Engine engine(EngineConfig{kSr, 2, 512, true});
     auto song = rampSong();
@@ -418,6 +441,7 @@ int main() {
         {"tamanho de buffer não altera o áudio", test_block_size_does_not_change_output},
         {"mute e volume com rampa", test_mute_and_bus_gain_are_smooth},
         {"modo estéreo dividido", test_split_stereo_mode},
+        {"medidores de nível", test_meters},
         {"troca de música e coleta de lixo", test_song_swap_and_garbage},
         {"comandos vindos de outra thread", test_commands_from_another_thread},
         {"setlist: parar e preparar a próxima", test_setlist_stop_cues_next},

@@ -157,10 +157,13 @@ ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, d
     float maxLvl = 0.0f, minLvl = peak;
     for (const auto& o : onsets) { maxLvl = std::max(maxLvl, o.level); minLvl = std::min(minLvl, o.level); }
     if (maxLvl > minLvl * 1.15f) {
-        const float mid = (maxLvl + minLvl) / 2;
+        // Só o nível mais forte conta como tempo 1. Muitos clicks têm três níveis
+        // (tempo 1 forte, tempo 3 médio, resto fraco); usar o meio do caminho
+        // confundiria 4/4 com 2/4.
+        const float top = maxLvl - (maxLvl - minLvl) * 0.2f;
         std::vector<size_t> strong;
         for (size_t i = 0; i < onsets.size(); ++i)
-            if (onsets[i].level > mid) strong.push_back(i);
+            if (onsets[i].level >= top) strong.push_back(i);
         if (strong.size() >= 2) {
             std::vector<size_t> d;
             for (size_t i = 1; i < strong.size(); ++i) d.push_back(strong[i] - strong[i - 1]);

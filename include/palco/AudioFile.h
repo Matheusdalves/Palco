@@ -16,4 +16,9 @@ std::shared_ptr<const StemAudio> openAudioFile(const std::string& path, double d
 // Lê o começo do áudio (até maxFrames) em float intercalado, para análise.
 std::vector<float> readFrames(const StemAudio& a, int64_t maxFrames);
 
+// Tira da memória do programa as páginas de um WAV mapeado entre dois quadros
+// (no arquivo). Os dados continuam no disco e voltam sozinhos se forem lidos de
+// novo. Não faz nada se o áudio não for mapeado.
+void releasePages(const StemAudio& a, int64_t fromFrame, int64_t toFrame);
+
 }  // namespace palco

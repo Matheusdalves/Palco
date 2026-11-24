@@ -5,6 +5,8 @@
 // tocar um pedaço que ainda não foi lido, ela teria de esperar o disco e o som
 // falharia. Esta thread lê antes: os próximos segundos da música atual, o
 // começo da próxima música e o começo de cada seção (para pulos sem falha).
+// Também devolve ao sistema o que já tocou (mais de 10 s atrás) e a música
+// anterior depois da transição, para a memória não crescer durante o culto.
 #include <atomic>
 #include <condition_variable>
 #include <memory>
@@ -28,6 +30,8 @@ private:
     struct SongRef { std::vector<StemRef> stems; std::vector<int64_t> sectionStarts; double sampleRate; };
     void run();
     static void touch(const StemAudio& a, int64_t fromFrame, int64_t toFrame);
+    // Libera [from, to) em quadros do motor, sem mexer no começo das seções.
+    static void release(const SongRef& s, int64_t from, int64_t to);
 
     const Engine& engine_;
     std::mutex mutex_;

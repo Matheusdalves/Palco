@@ -18,6 +18,8 @@ Engine::Engine(const EngineConfig& config) : config_(config) {
     config_.maxBlockSize = std::max(16, config_.maxBlockSize);
     matrix_.assign(size_t(kNumBuses) * 2 * size_t(config_.numOutputs), 0.0f);
     busBuffers_.assign(size_t(kNumBuses) * 2 * size_t(config_.maxBlockSize), 0.0f);
+    outPeak_.reset(new std::atomic<float>[size_t(std::max(1, config_.numOutputs))]);
+    for (int o = 0; o < std::max(1, config_.numOutputs); ++o) outPeak_[o].store(0.0f);
     scratch_.assign(size_t(config_.numOutputs) * size_t(config_.maxBlockSize), 0.0f);
     scratchPtrs_.resize(size_t(config_.numOutputs));
     for (int o = 0; o < config_.numOutputs; ++o) scratchPtrs_[size_t(o)] = scratch_.data() + size_t(o) * size_t(config_.maxBlockSize);
@@ -330,7 +332,10 @@ void Engine::handleEvent(Event e) {
 }
 
 void Engine::renderDeck(Deck& d, int offset, int n) {
+    const bool meter = &d == &main_;
+    int index = -1;
     for (auto& stem : d.song->stems) {
+        ++index;
         const float target = stem.muted ? 0.0f : stem.gain;
         const float start = stem.currentGain;
         stem.currentGain = target;
@@ -345,6 +350,7 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
             const StemAudio& a = *stem.audio;
             const bool stereo = a.channels >= 2;
             const int64_t last = a.frames - 1;
+            float peak = 0.0f;
             for (int i = 0; i < n; ++i) {
                 const int64_t f = d.pos + i;
                 if (f < 0) continue;
@@ -364,10 +370,13 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
                 }
                 L[i] += l * g;
                 R[i] += r * g;
+                peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)) * g);
             }
+            if (meter && index < kMaxMeteredStems) raisePeak(stemPeak_[index], peak);
             continue;
         }
         const float* data = stem.samples.data();
+        float peak = 0.0f;
         for (int i = 0; i < n; ++i) {
             const int64_t f = d.pos + i;
             if (f < 0) continue;
@@ -378,11 +387,14 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
                 const float v = data[f] * g;
                 L[i] += v;
                 R[i] += v;
+                peak = std::max(peak, std::fabs(v));
             } else {
                 L[i] += data[f * 2] * g;
                 R[i] += data[f * 2 + 1] * g;
+                peak = std::max(peak, std::max(std::fabs(data[f * 2]), std::fabs(data[f * 2 + 1])) * g);
             }
         }
+        if (meter && index < kMaxMeteredStems) raisePeak(stemPeak_[index], peak);
     }
 }
 
@@ -489,6 +501,9 @@ void Engine::processBlock(float* const* outputs, int n) {
         const float step = (g1 - g0) / float(n);
         for (int ch = 0; ch < 2; ++ch) {
             const float* src = bus(b, ch);
+            float peak = 0.0f;
+            for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(src[i]));
+            raisePeak(busPeak_[b], peak * std::max(g0, g1));
             for (int o = 0; o < config_.numOutputs; ++o) {
                 const float r = route(b, ch, o);
                 if (r == 0.0f) continue;
@@ -496,6 +511,12 @@ void Engine::processBlock(float* const* outputs, int n) {
                 for (int i = 0; i < n; ++i) dst[i] += src[i] * r * (g0 + step * float(i + 1));
             }
         }
+    }
+
+    for (int o = 0; o < config_.numOutputs; ++o) {
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(outputs[o][i]));
+        raisePeak(outPeak_[o], peak);
     }
 
     position_.store(main_.pos, std::memory_order_relaxed);

@@ -72,6 +72,15 @@ public:
     bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
     const EngineConfig& config() const { return config_; }
 
+    // ---- Medidores (thread da interface) ----
+    // Pico (valor absoluto, 1.0 = 0 dBFS) desde a última leitura; ler zera.
+    // Faixas: da música atual, depois do volume/mudo. Barramentos: depois do
+    // volume do barramento. Saídas: o que vai para a placa.
+    static constexpr int kMaxMeteredStems = 128;
+    float takeStemPeak(int stem) { return stem >= 0 && stem < kMaxMeteredStems ? stemPeak_[stem].exchange(0.0f, std::memory_order_relaxed) : 0.0f; }
+    float takeBusPeak(int b) { return b >= 0 && b < kNumBuses ? busPeak_[b].exchange(0.0f, std::memory_order_relaxed) : 0.0f; }
+    float takeOutputPeak(int o) { return o >= 0 && o < config_.numOutputs ? outPeak_[o].exchange(0.0f, std::memory_order_relaxed) : 0.0f; }
+
     // ---- Thread de áudio ----
     void process(float* const* outputs, int numFrames);       // canais separados
     void processInterleaved(float* output, int numFrames);    // intercalado
@@ -158,6 +167,12 @@ private:
     std::atomic<bool> loopPub_{false};
     std::atomic<bool> padPub_{false};
     std::atomic<bool> xfadePub_{false};
+    std::atomic<float> stemPeak_[kMaxMeteredStems] = {};
+    std::atomic<float> busPeak_[kNumBuses] = {};
+    std::unique_ptr<std::atomic<float>[]> outPeak_;
+    static void raisePeak(std::atomic<float>& a, float v) {
+        if (v > a.load(std::memory_order_relaxed)) a.store(v, std::memory_order_relaxed);
+    }
 };
 
 }  // namespace palco
