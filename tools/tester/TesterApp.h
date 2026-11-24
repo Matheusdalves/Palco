@@ -84,6 +84,15 @@ private:
     static std::unique_ptr<Entry> makeEntry(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
     void startLoad(const std::string& source, double bpm, int key, palco::Transition t);
     void collectLoads();
+    void setSections(Entry& e, const std::vector<palco::Section>& secs);
+    bool saveSections(Entry& e, std::string& err);
+    int pendingSec_ = -1, pendingSong_ = -1;  // pulo de seção agendado (pisca até acontecer)
+    double pendingAt_ = 0;
+    int secMenu_ = -1;     // seção do menu/renomear
+    char secName_[128] = {};
+    bool openRename_ = false;
+    int dragBorder_ = -1;  // borda sendo arrastada
+    bool sectionsDirty_ = false;
     void saveSettings();
     void loadSettings();
     void refreshMidiPorts();
