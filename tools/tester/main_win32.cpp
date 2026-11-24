@@ -8,6 +8,7 @@
 #include <string>
 
 #include "TesterApp.h"
+#include "UiFonts.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
@@ -113,29 +114,62 @@ LRESULT WINAPI wndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
+// Paleta do Palco: fundo quase preto azulado, painéis um tom acima, um único
+// acento verde-água para "tocando/ligado".
 void setupStyle() {
     ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
     s.WindowRounding = 0;
-    s.ChildRounding = 8;
-    s.FrameRounding = 6;
+    s.ChildRounding = 12;
+    s.FrameRounding = 8;
+    s.PopupRounding = 10;
     s.GrabRounding = 6;
-    s.FramePadding = ImVec2(10, 7);
+    s.ScrollbarRounding = 8;
+    s.ScrollbarSize = 10;
+    s.TabRounding = 8;
+    s.ChildBorderSize = 1;
+    s.FrameBorderSize = 1;
+    s.PopupBorderSize = 1;
+    s.WindowBorderSize = 0;
+    s.FramePadding = ImVec2(12, 8);
     s.ItemSpacing = ImVec2(8, 8);
-    s.WindowPadding = ImVec2(12, 12);
+    s.ItemInnerSpacing = ImVec2(8, 6);
+    s.WindowPadding = ImVec2(14, 12);
+    s.CellPadding = ImVec2(10, 6);
+    s.SelectableTextAlign = ImVec2(0, 0.5f);
+    const ImVec4 bg(0.055f, 0.067f, 0.086f, 1), panel(0.086f, 0.106f, 0.133f, 1), line(0.137f, 0.165f, 0.200f, 1);
+    const ImVec4 surf(0.118f, 0.141f, 0.176f, 1), accent(0.169f, 0.831f, 0.643f, 1);
     ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.04f, 0.045f, 0.055f, 1);
-    c[ImGuiCol_ChildBg] = ImVec4(0.07f, 0.075f, 0.09f, 1);
-    c[ImGuiCol_FrameBg] = ImVec4(0.12f, 0.13f, 0.16f, 1);
-    c[ImGuiCol_Button] = ImVec4(0.16f, 0.18f, 0.22f, 1);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.24f, 0.27f, 0.33f, 1);
-    c[ImGuiCol_Header] = ImVec4(0.18f, 0.44f, 0.84f, 0.45f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.18f, 0.44f, 0.84f, 0.65f);
-    c[ImGuiCol_SliderGrab] = ImVec4(0.85f, 0.87f, 0.9f, 1);
-    c[ImGuiCol_CheckMark] = ImVec4(0.32f, 0.89f, 0.64f, 1);
-    c[ImGuiCol_Tab] = ImVec4(0.12f, 0.13f, 0.16f, 1);
-    c[ImGuiCol_TabSelected] = ImVec4(0.18f, 0.44f, 0.84f, 1);
-    c[ImGuiCol_Border] = ImVec4(1, 1, 1, 0.08f);
+    c[ImGuiCol_Text] = ImVec4(0.902f, 0.929f, 0.953f, 1);
+    c[ImGuiCol_TextDisabled] = ImVec4(0.545f, 0.580f, 0.620f, 1);
+    c[ImGuiCol_WindowBg] = bg;
+    c[ImGuiCol_ChildBg] = panel;
+    c[ImGuiCol_PopupBg] = ImVec4(0.105f, 0.125f, 0.157f, 1);
+    c[ImGuiCol_Border] = line;
+    c[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_FrameBg] = bg;
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.10f, 0.12f, 0.15f, 1);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.12f, 0.145f, 0.18f, 1);
+    c[ImGuiCol_Button] = surf;
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.15f, 0.18f, 0.22f, 1);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.18f, 0.21f, 0.26f, 1);
+    c[ImGuiCol_Header] = ImVec4(accent.x, accent.y, accent.z, 0.16f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.05f);
+    c[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.24f);
+    c[ImGuiCol_CheckMark] = accent;
+    c[ImGuiCol_SliderGrab] = accent;
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.45f, 0.95f, 0.8f, 1);
+    c[ImGuiCol_Separator] = line;
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.17f, 0.20f, 0.24f, 1);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.22f, 0.26f, 0.31f, 1);
+    c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.26f, 0.30f, 0.36f, 1);
+    c[ImGuiCol_TableHeaderBg] = ImVec4(0.105f, 0.125f, 0.157f, 1);
+    c[ImGuiCol_TableBorderLight] = line;
+    c[ImGuiCol_TableBorderStrong] = line;
+    c[ImGuiCol_TableRowBgAlt] = ImVec4(1, 1, 1, 0.02f);
+    c[ImGuiCol_TextSelectedBg] = ImVec4(accent.x, accent.y, accent.z, 0.30f);
+    c[ImGuiCol_NavHighlight] = accent;
 }
 
 }  // namespace
@@ -163,8 +197,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // Fonte do Windows com acentos (a fonte padrão do ImGui não tem).
     if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f * scale, nullptr, io.Fonts->GetGlyphRangesDefault()))
         io.Fonts->AddFontDefault();
-    // Fonte maior em negrito para os números do topo (BPM, tempo) e os cartões da setlist.
-    io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 30.0f * scale, nullptr, io.Fonts->GetGlyphRangesDefault());
+    // Fontes do Windows: números grandes e finos, rótulos em semibold e os ícones do sistema.
+    UiFonts& f = uiFonts();
+    const ImWchar* latin = io.Fonts->GetGlyphRangesDefault();
+    static const ImWchar iconRanges[] = {0xE700, 0xF8FF, 0};
+    f.big = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuisl.ttf", 34.0f * scale, nullptr, latin);
+    f.label = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 13.0f * scale, nullptr, latin);
+    f.title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 18.0f * scale, nullptr, latin);
+    f.heavy = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 46.0f * scale, nullptr, latin);
+    f.icon = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 18.0f * scale, nullptr, iconRanges);
+    if (!f.icon) f.icon = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 18.0f * scale, nullptr, iconRanges);
+    f.iconBig = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 26.0f * scale, nullptr, iconRanges);
+    if (!f.iconBig) f.iconBig = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 26.0f * scale, nullptr, iconRanges);
     setupStyle();
     ImGui::GetStyle().ScaleAllSizes(scale);
     ImGui_ImplWin32_Init(hwnd);
@@ -197,7 +241,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             ImGui::NewFrame();
             app.draw();
             ImGui::Render();
-            const float clear[4] = {0.04f, 0.045f, 0.055f, 1};
+            const float clear[4] = {0.055f, 0.067f, 0.086f, 1};
             g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
             g_context->ClearRenderTargetView(g_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
