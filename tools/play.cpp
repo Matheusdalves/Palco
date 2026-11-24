@@ -38,6 +38,7 @@
 #include "miniaudio.h"
 #include "palco/Engine.h"
 #include "palco/MidiControl.h"
+#include "palco/Prefetcher.h"
 #include "palco/SongLoader.h"
 
 namespace {
@@ -157,6 +158,12 @@ int main(int argc, char** argv) {
     std::vector<palco::Transition> transitions = list.transitions;
 
     palco::Engine engine(cfg);
+    palco::Prefetcher prefetch(engine);  // lê do disco antes de tocar
+    {
+        std::vector<const palco::Song*> refs;
+        for (auto& s : list.songs) refs.push_back(s.get());
+        prefetch.setSongs(refs);
+    }
     engine.setSetlist(std::move(list.songs), list.transitions);
 
     // MIDI

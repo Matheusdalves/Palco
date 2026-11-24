@@ -37,6 +37,7 @@ std::string pickFolder(HWND owner) {
     dlg->GetOptions(&opts);
     dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
     dlg->SetTitle(L"Escolha a pasta do VS (um arquivo de áudio por instrumento)");
+    SetForegroundWindow(owner);  // garante que a janela de escolha aparece na frente
     if (SUCCEEDED(dlg->Show(owner))) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(dlg->GetResult(&item))) {

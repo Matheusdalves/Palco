@@ -138,6 +138,16 @@ Se a pasta já tiver um `.palco`, ele é usado no lugar do reconhecimento autom�
 As seções ainda precisam ser marcadas à mão no `.palco` (na interface gráfica isso
 vai ser feito tocando a música e batendo nos marcadores).
 
+## Memória: tocando direto do disco
+
+Arquivos WAV não são mais carregados inteiros na memória. O Palco abre o
+arquivo mapeado na memória do sistema e lê só o trecho que está tocando. Uma
+linha de leitura antecipada puxa do disco os próximos 4 segundos da música
+atual, o começo de cada seção e o começo da próxima música da setlist, para
+saltos e transições não engasgarem. WAV em 44,1 kHz toca numa placa em 48 kHz
+com conversão de taxa na hora. Outros formatos (MP3, FLAC) ainda são
+decodificados inteiros na memória; para VS grandes, prefira WAV.
+
 ## Arquivo .palco
 
 Também dá para escrever o `.palco` à mão, na mesma pasta dos stems:

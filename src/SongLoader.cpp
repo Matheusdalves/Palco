@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "miniaudio.h"
+#include "palco/AudioFile.h"
 #include "palco/Import.h"
 
 namespace fs = std::filesystem;
@@ -68,39 +69,12 @@ bool isAudioFile(const fs::path& p) {
 }
 
 bool decodeFile(const fs::path& path, double sampleRate, Stem& stem, std::string& error) {
-    auto open = [&](ma_decoder* dec, ma_uint32 channels) {
-        ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, channels, ma_uint32(sampleRate));
-#ifdef _WIN32
-        return ma_decoder_init_file_w(path.wstring().c_str(), &cfg, dec) == MA_SUCCESS;
-#else
-        return ma_decoder_init_file(path.string().c_str(), &cfg, dec) == MA_SUCCESS;
-#endif
-    };
-    ma_decoder dec;
-    if (!open(&dec, 0)) {
-        error = "não consegui abrir " + utf8(path);
-        return false;
-    }
-    if (dec.outputChannels > 2) {  // reabre pedindo estéreo
-        ma_decoder_uninit(&dec);
-        if (!open(&dec, 2)) {
-            error = "não consegui abrir " + utf8(path);
-            return false;
-        }
-    }
-    stem.numChannels = int(dec.outputChannels);
+    auto audio = openAudioFile(utf8(path), sampleRate, error);
+    if (!audio) return false;
+    stem.audio = audio;
+    stem.numChannels = std::min(2, audio->channels);
+    stem.rate = audio->sampleRate / sampleRate;
     stem.samples.clear();
-    ma_uint64 total = 0;
-    if (ma_decoder_get_length_in_pcm_frames(&dec, &total) == MA_SUCCESS && total > 0)
-        stem.samples.reserve(size_t(total) * size_t(stem.numChannels));
-    std::vector<float> chunk(4096 * size_t(stem.numChannels));
-    for (;;) {
-        ma_uint64 read = 0;
-        ma_decoder_read_pcm_frames(&dec, chunk.data(), 4096, &read);
-        if (read == 0) break;
-        stem.samples.insert(stem.samples.end(), chunk.begin(), chunk.begin() + std::ptrdiff_t(read * ma_uint64(stem.numChannels)));
-    }
-    ma_decoder_uninit(&dec);
     return true;
 }
 
@@ -269,7 +243,11 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
     }
     if (clickStem) {
         song->generateClick = false;
-        const ClickAnalysis a = analyzeClick(clickStem->samples.data(), clickStem->numFrames(), clickStem->numChannels, sampleRate);
+        // Analisa até 90 s do click, na taxa do arquivo.
+        const StemAudio& ca = *clickStem->audio;
+        const std::vector<float> head = readFrames(ca, int64_t(ca.sampleRate * 90));
+        ClickAnalysis a = analyzeClick(head.data(), int64_t(head.size()) / ca.channels, ca.channels, ca.sampleRate);
+        a.firstBeat = int64_t(std::llround(double(a.firstBeat) / clickStem->rate));
         if (a.bpm > 0) {
             if (song->bpm <= 0) {
                 song->bpm = a.bpm;
@@ -348,9 +326,17 @@ std::unique_ptr<Song> makeDemoSong(double sr, double bpm, int key, const std::st
     const double roots[] = {tonic, tonic * std::pow(2.0, -3 / 12.0), tonic * std::pow(2.0, 5 / 12.0),
                             tonic * std::pow(2.0, 7 / 12.0)};
 
-    Stem band{"teclado", 2, std::vector<float>(size_t(len) * 2), BusBand};
-    Stem bass{"baixo", 1, std::vector<float>(size_t(len)), BusBand};
-    Stem guide{"guia", 1, std::vector<float>(size_t(len)), BusGuide};
+    auto makeStem = [&](const char* name, int ch, int busId) {
+        Stem s;
+        s.name = name;
+        s.numChannels = ch;
+        s.samples.assign(size_t(len) * size_t(ch), 0.0f);
+        s.bus = busId;
+        return s;
+    };
+    Stem band = makeStem("teclado", 2, BusBand);
+    Stem bass = makeStem("baixo", 1, BusBand);
+    Stem guide = makeStem("guia", 1, BusGuide);
     for (int64_t f = 0; f < len; ++f) {
         const int s = std::max(0, song->sectionAt(f));
         const double t = double(f) / sr, r = roots[s];

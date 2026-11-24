@@ -2,8 +2,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
+
+#include "palco/StemAudio.h"
 
 namespace palco {
 
@@ -19,8 +22,13 @@ enum Bus : int {
 
 struct Stem {
     std::string name;
-    int numChannels = 1;          // 1 ou 2
-    std::vector<float> samples;   // intercalado, na taxa de amostragem do Engine
+    int numChannels = 1;          // 1 ou 2 (canais que vão para o barramento)
+    // Forma 1 (testes e música demo): amostras na taxa do Engine, intercaladas.
+    std::vector<float> samples;
+    // Forma 2 (arquivos): áudio compartilhado, lido do disco ou decodificado,
+    // na taxa do arquivo. rate = frames do arquivo por frame do Engine.
+    std::shared_ptr<const StemAudio> audio;
+    double rate = 1.0;
     int bus = BusBand;
     float gain = 1.0f;
     bool muted = false;
@@ -28,7 +36,11 @@ struct Stem {
     // Estado de execução, pertence à thread de áudio depois de setSong().
     float currentGain = 1.0f;
 
-    int64_t numFrames() const { return numChannels > 0 ? int64_t(samples.size()) / numChannels : 0; }
+    // Duração em frames do Engine.
+    int64_t numFrames() const {
+        if (audio) return audio->frames <= 0 ? 0 : int64_t(double(audio->frames - 1) / rate) + 1;
+        return numChannels > 0 ? int64_t(samples.size()) / numChannels : 0;
+    }
 };
 
 struct Section {

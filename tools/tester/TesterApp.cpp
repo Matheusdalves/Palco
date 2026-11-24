@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -77,7 +78,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
     refreshDevices();
     loadSettings();
-    if (songs_.empty()) {
+    if (songs_.empty() && loads_.empty()) {
         std::string err;
         addSource("demo", 90, 4, Transition{TransitionMode::Crossfade, 0, 4}, err);
         addSource("demo", 120, 9, Transition{TransitionMode::AutoAdvance, 2, 0}, err);
@@ -87,9 +88,12 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
 }
 
 TesterApp::~TesterApp() {
+    for (auto& l : loads_) l.result.wait();  // termina carregamentos antes de sair
+    collectLoads();
     saveSettings();
     disconnectMidi();
     closeAudio();
+    prefetch_.reset();
     if (ctxOk_) ma_context_uninit(&ctx_);
 }
 
@@ -127,7 +131,9 @@ void TesterApp::openAudio() {
         std::lock_guard<std::mutex> lock(midiMutex_);
         closeAudio();
         midi_.reset();
+        prefetch_.reset();
         engine_ = std::make_unique<palco::Engine>(palco::EngineConfig{48000, outputs_, 1024, split_});
+        prefetch_ = std::make_unique<palco::Prefetcher>(*engine_);
         midi_ = std::make_unique<palco::MidiController>(*engine_);
         std::string err;
         midi_->loadMap(mapText_, err);
@@ -193,12 +199,16 @@ void TesterApp::applyRoutes() {
 
 void TesterApp::pushSetlist() {
     if (!engine_) return;
+    // Copiar a Song não copia o áudio: os stems compartilham o arquivo mapeado.
     std::vector<std::unique_ptr<palco::Song>> copies;
     std::vector<Transition> transitions;
+    std::vector<const palco::Song*> refs;
     for (auto& e : songs_) {
         copies.push_back(std::make_unique<palco::Song>(*e.master));
         transitions.push_back(e.transition);
+        refs.push_back(e.master.get());
     }
+    if (prefetch_) prefetch_->setSongs(refs);
     engine_->setSetlist(std::move(copies), transitions);
     lastSong_ = -1;
 }
@@ -212,26 +222,64 @@ void TesterApp::applyStemState(int i) {
     }
 }
 
-bool TesterApp::addSource(const std::string& source, double bpm, int key, Transition t, std::string& err) {
-    Entry e;
-    e.source = source;
-    e.transition = t;
+std::unique_ptr<TesterApp::Entry> TesterApp::makeEntry(const std::string& source, double bpm, int key, Transition t,
+                                                      std::string& err) {
+    auto e = std::make_unique<Entry>();
+    e->source = source;
+    e->transition = t;
     if (source == "demo") {
-        e.demoBpm = bpm;
-        e.demoKey = key;
-        e.master = palco::makeDemoSong(48000, bpm, key, std::string("Demo em ") + kKeys[key % 12]);
+        e->demoBpm = bpm;
+        e->demoKey = key;
+        e->master = palco::makeDemoSong(48000, bpm, key, std::string("Demo em ") + kKeys[((key % 12) + 12) % 12]);
     } else {
-        e.master = palco::openSong(source, 48000, err, &e.report);
-        if (!e.master) return false;
-        if (e.master->title.empty()) {
+        e->master = palco::openSong(source, 48000, err, &e->report);
+        if (!e->master) return nullptr;
+        if (e->master->title.empty()) {
             const auto u = fs::u8path(source).filename().u8string();
-            e.master->title = std::string(u.begin(), u.end());
+            e->master->title = std::string(u.begin(), u.end());
         }
     }
-    e.stemDb.assign(e.master->stems.size(), 0.0f);
-    e.stemMute.assign(e.master->stems.size(), false);
-    songs_.push_back(std::move(e));
+    e->stemDb.assign(e->master->stems.size(), 0.0f);
+    e->stemMute.assign(e->master->stems.size(), false);
+    return e;
+}
+
+bool TesterApp::addSource(const std::string& source, double bpm, int key, Transition t, std::string& err) {
+    auto e = makeEntry(source, bpm, key, t, err);
+    if (!e) return false;
+    songs_.push_back(std::move(*e));
     return true;
+}
+
+// Carrega em outra thread para a janela não travar enquanto decodifica os stems.
+void TesterApp::startLoad(const std::string& source, double bpm, int key, Transition t) {
+    LoadJob job;
+    job.source = source;
+    job.result = std::async(std::launch::async, [source, bpm, key, t] {
+        std::string err;
+        auto e = makeEntry(source, bpm, key, t, err);
+        return std::make_pair(std::move(e), err);
+    });
+    loads_.push_back(std::move(job));
+}
+
+void TesterApp::collectLoads() {
+    bool added = false;
+    while (!loads_.empty() && loads_.front().result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto r = loads_.front().result.get();
+        if (r.first) {
+            songs_.push_back(std::move(*r.first));
+            selected_ = int(songs_.size()) - 1;
+            added = true;
+        } else {
+            message_ += "Não consegui abrir " + loads_.front().source + ": " + r.second + "\n";
+        }
+        loads_.pop_front();
+    }
+    if (added && loads_.empty()) {
+        pushSetlist();
+        saveSettings();
+    }
 }
 
 // ---------------- Configurações ----------------
@@ -258,9 +306,7 @@ void TesterApp::loadSettings() {
             while (std::getline(ss, tok, '\t')) p.push_back(tok);
             if (p.size() < 8) continue;
             Transition t{TransitionMode(std::clamp(std::atoi(p[2].c_str()), 0, 2)), std::atof(p[3].c_str()), std::atof(p[4].c_str())};
-            std::string err;
-            if (!addSource(p[1], std::atof(p[5].c_str()), std::atoi(p[6].c_str()), t, err))
-                message_ += "Não consegui reabrir " + p[1] + ": " + err + "\n";
+            startLoad(p[1], std::atof(p[5].c_str()), std::atoi(p[6].c_str()), t);
             continue;
         }
         std::istringstream ss(line);
@@ -335,6 +381,7 @@ void TesterApp::onMidi(const unsigned char* data, size_t size) {
 // ---------------- Interface ----------------
 
 void TesterApp::draw() {
+    collectLoads();
     if (engine_) {
         engine_->collectGarbage();
         const int cur = engine_->currentSong();
@@ -414,14 +461,8 @@ void TesterApp::drawSetlist() {
     if (ImGui::Button("+ Pasta de VS...")) {
         const std::string folder = pickFolder_ ? pickFolder_() : std::string();
         if (!folder.empty()) {
-            std::string err;
-            if (addSource(folder, 0, 0, Transition{}, err)) {
-                selected_ = int(songs_.size()) - 1;
-                message_.clear();
-                pushSetlist();
-            } else {
-                message_ = err;
-            }
+            message_.clear();
+            startLoad(folder, 0, 0, Transition{});
         }
     }
     ImGui::SameLine();
@@ -431,6 +472,29 @@ void TesterApp::drawSetlist() {
         k = (k + 5) % 12;
         addSource("demo", 80 + 10 * (k % 5), k, Transition{}, err);
         pushSetlist();
+    }
+    // Alternativa à janela de escolher pasta: colar o caminho.
+    ImGui::SetNextItemWidth(-90);
+    const bool enter = ImGui::InputTextWithHint("##path", "ou cole aqui o caminho da pasta do VS", pathBuf_, sizeof pathBuf_,
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if ((ImGui::Button("Adicionar") || enter) && pathBuf_[0]) {
+        std::string p = pathBuf_;
+        p.erase(std::remove(p.begin(), p.end(), '"'), p.end());
+        while (!p.empty() && (p.back() == ' ' || p.back() == '\\' || p.back() == '/')) p.pop_back();
+        while (!p.empty() && p.front() == ' ') p.erase(p.begin());
+        if (!p.empty()) {
+            message_.clear();
+            startLoad(p, 0, 0, Transition{});
+        }
+        pathBuf_[0] = 0;
+    }
+    if (!loads_.empty()) {
+        static const char* spin = "|/-\\";
+        const auto u = fs::u8path(loads_.front().source).filename().u8string();
+        ImGui::TextColored(ImVec4(0.4f, 0.7f, 1, 1), "%c Carregando %s%s", spin[int(ImGui::GetTime() * 8) % 4],
+                           loads_.front().source == "demo" ? "demo" : std::string(u.begin(), u.end()).c_str(),
+                           loads_.size() > 1 ? (" (+" + std::to_string(loads_.size() - 1) + ")").c_str() : "");
     }
     if (!message_.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", message_.c_str());
     ImGui::Separator();
