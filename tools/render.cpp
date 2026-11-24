@@ -1,7 +1,7 @@
 // Renderiza uma música para um WAV multicanal, sem placa de som.
 // Útil para conferir o roteamento: cada canal do WAV é uma saída física.
 //
-//   palco_render <musica.palco | pasta | --demo> <saida.wav> [--outputs N] [--split]
+//   palco_render <musica.palco | --demo> <saida.wav> [--outputs N] [--split]
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,19 +9,19 @@
 #include <string>
 #include <vector>
 
+#include "Utf8Args.h"
 #include "miniaudio.h"
 #include "palco/Engine.h"
 #include "palco/SongLoader.h"
-#include "Utf8Args.h"
 
 int main(int argc, char** argv) {
     const std::vector<std::string> args = utf8Args(argc, argv);
     argc = int(args.size());
-    std::vector<const char*> av;
-    for (const auto& a : args) av.push_back(a.c_str());
-
+    std::vector<const char*> argvUtf8;
+    for (const auto& a : args) argvUtf8.push_back(a.c_str());
+    const char* const* av = argvUtf8.data();
     if (argc < 3) {
-        std::fprintf(stderr, "uso: palco_render <musica.palco | pasta | --demo> <saida.wav> [--outputs N] [--split]\n");
+        std::fprintf(stderr, "uso: palco_render <musica.palco | --demo> <saida.wav> [--outputs N] [--split]\n");
         return 1;
     }
     palco::EngineConfig cfg;
@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
     }
     std::string err;
     auto song = std::strcmp(av[1], "--demo") ? palco::openSong(av[1], cfg.sampleRate, err)
-                                             : palco::makeDemoSong(cfg.sampleRate, 90, 0, "Demo");
+                                               : palco::makeDemoSong(cfg.sampleRate, 90, 0, "Demo");
     if (!song) {
         std::fprintf(stderr, "erro: %s\n", err.c_str());
         return 1;
@@ -47,11 +47,11 @@ int main(int argc, char** argv) {
                                                     ma_uint32(cfg.sampleRate));
     ma_encoder enc;
 #ifdef _WIN32
-    const ma_result r = ma_encoder_init_file_w(std::filesystem::u8path(av[2]).wstring().c_str(), &ecfg, &enc);
+    const ma_result opened = ma_encoder_init_file_w(std::filesystem::u8path(av[2]).wstring().c_str(), &ecfg, &enc);
 #else
-    const ma_result r = ma_encoder_init_file(av[2], &ecfg, &enc);
+    const ma_result opened = ma_encoder_init_file(av[2], &ecfg, &enc);
 #endif
-    if (r != MA_SUCCESS) {
+    if (opened != MA_SUCCESS) {
         std::fprintf(stderr, "erro: não consegui criar %s\n", av[2]);
         return 1;
     }

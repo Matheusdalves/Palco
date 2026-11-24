@@ -27,6 +27,13 @@ que depois será usado pela interface (Flutter) em iOS, Android, macOS e Windows
 
 Ainda não tem: troca de tom/andamento, ASIO e interface gráfica.
 
+## Programa de teste com janela (Windows)
+
+`palco_tester.exe` é uma janela simples para testar tudo sem digitar comandos:
+montar a setlist com pastas de VS, tocar, pular seções, ajustar volumes, escolher
+a placa de som e as saídas, e testar a pedaleira MIDI. A aba "Ajuda" explica o
+passo a passo. Fica em `build\Release\palco_tester.exe` depois de compilar.
+
 ## Compilar
 
 Precisa de CMake 3.20+ e um compilador C++17 (Xcode no Mac, Visual Studio 2022 no Windows).
