@@ -181,7 +181,8 @@ static void test_import_folder() {
     const auto sl = (base / "culto.setlist").u8string();
     CHECK(loadSetlistFile(std::string(sl.begin(), sl.end()), 48000, list, err));
     CHECK(list.songs.size() == 2 && list.songs[0]->title == "Luz da Manhã");
-    fs::remove_all(base);
+    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
+    fs::remove_all(base, ec);
 }
 
 static void test_engine_click_off_counts_in_only() {
@@ -275,7 +276,8 @@ static void test_wav_is_memory_mapped() {
         if (maxErr > k.tol) std::printf("  %s: erro %g\n", k.name, maxErr);
         CHECK(maxErr <= k.tol);
     }
-    fs::remove_all(base);
+    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
+    fs::remove_all(base, ec);
 }
 
 static void test_engine_plays_mapped_wav_with_rate_conversion() {
@@ -314,7 +316,8 @@ static void test_engine_plays_mapped_wav_with_rate_conversion() {
     float peak = 0;
     for (float v : l) peak = std::max(peak, std::fabs(v));
     CHECK(peak > 0.49f && peak < 0.51f);
-    fs::remove_all(base);
+    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
+    fs::remove_all(base, ec);
 }
 
 static void test_prefetcher_runs_alongside_engine() {
@@ -344,7 +347,8 @@ static void test_prefetcher_runs_alongside_engine() {
         prefetch.setSongs({});
     }
     CHECK(engine.positionFrames() == 400 * 256);
-    fs::remove_all(base);
+    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
+    fs::remove_all(base, ec);
 }
 
 int main() {
