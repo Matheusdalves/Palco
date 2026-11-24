@@ -175,6 +175,7 @@ void TesterApp::openAudio() {
                     double(std::max<ma_uint32>(1, device_.playback.internalSampleRate));
         lastCbNs_ = 0;
         lateCallbacks_ = 0;
+        maxGapNs_ = 0;
         if (ma_device_start(&device_) != MA_SUCCESS) {
             ma_device_uninit(&device_);
             return false;
@@ -274,7 +275,13 @@ void TesterApp::applyBusGains() {
 void TesterApp::renderAudio(float* out, int frames) {
     // Conta callbacks atrasados (mais de 1,5 período desde o anterior): sinal de risco de estalo.
     const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (lastCbNs_ != 0 && double(nowNs - lastCbNs_) > periodNs_ * 1.5) lateCallbacks_.fetch_add(1, std::memory_order_relaxed);
+    if (lastCbNs_ != 0) {
+        const int64_t gap = nowNs - lastCbNs_;
+        if (double(gap) > periodNs_ * 2.0) lateCallbacks_.fetch_add(1, std::memory_order_relaxed);  // perto de faltar áudio
+        if (gap > maxGapNs_.load(std::memory_order_relaxed)) maxGapNs_.store(gap, std::memory_order_relaxed);
+    }
+    cbFrames_.store(frames, std::memory_order_relaxed);
+    totalFrames_.fetch_add(frames, std::memory_order_relaxed);
     lastCbNs_ = nowNs;
     engine_->processInterleaved(out, frames);
     const int seq = testSeq_.load(std::memory_order_acquire);
@@ -1244,7 +1251,15 @@ void TesterApp::drawFooter() {
         if (deviceOpen_ && late > 0) {
             ImGui::SameLine(0, 24 * S);
             ImGui::TextColored(kAmber, "atrasos de buffer: %d", late);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Vezes em que a placa esperou mais que 1,5 buffer. Se crescer tocando, aumente o buffer.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Vezes em que o áudio demorou mais que 2 buffers (risco de estalo). Se crescer tocando, aumente o buffer.");
+        }
+        if (deviceOpen_) {
+            ImGui::SameLine(0, 24 * S);
+            static double t0 = ImGui::GetTime();
+            static int64_t f0 = totalFrames_.load();
+            const double el = ImGui::GetTime() - t0;
+            ImGui::TextColored(kMuted, "maior intervalo %.1f ms · %d frames/chamada · %.0f frames/s", double(maxGapNs_.load(std::memory_order_relaxed)) / 1e6,
+                               cbFrames_.load(std::memory_order_relaxed), el > 0.5 ? double(totalFrames_.load() - f0) / el : 0.0);
         }
     }
     if (monoWindows_ && split_ && !exclusiveActive_) {
