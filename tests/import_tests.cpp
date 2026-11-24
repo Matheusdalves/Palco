@@ -108,6 +108,7 @@ static void test_analyze_click() {
     // Click com três níveis (tempo 3 meio acentuado) continua sendo 4/4.
     auto c4 = makeClick(sr, 79, 4, 0.0, 30, 0.75f);
     CHECK(analyzeClick(c4.data(), int64_t(c4.size()), 1, sr).beatsPerBar == 4);
+    // Acento a cada 2 tempos: tratado como 4/4.
     auto c2 = makeClick(sr, 79, 2, 0.0, 20);
     CHECK(analyzeClick(c2.data(), int64_t(c2.size()), 1, sr).beatsPerBar == 4);
     auto c3 = makeClick(sr, 90, 3, 0.0, 20);  // valsa
@@ -219,7 +220,9 @@ static void test_engine_click_off_counts_in_only() {
 
 // WAV escrito à mão: formato PCM 16/24 bits ou float, com um chunk LIST de
 // tamanho ímpar antes do "data" (para testar a leitura dos chunks).
-static void writeRawWav(const fs::path& path, const std::vector<float>& interleaved, int channels, int rate, int bits, bool isFloat) {
+struct WavMarker { uint32_t frame; std::string label; };
+static void writeRawWav(const fs::path& path, const std::vector<float>& interleaved, int channels, int rate, int bits, bool isFloat,
+                        const std::vector<WavMarker>& markers = {}) {
     std::vector<uint8_t> data;
     for (float v : interleaved) {
         if (isFloat) {
@@ -252,6 +255,34 @@ static void writeRawWav(const fs::path& path, const std::vector<float>& interlea
     f.insert(f.end(), {'d', 'a', 't', 'a'});
     u32(f, uint32_t(data.size()));
     f.insert(f.end(), data.begin(), data.end());
+    if (data.size() & 1) f.push_back(0);
+    if (!markers.empty()) {
+        // "cue " depois de "data", como fazem Reaper e Pro Tools.
+        f.insert(f.end(), {'c', 'u', 'e', ' '});
+        u32(f, uint32_t(4 + 24 * markers.size()));
+        u32(f, uint32_t(markers.size()));
+        for (size_t i = 0; i < markers.size(); ++i) {
+            u32(f, uint32_t(i + 1));
+            u32(f, markers[i].frame);
+            f.insert(f.end(), {'d', 'a', 't', 'a'});
+            u32(f, 0);
+            u32(f, 0);
+            u32(f, markers[i].frame);
+        }
+        std::vector<uint8_t> adtl = {'a', 'd', 't', 'l'};
+        for (size_t i = 0; i < markers.size(); ++i) {
+            const std::string& t = markers[i].label;
+            adtl.insert(adtl.end(), {'l', 'a', 'b', 'l'});
+            u32(adtl, uint32_t(4 + t.size() + 1));
+            u32(adtl, uint32_t(i + 1));
+            adtl.insert(adtl.end(), t.begin(), t.end());
+            adtl.push_back(0);
+            if ((t.size() + 1) & 1) adtl.push_back(0);
+        }
+        f.insert(f.end(), {'L', 'I', 'S', 'T'});
+        u32(f, uint32_t(adtl.size()));
+        f.insert(f.end(), adtl.begin(), adtl.end());
+    }
     const uint32_t riff = uint32_t(f.size() - 8);
     std::memcpy(&f[4], &riff, 4);
     std::ofstream out(path, std::ios::binary);
@@ -419,6 +450,84 @@ static void test_release_played_pages() {
     { std::error_code ec; fs::remove_all(base, ec); }
 }
 
+static void test_section_names() {
+    CHECK(sectionNameFromText("Chorus 2") == "Refrão 2");
+    CHECK(sectionNameFromText("PRÉ-REFRÃO") == "Pré-refrão");
+    CHECK(sectionNameFromText("Pre-Chorus") == "Pré-refrão");
+    CHECK(sectionNameFromText("verse") == "Verso");
+    CHECK(sectionNameFromText("Ponte") == "Ponte");
+    CHECK(sectionNameFromText("Outro") == "Final");
+    CHECK(sectionNameFromText("Instrumental 1") == "Instrumental 1");
+    CHECK(sectionNameFromText("Montagem") == "");
+    CHECK(sectionNameFromText("") == "");
+}
+
+// "Fala" sintética: tom de 300 Hz com variação de volume.
+static void addSpeech(std::vector<float>& v, double sr, double from, double seconds) {
+    const int64_t a = int64_t(from * sr), n = int64_t(seconds * sr);
+    for (int64_t i = 0; i < n && a + i < int64_t(v.size()); ++i) {
+        const double t = double(i) / sr;
+        v[size_t(a + i)] += float(0.4 * std::sin(2 * 3.14159265 * 300 * t) * (0.6 + 0.4 * std::sin(2 * 3.14159265 * 4 * t)));
+    }
+}
+
+static void test_sections_from_guide_and_markers() {
+    const double sr = 48000;
+    const fs::path base = fs::temp_directory_path() / "palco_sections_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    // 120 bpm, 4/4: compasso de 2 s. 30 s = 15 compassos.
+    const fs::path dir = base / "Teste Secoes - C - 120bpm";
+    fs::create_directories(dir);
+    writeWav(dir / "01 Click.wav", makeClick(sr, 120, 4, 0.0, 30), sr);
+    std::vector<float> guide(size_t(sr * 30), 0.0f);
+    for (size_t i = 0; i < guide.size(); ++i) guide[i] = float((i * 2654435761u) % 1000) / 1000.0f * 0.002f;  // chiado
+    addSpeech(guide, sr, 6.5, 0.6);  // "Verso" no compasso 4 -> seção no compasso 5
+    addSpeech(guide, sr, 21.5, 0.6);  // "Refrão" no compasso 11...
+    for (double t : {22.5, 23.0, 23.5}) addSpeech(guide, sr, t, 0.2);  // "...2, 3, 4" -> seção no compasso 13
+    writeWav(dir / "02 Guia.wav", guide, sr);
+    writeWav(dir / "Bateria.wav", std::vector<float>(size_t(sr * 30), 0.1f), sr);
+
+    const auto cues = findGuideCues(guide.data(), int64_t(guide.size()), 1, sr);
+    CHECK(cues.size() == 5);
+    std::string err;
+    ImportReport rep;
+    const auto u = dir.u8string();
+    auto song = importFolder(std::string(u.begin(), u.end()), sr, err, &rep);
+    CHECK(song != nullptr);
+    if (song) {
+        CHECK(song->sections.size() == 3);
+        if (song->sections.size() == 3) {
+            CHECK(song->sections[0].name == "Intro" && song->sections[0].startBar == 1 && song->sections[0].lengthBars == 4);
+            CHECK(song->sections[1].startBar == 5 && song->sections[1].lengthBars == 8);
+            CHECK(song->sections[2].startBar == 13 && song->sections[2].lengthBars == 3);
+        }
+        CHECK(rep.sectionSource.find("guia") != std::string::npos);
+    }
+
+    // Marcadores no WAV têm prioridade e trazem os nomes.
+    const fs::path dir2 = base / "Com Marcadores - D - 120bpm";
+    fs::create_directories(dir2);
+    writeWav(dir2 / "01 Click.wav", makeClick(sr, 120, 4, 0.0, 30), sr);
+    std::vector<float> g2(size_t(sr * 30), 0.0f);
+    writeRawWav(dir2 / "02 Guia.wav", g2, 1, 48000, 16, false,
+                {{0, "Intro"}, {uint32_t(sr * 8), "Verse 1"}, {uint32_t(sr * 16 + 300), "CHORUS"}, {uint32_t(sr * 24), "Montagem"}});
+    const auto u2 = dir2.u8string();
+    ImportReport rep2;
+    auto s2 = importFolder(std::string(u2.begin(), u2.end()), sr, err, &rep2);
+    CHECK(s2 != nullptr);
+    if (s2) {
+        CHECK(s2->sections.size() == 4);
+        if (s2->sections.size() == 4) {
+            CHECK(s2->sections[0].name == "Intro" && s2->sections[0].lengthBars == 4);
+            CHECK(s2->sections[1].name == "Verso 1" && s2->sections[1].startBar == 5);
+            CHECK(s2->sections[2].name == "Refrão" && s2->sections[2].startBar == 9);
+            CHECK(s2->sections[3].name == "Montagem" && s2->sections[3].startBar == 13 && s2->sections[3].lengthBars == 3);
+        }
+        CHECK(rep2.sectionSource.find("marcadores") != std::string::npos);
+    }
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"reconhece stems pelo nome", test_classify_names},
@@ -430,6 +539,8 @@ int main() {
         {"WAV 44,1 kHz tocando a 48 kHz, sem duplicar ao copiar", test_engine_plays_mapped_wav_with_rate_conversion},
         {"leitura antecipada do disco junto com o motor", test_prefetcher_runs_alongside_engine},
         {"devolve ao sistema o trecho que já tocou", test_release_played_pages},
+        {"nomes de seção (PT/EN)", test_section_names},
+        {"seções pelas falas da guia e pelos marcadores do WAV", test_sections_from_guide_and_markers},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

@@ -7,6 +7,7 @@
 #include <regex>
 
 #include "palco/Song.h"
+#include "palco/StemAudio.h"
 
 namespace palco {
 
@@ -170,7 +171,8 @@ ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, d
             std::nth_element(d.begin(), d.begin() + std::ptrdiff_t(d.size() / 2), d.end());
             const size_t period = d[d.size() / 2];
             if (period >= 2 && period <= 7) {
-                // Acento a cada 2 tempos quase sempre é 4/4 com o tempo 3 acentuado (2/4 é raro em VS); o usuário pode corrigir no .palco.
+                // Acento a cada 2 tempos quase sempre é 4/4 com o tempo 3 acentuado
+                // (2/4 é raro em VS); o usuário pode corrigir no .palco.
                 out.beatsPerBar = period == 2 ? 4 : int(period);
                 // primeiro tempo 1: o primeiro click forte, recuando compassos inteiros
                 size_t first = strong.front();
@@ -180,6 +182,117 @@ ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, d
         }
     }
     return out;
+}
+
+namespace {
+
+// Falas a partir do envelope (RMS a cada `hop` frames).
+std::vector<GuideCue> cuesFromEnvelope(const std::vector<float>& env, int64_t hop) {
+    std::vector<GuideCue> out;
+    const int64_t hops = int64_t(env.size());
+    if (hops < 10) return out;
+    std::vector<float> sorted = env;
+    std::sort(sorted.begin(), sorted.end());
+    const float peak = sorted.back();
+    if (peak <= 1e-4f) return out;
+    const float noise = sorted[sorted.size() / 10];
+    const float threshold = std::max({noise * 4.0f, peak * 0.06f, 1e-4f});
+
+    const int64_t maxGap = 25, minLen = 8, maxLen = 400;  // 250 ms, 80 ms, 4 s (passos de 10 ms)
+    int64_t start = -1, lastOn = -1;
+    auto close = [&] {
+        if (start >= 0 && lastOn - start + 1 >= minLen && lastOn - start + 1 <= maxLen)
+            out.push_back({start * hop, (lastOn + 1) * hop});
+        start = -1;
+    };
+    for (int64_t h = 0; h < hops; ++h) {
+        if (env[size_t(h)] < threshold) continue;
+        if (start >= 0 && h - lastOn > maxGap) close();
+        if (start < 0) start = h;
+        lastOn = h;
+    }
+    close();
+    return out;
+}
+
+template <class Sample>
+std::vector<float> envelope(int64_t frames, int channels, int64_t hop, Sample sample) {
+    std::vector<float> env;
+    env.reserve(size_t(frames / hop) + 1);
+    for (int64_t h = 0; (h + 1) * hop <= frames; ++h) {
+        double sum = 0.0;
+        for (int64_t f = h * hop; f < (h + 1) * hop; ++f)
+            for (int c = 0; c < channels; ++c) {
+                const double v = sample(f, c);
+                sum += v * v;
+            }
+        env.push_back(float(std::sqrt(sum / double(hop * channels))));
+    }
+    return env;
+}
+
+}  // namespace
+
+std::vector<GuideCue> findGuideCues(const float* samples, int64_t frames, int channels, double sr) {
+    const int64_t hop = std::max<int64_t>(1, int64_t(sr * 0.01));
+    return cuesFromEnvelope(envelope(frames, channels, hop, [&](int64_t f, int c) { return samples[f * channels + c]; }), hop);
+}
+
+std::vector<GuideCue> findGuideCues(const StemAudio& a) {
+    const int64_t hop = std::max<int64_t>(1, int64_t(a.sampleRate * 0.01));
+    return cuesFromEnvelope(envelope(a.frames, std::min(a.channels, 2), hop, [&](int64_t f, int c) { return a.sample(f, c); }), hop);
+}
+
+std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
+                                     int totalBars) {
+    std::vector<int> bars;
+    if (framesPerBar <= 0) return bars;
+    size_t i = 0;
+    while (i < cues.size()) {
+        // Agrupa falas próximas ("Refrão... 1, 2, 3, 4") num aviso só.
+        int64_t end = cues[i].end;
+        size_t j = i + 1;
+        while (j < cues.size() && double(cues[j].start - end) < framesPerBar) end = std::max(end, cues[j++].end);
+        // Primeiro tempo 1 depois do aviso (folga de 1/8 de compasso para falas que encostam no tempo).
+        const double pos = double(end - gridOffset) / framesPerBar - 0.125;
+        const int bar = int(std::ceil(pos)) + 1;
+        if (bar > 1 && bar <= totalBars && (bars.empty() || bar > bars.back())) bars.push_back(bar);
+        i = j;
+    }
+    return bars;
+}
+
+std::string sectionNameFromText(const std::string& text) {
+    const std::string s = normalize(text);
+    static const struct { const char* word; const char* name; } names[] = {
+        {"pre-refrao", "Pré-refrão"}, {"pre refrao", "Pré-refrão"}, {"prerefrao", "Pré-refrão"},
+        {"pre-chorus", "Pré-refrão"}, {"pre chorus", "Pré-refrão"}, {"prechorus", "Pré-refrão"},
+        {"pre-coro", "Pré-refrão"}, {"pre coro", "Pré-refrão"},
+        {"intro", "Intro"}, {"introducao", "Intro"},
+        {"verso", "Verso"}, {"verse", "Verso"}, {"estrofe", "Verso"},
+        {"refrao", "Refrão"}, {"chorus", "Refrão"}, {"coro", "Refrão"},
+        {"ponte", "Ponte"}, {"bridge", "Ponte"}, {"puente", "Ponte"},
+        {"interludio", "Interlúdio"}, {"interlude", "Interlúdio"}, {"instrumental", "Instrumental"},
+        {"solo", "Solo"}, {"tag", "Tag"}, {"vamp", "Vamp"}, {"breakdown", "Breakdown"}, {"break", "Breakdown"},
+        {"final", "Final"}, {"outro", "Final"}, {"ending", "Final"}, {"fim", "Final"},
+    };
+    for (const auto& n : names) {
+        if (!hasWord(s, n.word)) continue;
+        std::string name = n.name;
+        // Número logo depois: "Verso 2", "chorus 3".
+        const size_t p = s.find(n.word) + std::char_traits<char>::length(n.word);
+        for (size_t k = p; k < s.size(); ++k) {
+            if (std::isdigit(static_cast<unsigned char>(s[k]))) {
+                size_t e = k;
+                while (e < s.size() && std::isdigit(static_cast<unsigned char>(s[e]))) ++e;
+                name += " " + s.substr(k, e - k);
+                break;
+            }
+            if (std::isalpha(static_cast<unsigned char>(s[k]))) break;
+        }
+        return name;
+    }
+    return "";
 }
 
 }  // namespace palco

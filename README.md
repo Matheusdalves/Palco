@@ -135,8 +135,18 @@ marcar as seções), use:
 ```
 
 Se a pasta já tiver um `.palco`, ele é usado no lugar do reconhecimento automático.
-As seções ainda precisam ser marcadas à mão no `.palco` (na interface gráfica isso
-vai ser feito tocando a música e batendo nos marcadores).
+As seções são criadas sozinhas, nesta ordem de preferência:
+
+1. **Marcadores gravados nos WAV** (Reaper, Pro Tools, Logic e outros gravam o
+   chunk `cue`). O nome do marcador vira o nome da seção: "Chorus 2" vira
+   "Refrão 2", "Verse" vira "Verso", "Bridge" vira "Ponte".
+2. **Falas da faixa de guia** ("Refrão", "Ponte", "1, 2, 3, 4"): cada aviso
+   marca o início da seção no tempo 1 seguinte. Por enquanto o Palco acha onde
+   estão as falas, mas ainda não entende as palavras, então os nomes ficam
+   provisórios ("Intro", "Parte 1", "Parte 2"...) para você renomear.
+3. Sem nada disso, a música inteira vira uma seção só.
+
+Tudo pode ser ajustado no `.palco` (linhas `section "Nome" compasso_inicial compassos`).
 
 ## Memória: tocando direto do disco
 

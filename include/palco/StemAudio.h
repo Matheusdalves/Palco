@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace palco {
@@ -21,6 +22,9 @@ struct StemAudio {
     const uint8_t* data = nullptr;  // intercalado
     std::vector<float> owned;       // quando decodificado (data aponta para cá)
     std::shared_ptr<void> mapping;  // mantém o arquivo mapeado vivo
+    // Marcadores gravados no WAV (chunk "cue " + rótulos "labl"), em frames do arquivo.
+    struct Marker { int64_t frame; std::string label; };
+    std::vector<Marker> markers;
     bool memoryMapped() const { return mapping != nullptr; }
 
     int bytesPerSample() const {

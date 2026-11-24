@@ -167,6 +167,64 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     return song;
 }
 
+// Seções automáticas: 1) marcadores gravados nos WAV (com nome, quando têm);
+// 2) falas da guia ("Refrão", "Ponte"...), que avisam a seção seguinte;
+// 3) nenhuma: a música inteira vira uma seção só.
+static void detectSections(Song& song, int totalBars, ImportReport& report) {
+    std::vector<std::pair<int, std::string>> starts;  // compasso, nome
+    const Stem* markerStem = nullptr;
+    for (int pass = 0; pass < 3 && !markerStem; ++pass)
+        for (const auto& st : song.stems) {
+            const bool wanted = pass == 0 ? st.bus == BusGuide : pass == 1 ? st.bus == BusClick : true;
+            if (wanted && st.audio && !st.audio->markers.empty()) { markerStem = &st; break; }
+        }
+    if (markerStem) {
+        for (const auto& m : markerStem->audio->markers) {
+            const double f = double(m.frame) / markerStem->rate;
+            const int bar = int(std::lround((f - double(song.gridOffset)) / song.framesPerBar())) + 1;
+            if (bar < 1 || bar > totalBars) continue;
+            std::string name = sectionNameFromText(m.label);
+            if (name.empty()) name = m.label;
+            if (!starts.empty() && starts.back().first == bar) { starts.back().second = name; continue; }
+            starts.push_back({bar, name});
+        }
+        report.sectionSource = "marcadores do arquivo " + markerStem->name;
+    } else {
+        // A guia falada: o stem de guia que não é o click, de preferência com "guia"/"cue" no nome.
+        const Stem* guide = nullptr;
+        for (const auto& st : song.stems)
+            if (st.bus == BusGuide && st.audio && (!guide || classifyStem(st.name).role == "Guia")) guide = &st;
+        if (guide) {
+            std::vector<GuideCue> cues = findGuideCues(*guide->audio);
+            for (auto& c : cues) {
+                c.start = int64_t(double(c.start) / guide->rate);
+                c.end = int64_t(double(c.end) / guide->rate);
+            }
+            for (int bar : sectionBarsFromCues(cues, song.gridOffset, song.framesPerBar(), totalBars))
+                starts.push_back({bar, ""});
+            if (!starts.empty()) report.sectionSource = "falas da guia (" + guide->name + ")";
+        }
+    }
+    if (starts.empty() || starts.front().first != 1) starts.insert(starts.begin(), {1, ""});
+    if (starts.size() == 1) {
+        song.sections = {{"Música", 1, totalBars}};
+        report.sectionSource = "nenhuma";
+        report.warnings.push_back("seções não encontradas: a música inteira é uma seção só");
+        return;
+    }
+    song.sections.clear();
+    int unnamed = 0;
+    for (size_t i = 0; i < starts.size(); ++i) {
+        const int end = i + 1 < starts.size() ? starts[i + 1].first : totalBars + 1;
+        if (end <= starts[i].first) continue;
+        std::string name = starts[i].second;
+        if (name.empty()) name = (i == 0 && starts.size() > 1 && starts[1].first <= 9) ? "Intro" : "Parte " + std::to_string(++unnamed);
+        song.sections.push_back({name, starts[i].first, end - starts[i].first});
+    }
+    if (report.sectionSource.rfind("falas", 0) == 0)
+        report.warnings.push_back("seções criadas pelas falas da guia, com nomes provisórios: confira e renomeie");
+}
+
 std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate, std::string& error,
                                    ImportReport* reportOut) {
     ImportReport report;
@@ -270,12 +328,10 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
         report.warnings.push_back("BPM não encontrado; usei 120. Ajuste no .palco ou coloque '72bpm' no nome da pasta");
     }
 
-    // Sem marcadores: uma seção só com a música inteira. As seções se marcam depois.
     int64_t len = 0;
     for (const auto& st : song->stems) len = std::max(len, st.numFrames());
     const int bars = std::max(1, int(std::ceil(double(len - song->gridOffset) / song->framesPerBar())));
-    song->sections = {{"Música", 1, bars}};
-    report.warnings.push_back("seções ainda não marcadas: a música inteira é uma seção só");
+    detectSections(*song, bars, report);
 
     song->finalize();
     if (reportOut) *reportOut = report;

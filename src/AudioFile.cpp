@@ -87,7 +87,10 @@ bool parseWav(const std::shared_ptr<Mapping>& m, StemAudio& a) {
     if (n < 12 || std::memcmp(p, "RIFF", 4) != 0 || std::memcmp(p + 8, "WAVE", 4) != 0) return false;
     uint16_t fmtTag = 0, channels = 0, bits = 0;
     uint32_t rate = 0;
-    bool haveFmt = false;
+    bool haveFmt = false, haveData = false;
+    struct Cue { uint32_t id; uint32_t frame; };
+    std::vector<Cue> cues;
+    std::vector<std::pair<uint32_t, std::string>> labels;
     uint64_t pos = 12;
     while (pos + 8 <= n) {
         const uint8_t* c = p + pos;
@@ -100,8 +103,9 @@ bool parseWav(const std::shared_ptr<Mapping>& m, StemAudio& a) {
             bits = rd16(p + body + 14);
             if (fmtTag == 0xFFFE && size >= 26 && body + 26 <= n) fmtTag = rd16(p + body + 24);  // WAVE_FORMAT_EXTENSIBLE
             haveFmt = true;
-        } else if (std::memcmp(c, "data", 4) == 0 && haveFmt) {
-            if (size == 0xFFFFFFFFu || body + size > n) size = n - body;  // arquivos gravados sem fechar o cabeçalho
+        } else if (std::memcmp(c, "data", 4) == 0 && haveFmt && !haveData) {
+            const bool open = size == 0xFFFFFFFFu || body + size > n;  // gravado sem fechar o cabeçalho
+            if (open) size = n - body;
             if (channels == 0 || rate == 0) return false;
             if (fmtTag == 1 && bits == 16) a.format = StemAudio::Format::Int16;
             else if (fmtTag == 1 && bits == 24) a.format = StemAudio::Format::Int24;
@@ -113,11 +117,41 @@ bool parseWav(const std::shared_ptr<Mapping>& m, StemAudio& a) {
             a.frames = int64_t(size / (uint64_t(channels) * uint64_t(bits / 8)));
             a.data = p + body;
             a.mapping = m;
-            return a.frames > 0;
+            haveData = true;
+            if (open) break;
+        } else if (std::memcmp(c, "cue ", 4) == 0 && size >= 4 && body + size <= n) {
+            // Pontos de 24 bytes: id, posição, "data", início do chunk, início do bloco, offset em amostras.
+            const uint32_t count = rd32(p + body);
+            for (uint32_t i = 0; i < count && 4 + uint64_t(i + 1) * 24 <= size; ++i) {
+                const uint8_t* q = p + body + 4 + uint64_t(i) * 24;
+                cues.push_back({rd32(q), rd32(q + 20)});
+            }
+        } else if (std::memcmp(c, "LIST", 4) == 0 && size >= 4 && body + size <= n && std::memcmp(p + body, "adtl", 4) == 0) {
+            uint64_t q = body + 4;
+            while (q + 8 <= body + size) {
+                const uint32_t sub = rd32(p + q + 4);
+                if (q + 8 + sub > body + size) break;
+                if ((std::memcmp(p + q, "labl", 4) == 0 || std::memcmp(p + q, "note", 4) == 0) && sub >= 4) {
+                    const char* txt = reinterpret_cast<const char*>(p + q + 12);
+                    size_t len = sub - 4;
+                    while (len > 0 && txt[len - 1] == 0) --len;
+                    if (std::memcmp(p + q, "labl", 4) == 0) labels.push_back({rd32(p + q + 8), std::string(txt, len)});
+                }
+                q += 8 + sub + (sub & 1);
+            }
         }
         pos = body + size + (size & 1);  // chunks têm tamanho par
     }
-    return false;
+    if (!haveData) return false;
+    std::sort(cues.begin(), cues.end(), [](const Cue& x, const Cue& y) { return x.frame < y.frame; });
+    for (const Cue& cue : cues) {
+        if (int64_t(cue.frame) >= a.frames) continue;
+        std::string label;
+        for (const auto& l : labels)
+            if (l.first == cue.id) label = l.second;
+        a.markers.push_back({int64_t(cue.frame), label});
+    }
+    return a.frames > 0;
 }
 
 }  // namespace

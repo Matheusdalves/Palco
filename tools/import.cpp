@@ -33,6 +33,14 @@ static bool importOne(const std::string& folder, bool dry) {
                 song->bpm, rep.bpmSource.c_str(), song->beatsPerBar, int(song->lengthFrames / 48000 / 60),
                 int(song->lengthFrames / 48000 % 60));
     for (const auto& s : rep.stems) std::printf("  %-10s %s\n", s.role.c_str(), s.file.c_str());
+    std::printf("  Seções (%s):\n", rep.sectionSource.c_str());
+    for (int i = 0; i < int(song->sections.size()); ++i) {
+        const auto& sec = song->sections[size_t(i)];
+        const int64_t f = song->sectionStart(i);
+        const int64_t t = f < 0 ? 0 : f / int64_t(song->sampleRate);
+        std::printf("    %-14s compasso %3d, %3d compassos, começa em %d:%02d\n", sec.name.c_str(), sec.startBar,
+                    sec.lengthBars, int(t / 60), int(t % 60));
+    }
     for (const auto& w : rep.warnings) std::printf("  aviso: %s\n", w.c_str());
     if (dry) return true;
     fs::path out = fs::u8path(rep.folder) / fs::u8path(song->title + ".palco");
