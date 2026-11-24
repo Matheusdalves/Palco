@@ -33,4 +33,22 @@ struct ClickAnalysis {
 // Analisa um stem de click (mono ou estéreo intercalado) e estima o andamento.
 ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, double sampleRate);
 
+// Falas da guia ("Refrão", "Ponte", "1, 2, 3, 4"...): trechos com voz entre
+// silêncios, em frames. Não reconhece as palavras, só onde elas estão.
+struct GuideCue { int64_t start = 0, end = 0; };
+std::vector<GuideCue> findGuideCues(const float* samples, int64_t frames, int channels, double sampleRate);
+// Mesmo, lendo direto de um stem (WAV mapeado), em frames do arquivo.
+std::vector<GuideCue> findGuideCues(const struct StemAudio& audio);
+
+// Compassos (começando em 1) onde começam seções, a partir das falas da guia:
+// falas a menos de um compasso uma da outra formam um aviso só, e a seção
+// começa no primeiro tempo 1 depois do aviso.
+// gridOffset e framesPerBar descrevem a grade da música; totalBars limita.
+std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
+                                     int totalBars);
+
+// Nome padronizado de seção a partir de um texto (marcador do WAV ou fala da
+// guia): "chorus 2" -> "Refrão 2", "VERSO" -> "Verso". Vazio se não reconhecer.
+std::string sectionNameFromText(const std::string& text);
+
 }  // namespace palco
