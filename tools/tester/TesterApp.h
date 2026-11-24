@@ -1,6 +1,7 @@
 #pragma once
 // Programa de teste com janela: monta a setlist com pastas de VS, toca,
 // escolhe placa de som e saídas, e testa o MIDI. Não é a interface final.
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <future>
@@ -17,6 +18,15 @@
 
 class RtMidiIn;
 
+// Medidor de nível da interface: sobe na hora, desce suave e segura o pico ~1 s.
+struct LevelMeter {
+    float db = -90;      // nível mostrado (dBFS)
+    float peakDb = -90;  // pico segurado
+    double peakAt = 0;   // quando o pico foi segurado
+    double clipAt = -10; // último instante em que passou de 0 dBFS
+    void feed(float peak, double now, float dt);
+};
+
 class TesterApp {
 public:
     // pickFolder abre o seletor de pasta do sistema e devolve o caminho em UTF-8 ("" se cancelar).
@@ -26,8 +36,18 @@ public:
     void draw();  // chame a cada quadro, dentro de um frame do ImGui
 
     void onMidi(const unsigned char* data, size_t size);  // chamado pela thread do MIDI
+    void renderAudio(float* out, int frames);             // chamado pela thread de áudio
 
 private:
+    // Teste de lado (bip numa saída só), gerado no callback de áudio, fora do motor.
+    std::atomic<int> testSide_{-1};
+    std::atomic<int> testSeq_{0};
+    int testSeqSeen_ = 0;    // só a thread de áudio
+    int testPos_ = 1 << 30;  // só a thread de áudio
+    bool onlyCue_ = false;   // ouvir só click e guia (banda e pad zerados)
+    bool monoWindows_ = false;
+    double monoCheckedAt_ = -10;
+    void checkWindowsMono();
     struct Entry {
         std::string source;  // pasta ou .palco; "demo" para música sintetizada
         double demoBpm = 90;
@@ -111,6 +131,10 @@ private:
     int quantize_ = 2;
     float busDb_[palco::kNumBuses] = {0, 0, 0, -6};
     float masterDb_ = 0;
+    std::vector<LevelMeter> stemMeters_;
+    LevelMeter busMeters_[palco::kNumBuses];
+    LevelMeter masterMeter_;
+    void updateMeters();
     Route routes_[palco::kNumBuses];
 
     // MIDI
