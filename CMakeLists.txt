@@ -63,6 +63,7 @@ endif()
 add_executable(palco_play tools/play.cpp)
 target_link_libraries(palco_play PRIVATE palco_io rtmidi)
 
+
 add_executable(palco_import tools/import.cpp)
 target_link_libraries(palco_import PRIVATE palco_io)
 
@@ -73,6 +74,21 @@ if(WIN32)
   target_link_libraries(palco_play PRIVATE shell32)
   target_link_libraries(palco_import PRIVATE shell32)
   target_link_libraries(palco_render PRIVATE shell32)
+endif()
+
+# Programa de teste com janela (Windows por enquanto): Dear ImGui + DirectX 11.
+if(WIN32)
+  add_library(imgui STATIC
+    third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp third_party/imgui/backends/imgui_impl_win32.cpp
+    third_party/imgui/backends/imgui_impl_dx11.cpp)
+  target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/backends)
+  target_link_libraries(imgui PUBLIC d3d11 d3dcompiler dxgi dwmapi)
+  add_executable(palco_tester WIN32 tools/tester/main_win32.cpp tools/tester/TesterApp.cpp)
+  target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui ole32 shell32 uuid)
+  if(MINGW)
+    target_link_options(palco_tester PRIVATE -static -municode)
+  endif()
 endif()
 
 enable_testing()
