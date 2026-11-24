@@ -93,6 +93,7 @@ private:
     bool openRename_ = false;
     int dragBorder_ = -1;  // borda sendo arrastada
     bool sectionsDirty_ = false;
+    bool speechModel_ = false;  // modelo de voz encontrado ao lado do programa
     void saveSettings();
     void loadSettings();
     void refreshMidiPorts();

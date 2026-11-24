@@ -86,6 +86,16 @@ void midiCallback(double, std::vector<unsigned char>* msg, void* user) {
 TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settingsPath)
     : pickFolder_(std::move(pickFolder)), settingsPath_(std::move(settingsPath)) {
     std::snprintf(mapText_, sizeof mapText_, "%s", kDefaultMap);
+    // Modelo de voz (opcional) ao lado do programa: entende as falas da guia e nomeia as seções.
+    {
+        std::error_code ec;
+        const fs::path model = fs::u8path(settingsPath_).parent_path() / "modelos" / "ggml-base-q5_1.bin";
+        if (fs::exists(model, ec)) {
+            const auto u = model.u8string();
+            palco::setSpeechModel(std::string(u.begin(), u.end()));
+            speechModel_ = true;
+        }
+    }
     ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
     refreshDevices();
     loadSettings();
@@ -2112,6 +2122,12 @@ void TesterApp::drawSongDetails() {
                 e.report.bpmSource.empty() ? "-" : e.report.bpmSource.c_str());
     ImGui::Text("Compasso %d/4   ·   início em %.2f s   ·   click %s", e.master->beatsPerBar,
                 double(e.master->gridOffset) / e.master->sampleRate, e.master->generateClick ? "gerado pelo app" : "do VS");
+    ImGui::Text("Seções: %d   (%s)", int(e.master->sections.size()),
+                e.report.fromPalcoFile ? "do arquivo .palco"
+                : e.report.sectionSource.empty() ? "-"
+                                                 : e.report.sectionSource.c_str());
+    if (!e.report.fromPalcoFile && !speechModel_)
+        ImGui::TextColored(kMuted, "Sem o modelo de voz: as seções vêm só das pausas da guia, com nomes provisórios.");
     for (const auto& w : e.report.warnings) ImGui::TextColored(kAmber, "Aviso: %s", w.c_str());
     if (!e.report.fromPalcoFile && !e.report.stems.empty() && ImGui::Button("Gravar .palco na pasta (para marcar seções)")) {
         std::string err;
