@@ -7,6 +7,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+if(MSVC)
+  add_compile_options(/utf-8)  # fontes e textos em UTF-8 (acentos)
+endif()
+
 option(PALCO_SANITIZE "Compilar com AddressSanitizer/UBSan" OFF)
 
 find_package(Threads REQUIRED)
@@ -20,7 +24,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # Núcleo do motor: não depende de nenhum driver de áudio.
-add_library(palco_core STATIC src/Engine.cpp src/MidiControl.cpp)
+add_library(palco_core STATIC src/Engine.cpp src/MidiControl.cpp src/Import.cpp)
 target_include_directories(palco_core PUBLIC include)
 
 add_library(palco_io STATIC src/SongLoader.cpp)
@@ -58,6 +62,13 @@ endif()
 
 add_executable(palco_play tools/play.cpp)
 target_link_libraries(palco_play PRIVATE palco_io rtmidi)
+if(WIN32)
+  target_link_libraries(palco_play PRIVATE shell32)
+  target_link_libraries(palco_import PRIVATE shell32)
+endif()
+
+add_executable(palco_import tools/import.cpp)
+target_link_libraries(palco_import PRIVATE palco_io)
 
 add_executable(palco_render tools/render.cpp)
 target_link_libraries(palco_render PRIVATE palco_io)
@@ -66,3 +77,7 @@ enable_testing()
 add_executable(palco_tests tests/engine_tests.cpp)
 target_link_libraries(palco_tests PRIVATE palco_core Threads::Threads)
 add_test(NAME palco_tests COMMAND palco_tests)
+
+add_executable(palco_import_tests tests/import_tests.cpp)
+target_link_libraries(palco_import_tests PRIVATE palco_io Threads::Threads)
+add_test(NAME palco_import_tests COMMAND palco_import_tests)

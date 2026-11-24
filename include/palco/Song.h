@@ -43,13 +43,15 @@ struct Song {
     double bpm = 120.0;          // andamento constante nesta prova técnica
     int beatsPerBar = 4;
     int key = -1;                // tom: 0=C, 1=C#, ... 11=B; -1 = não informado
+    int64_t gridOffset = 0;      // frame do tempo 1 do compasso 1 (silêncio antes do click)
+    bool generateClick = true;   // false quando o VS já traz um stem de click
     std::vector<Stem> stems;
     std::vector<Section> sections;
     int64_t lengthFrames = 0;    // calculado por finalize()
 
     double framesPerBeat() const { return sampleRate * 60.0 / bpm; }
     double framesPerBar() const { return framesPerBeat() * beatsPerBar; }
-    int64_t beatToFrame(int64_t beat) const { return std::llround(double(beat) * framesPerBeat()); }
+    int64_t beatToFrame(int64_t beat) const { return gridOffset + std::llround(double(beat) * framesPerBeat()); }
     int64_t barToFrame(int bar1Based) const { return beatToFrame(int64_t(bar1Based - 1) * beatsPerBar); }
     int64_t sectionStart(int i) const { return barToFrame(sections[i].startBar); }
     int64_t sectionEnd(int i) const { return barToFrame(sections[i].startBar + sections[i].lengthBars); }

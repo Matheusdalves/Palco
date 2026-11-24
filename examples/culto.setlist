@@ -1,4 +1,4 @@
-# Exemplo de setlist. Troque "demo" pelo caminho do .palco de cada música.
+# Exemplo de setlist. Troque "demo" pela pasta do VS (entre aspas) ou pelo .palco.
 title Culto de domingo
 song demo 90 E crossfade 4     # crossfade de 4 s para a próxima
 song demo 120 A auto 2         # emenda na próxima com 2 s de contagem
