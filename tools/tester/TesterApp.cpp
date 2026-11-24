@@ -1011,6 +1011,14 @@ void TesterApp::draw() {
         }
     }
     updateMeters();
+    if (sectionsDirty_ && engine_ && !engine_->isPlaying()) {  // seções editadas enquanto tocava
+        sectionsDirty_ = false;
+        const int cur = engine_->currentSong();
+        const int64_t pos = engine_->positionFrames();
+        pushSetlist();
+        if (cur >= 0) engine_->goToSong(cur);
+        engine_->seek(std::max<int64_t>(0, pos));
+    }
     if (ImGui::GetTime() - monoCheckedAt_ > 2.0) {
         monoCheckedAt_ = ImGui::GetTime();
         checkWindowsMono();
@@ -1507,6 +1515,12 @@ void TesterApp::drawTimeline(Entry& e) {
         gradRect(dl, ImVec2(x0 + 1, p.y), ImVec2(x1 - 1, p.y + chipH), alpha(lighten(c, 0.12f), on ? 1.0f : 0.55f),
                  alpha(c, on ? 0.95f : 0.45f), 7 * S);
         if (on) dl->AddRect(ImVec2(x0 + 1, p.y), ImVec2(x1 - 1, p.y + chipH), col(1, 1, 1, 0.6f), 7 * S, 0, 1.5f);
+        if (i == pendingSec_) {  // pulo agendado: pisca até acontecer
+            const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
+            dl->AddRectFilled(ImVec2(x0 + 1, p.y), ImVec2(x1 - 1, p.y + chipH), col(1, 1, 1, 0.10f + 0.20f * pulse), 7 * S);
+            dl->AddRect(ImVec2(x0 - 1, p.y - 2 * S), ImVec2(x1 + 1, p.y + chipH + 2 * S), col(kAccent, 0.4f + 0.6f * pulse), 8 * S, 0,
+                        2.5f * S);
+        }
         dl->PushClipRect(ImVec2(x0 + 4 * S, p.y), ImVec2(x1 - 4 * S, p.y + chipH), true);
         std::snprintf(tag, sizeof tag, "%s", sec.name.c_str());
         text(dl, uiFonts().label, ImVec2(x0 + 10 * S, p.y + (chipH - FS(uiFonts().label)) / 2 - 1 * S), ImVec4(1, 1, 1, on ? 1.0f : 0.85f), tag);
@@ -1568,23 +1582,252 @@ void TesterApp::drawTimeline(Entry& e) {
     const ImVec2 tsz = textSize(uiFonts().label, total.c_str());
     text(dl, uiFonts().label, ImVec2(b1.x - tsz.x - 8 * S, b0.y + 9 * S), kMuted, total.c_str());
 
-    // clique: na etiqueta pula para a seção (quantizado); na forma de onda vai para o ponto
+    // Interação:
+    //  - clique na etiqueta: pula para a seção (no momento escolhido) e ela pisca até o pulo acontecer;
+    //  - clique na forma de onda: vai direto para o ponto;
+    //  - clique duplo na etiqueta: renomear; botão direito: dividir, juntar, apagar;
+    //  - arrastar a borda entre duas seções: move de compasso em compasso (com a música parada).
     const ImVec2 m = ImGui::GetMousePos();
     const double fAt = std::clamp(double(m.x - p.x) / double(w), 0.0, 1.0) * len;
+    const bool playing = engine_->isPlaying();
     int secAt = -1;
     for (int i = 0; i < int(s.sections.size()); ++i)
         if (fAt >= double(s.barToFrame(s.sections[size_t(i)].startBar)) && fAt < double(s.sectionEnd(i))) secAt = i;
-    if (hov) {
+    int border = -1;  // índice da seção cuja borda esquerda está sob o mouse
+    for (int i = 1; i < int(s.sections.size()); ++i)
+        if (std::fabs(m.x - X(double(s.barToFrame(s.sections[size_t(i)].startBar)))) < 5 * S) border = i;
+    const bool inChips = m.y < p.y + chipH + 6 * S;
+    const int cur = engine_->currentSong();
+    const int cursorBar = fpb > 0 ? int(std::floor((pos - double(s.gridOffset)) / fpb)) + 1 : 1;
+
+    if (ImGui::IsItemActivated() && border >= 0 && !playing) dragBorder_ = border;
+    if (dragBorder_ >= 0) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        auto secs = s.sections;
+        const int i = dragBorder_;
+        if (i < int(secs.size()) && i > 0) {
+            const int lo = secs[size_t(i - 1)].startBar + 1, hi = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars - 1;
+            const int bar = std::clamp(int(std::lround((fAt - double(s.gridOffset)) / fpb)) + 1, lo, std::max(lo, hi));
+            if (bar != secs[size_t(i)].startBar) {
+                const int end = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars;
+                secs[size_t(i - 1)].lengthBars = bar - secs[size_t(i - 1)].startBar;
+                secs[size_t(i)].startBar = bar;
+                secs[size_t(i)].lengthBars = end - bar;
+                e.master->sections = secs;  // só a cópia da interface; grava ao soltar
+            }
+            ImGui::SetTooltip("%s começa no compasso %d", secs[size_t(i)].name.c_str(), secs[size_t(i)].startBar);
+        }
+        if (!ImGui::IsItemActive()) {
+            const int i2 = dragBorder_;
+            dragBorder_ = -1;
+            (void)i2;
+            setSections(e, e.master->sections);
+        }
+    } else if (hov) {
         dl->AddLine(ImVec2(m.x, b0.y), ImVec2(m.x, b1.y), col(1, 1, 1, 0.25f), 1);
-        if (m.y < p.y + chipH && secAt >= 0)
-            ImGui::SetTooltip("Pular para %s (%s)", s.sections[size_t(secAt)].name.c_str(), kQuantNames[quantize_]);
-        else
+        if (border >= 0 && !playing) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            ImGui::SetTooltip("Arraste para mover o início de %s", s.sections[size_t(border)].name.c_str());
+        } else if (inChips && secAt >= 0) {
+            ImGui::SetTooltip("Pular para %s (%s)\nClique duplo: renomear  ·  botão direito: dividir, juntar, apagar",
+                              s.sections[size_t(secAt)].name.c_str(), kQuantNames[quantize_]);
+        } else {
             ImGui::SetTooltip("Ir para %s", fmtTime(fAt / s.sampleRate).c_str());
+        }
     }
-    if (clicked) {
-        if (m.y < p.y + chipH && secAt >= 0) engine_->jumpToSection(secAt, Quantize(quantize_));
-        else engine_->seek(int64_t(fAt));
+    if (clicked && dragBorder_ < 0 && !(border >= 0 && !playing)) {
+        if (inChips && secAt >= 0) {
+            engine_->jumpToSection(secAt, Quantize(quantize_));
+            if (playing && quantize_ != 0) {
+                pendingSec_ = secAt;
+                pendingSong_ = cur;
+                pendingAt_ = ImGui::GetTime();
+            }
+        } else {
+            engine_->seek(int64_t(fAt));
+        }
     }
+    if (hov && inChips && secAt >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        secMenu_ = secAt;
+        std::snprintf(secName_, sizeof secName_, "%s", s.sections[size_t(secAt)].name.c_str());
+        ImGui::OpenPopup("rename");
+    }
+    if (hov && secAt >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        secMenu_ = secAt;
+        ImGui::OpenPopup("secmenu");
+    }
+    // o pulo agendado some quando acontece (cursor no 1º compasso da seção), se a música parar ou mudar
+    if (pendingSec_ >= 0) {
+        const bool landed = pendingSec_ < int(s.sections.size()) && engine_->currentSection() == pendingSec_ &&
+                            pos >= double(s.barToFrame(s.sections[size_t(pendingSec_)].startBar)) &&
+                            pos < double(s.barToFrame(s.sections[size_t(pendingSec_)].startBar)) + fpb;
+        if (landed || !playing || cur != pendingSong_ || ImGui::GetTime() - pendingAt_ > 120) pendingSec_ = -1;
+    }
+
+    // Menu da seção
+    if (ImGui::BeginPopup("secmenu")) {
+        const int i = secMenu_;
+        if (i >= 0 && i < int(s.sections.size())) {
+            const auto& sec = s.sections[size_t(i)];
+            ImGui::PushFont(F(uiFonts().title));
+            ImGui::TextUnformatted(sec.name.c_str());
+            ImGui::PopFont();
+            ImGui::TextColored(kMuted, "compasso %d  ·  %d compassos", sec.startBar, sec.lengthBars);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Renomear...")) {
+                std::snprintf(secName_, sizeof secName_, "%s", sec.name.c_str());
+                openRename_ = true;
+            }
+            const bool canSplit = cursorBar > sec.startBar && cursorBar < sec.startBar + sec.lengthBars;
+            char lab[96];
+            std::snprintf(lab, sizeof lab, "Dividir no compasso do cursor (%d)", cursorBar);
+            if (ImGui::MenuItem(lab, nullptr, false, canSplit && !playing)) {
+                auto secs = s.sections;
+                palco::Section b = secs[size_t(i)];
+                b.startBar = cursorBar;
+                b.lengthBars = sec.startBar + sec.lengthBars - cursorBar;
+                b.name = sec.name + " (2)";
+                secs[size_t(i)].lengthBars = cursorBar - sec.startBar;
+                secs.insert(secs.begin() + i + 1, b);
+                setSections(e, secs);
+            }
+            if (ImGui::MenuItem("Juntar com a seguinte", nullptr, false, i + 1 < int(s.sections.size()) && !playing)) {
+                auto secs = s.sections;
+                const auto& nx = secs[size_t(i + 1)];
+                secs[size_t(i)].lengthBars = nx.startBar + nx.lengthBars - secs[size_t(i)].startBar;
+                secs.erase(secs.begin() + i + 1);
+                setSections(e, secs);
+            }
+            if (ImGui::MenuItem("Apagar (junta com a anterior)", nullptr, false, s.sections.size() > 1 && !playing)) {
+                auto secs = s.sections;
+                if (i > 0) {
+                    secs[size_t(i - 1)].lengthBars = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars - secs[size_t(i - 1)].startBar;
+                } else {
+                    secs[1].lengthBars = secs[1].startBar + secs[1].lengthBars - secs[0].startBar;
+                    secs[1].startBar = secs[0].startBar;
+                }
+                secs.erase(secs.begin() + i);
+                setSections(e, secs);
+            }
+            if (playing) {
+                ImGui::Separator();
+                ImGui::TextColored(kMuted, "Pare a música para dividir, juntar, apagar ou mover.");
+            }
+            if (!canSplit && !playing) ImGui::TextColored(kMuted, "Para dividir, pare o cursor dentro desta seção.");
+        }
+        ImGui::EndPopup();
+    }
+    if (openRename_) {
+        openRename_ = false;
+        ImGui::OpenPopup("rename");
+    }
+    // Renomear, com sugestões
+    if (ImGui::BeginPopup("rename")) {
+        caps("NOME DA SEÇÃO");
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(260 * S);
+        const bool enter = ImGui::InputText("##secname", secName_, sizeof secName_, ImGuiInputTextFlags_EnterReturnsTrue);
+        static const char* sugg[] = {"Intro", "Verso", "Pré-refrão", "Refrão", "Ponte", "Instrumental", "Tag", "Final"};
+        for (int k = 0; k < 8; ++k) {
+            if (k % 4) ImGui::SameLine();
+            if (ImGui::Button(sugg[k], ImVec2(120 * S, 0))) std::snprintf(secName_, sizeof secName_, "%s", sugg[k]);
+        }
+        ImGui::TextColored(kMuted, "Número:");
+        for (int k = 1; k <= 4; ++k) {
+            ImGui::SameLine();
+            char nb[8];
+            std::snprintf(nb, sizeof nb, "%d", k);
+            if (ImGui::Button(nb, ImVec2(36 * S, 0))) {
+                std::string base = secName_;
+                while (!base.empty() && (std::isdigit((unsigned char)base.back()) || base.back() == ' ')) base.pop_back();
+                std::snprintf(secName_, sizeof secName_, "%s %d", base.c_str(), k);
+            }
+        }
+        ImGui::Separator();
+        const bool ok = ImGui::Button("Salvar", ImVec2(120 * S, 0)) || enter;
+        ImGui::SameLine();
+        if (ImGui::Button("Cancelar", ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
+        if (ok && secName_[0] && secMenu_ >= 0 && secMenu_ < int(s.sections.size())) {
+            auto secs = s.sections;
+            secs[size_t(secMenu_)].name = secName_;
+            setSections(e, secs);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+// Aplica as seções editadas: na música da interface, no arquivo .palco e (parado) no motor.
+void TesterApp::setSections(Entry& e, const std::vector<palco::Section>& secs) {
+    e.master->sections = secs;
+    e.master->finalize();
+    std::string err;
+    if (saveSections(e, err)) message_.clear();
+    else message_ = "Não consegui gravar as seções: " + err;
+    if (engine_ && !engine_->isPlaying()) {
+        const int cur = engine_->currentSong();
+        const int64_t pos = engine_->positionFrames();
+        pushSetlist();
+        if (cur >= 0) engine_->goToSong(cur);
+        engine_->seek(std::max<int64_t>(0, pos));
+    } else {
+        sectionsDirty_ = true;  // vai para o motor quando a música parar
+    }
+}
+
+// Grava as seções no .palco. Se o .palco já existe, troca só as linhas "section" (mantém o
+// resto como está); senão cria o arquivo completo com writeSongFile.
+bool TesterApp::saveSections(Entry& e, std::string& err) {
+    if (e.source == "demo") return true;
+    const fs::path src = fs::u8path(e.source);
+    fs::path palcoFile;
+    std::error_code ec;
+    if (src.extension() == ".palco") palcoFile = src;
+    const fs::path folder = e.report.folder.empty() ? src : fs::u8path(e.report.folder);
+    if (palcoFile.empty() && fs::is_directory(folder, ec))
+        for (const auto& it : fs::directory_iterator(folder, ec))
+            if (it.is_regular_file() && it.path().extension() == ".palco") {
+                palcoFile = it.path();
+                break;
+            }
+    auto quote = [](const std::string& n) { return n.find(' ') != std::string::npos ? "\"" + n + "\"" : n; };
+    if (palcoFile.empty()) {
+        const fs::path out = folder / fs::u8path(e.master->title + ".palco");
+        const auto u = out.u8string();
+        if (!palco::writeSongFile(*e.master, e.report, std::string(u.begin(), u.end()), err)) return false;
+        e.report.fromPalcoFile = true;
+        return true;
+    }
+    std::ifstream in(palcoFile);
+    if (!in) {
+        err = "não consegui ler o .palco";
+        return false;
+    }
+    std::ostringstream outText;
+    std::string line;
+    bool written = false;
+    auto writeSecs = [&] {
+        for (const auto& sc : e.master->sections) outText << "section " << quote(sc.name) << " " << sc.startBar << " " << sc.lengthBars << "\n";
+        written = true;
+    };
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t k = line.find_first_not_of(" \t");
+        if (k != std::string::npos && line.compare(k, 8, "section ") == 0) {
+            if (!written) writeSecs();
+            continue;
+        }
+        outText << line << "\n";
+    }
+    in.close();
+    if (!written) writeSecs();
+    std::ofstream out(palcoFile, std::ios::trunc);
+    if (!out) {
+        err = "não consegui gravar o .palco";
+        return false;
+    }
+    out << outText.str();
+    return bool(out);
 }
 
 void TesterApp::drawMixer(Entry& e) {
