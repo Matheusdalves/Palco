@@ -40,10 +40,15 @@ std::vector<GuideCue> findGuideCues(const float* samples, int64_t frames, int ch
 // Mesmo, lendo direto de um stem (WAV mapeado), em frames do arquivo.
 std::vector<GuideCue> findGuideCues(const struct StemAudio& audio);
 
-// Compassos (começando em 1) onde começam seções, a partir das falas da guia:
-// falas a menos de um compasso uma da outra formam um aviso só, e a seção
-// começa no primeiro tempo 1 depois do aviso.
-// gridOffset e framesPerBar descrevem a grade da música; totalBars limita.
+// Avisos da guia: falas a menos de um compasso uma da outra formam um aviso só
+// ("Refrão... 1, 2, 3, 4"), e a seção começa no primeiro tempo 1 depois dele.
+struct CueGroup {
+    int bar = 1;                   // compasso (começando em 1) onde a seção começa
+    size_t firstCue = 0, endCue = 0;  // falas [firstCue, endCue) do aviso
+};
+std::vector<CueGroup> groupGuideCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
+                                     int totalBars);
+// Só os compassos.
 std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
                                      int totalBars);
 

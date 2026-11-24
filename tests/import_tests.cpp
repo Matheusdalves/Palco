@@ -492,7 +492,13 @@ static void test_sections_from_guide_and_markers() {
     std::string err;
     ImportReport rep;
     const auto u = dir.u8string();
+    // Modelo de voz que não abre: avisa e continua com nomes provisórios.
+    setSpeechModel((base / "nao-existe.bin").string());
     auto song = importFolder(std::string(u.begin(), u.end()), sr, err, &rep);
+    setSpeechModel("");
+    bool warned = false;
+    for (const auto& w : rep.warnings) warned |= w.find("modelo de voz") != std::string::npos || w.find("voz") != std::string::npos;
+    CHECK(warned);
     CHECK(song != nullptr);
     if (song) {
         CHECK(song->sections.size() == 3);

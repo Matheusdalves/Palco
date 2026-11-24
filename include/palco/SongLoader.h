@@ -36,6 +36,10 @@ struct ImportReport {
     bool fromPalcoFile = false;        // a pasta já tinha um .palco
 };
 
+// Modelo de voz (whisper, ex.: ggml-base-q5_1.bin) para entender as falas da
+// guia ao importar. Vazio desliga. Carregado só na primeira vez que for usado.
+void setSpeechModel(const std::string& modelPathUtf8);
+
 // Abre uma pasta de VS. Se ela tiver um .palco, usa esse arquivo. Senão,
 // reconhece os stems pelo nome, o tom e o BPM pelo nome da pasta ou dos
 // arquivos, e o BPM e o início da música pelo stem de click.

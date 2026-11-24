@@ -2,6 +2,8 @@
 //
 //   palco_import <pasta do VS> [--dry]       (--dry só mostra, não grava)
 //   palco_import --all <pasta com várias pastas de VS>
+//   --voz <modelo>: modelo de voz para entender as falas da guia. Sem a opção,
+//   usa modelos/ggml-base-q5_1.bin ao lado do programa, se existir.
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -60,11 +62,25 @@ int main(int argc, char** argv) {
         return 1;
     }
     bool dry = false, all = false;
-    std::string folder;
+    std::string folder, model;
     for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--dry") dry = true;
         else if (args[i] == "--all") all = true;
+        else if (args[i] == "--voz" && i + 1 < args.size()) model = args[++i];
         else folder = args[i];
+    }
+    if (model.empty()) {
+        std::error_code ec;
+        const fs::path exe = fs::absolute(fs::u8path(args[0]), ec);
+        const fs::path guess = exe.parent_path() / "modelos" / "ggml-base-q5_1.bin";
+        if (fs::exists(guess, ec)) {
+            const auto u = guess.u8string();
+            model = std::string(u.begin(), u.end());
+        }
+    }
+    if (!model.empty()) {
+        std::printf("modelo de voz: %s\n", model.c_str());
+        palco::setSpeechModel(model);
     }
     if (!all) return importOne(folder, dry) ? 0 : 1;
 

@@ -1,5 +1,9 @@
 #include "palco/SongLoader.h"
 
+#include <mutex>
+
+#include "palco/Speech.h"
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -167,6 +171,33 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     return song;
 }
 
+namespace {
+std::mutex g_speechMutex;
+std::string g_speechModel;
+std::shared_ptr<SpeechRecognizer> g_speech;
+bool g_speechTried = false;
+std::string g_speechError;
+
+std::shared_ptr<SpeechRecognizer> speechRecognizer() {
+    std::lock_guard<std::mutex> lock(g_speechMutex);
+    if (!g_speechTried && !g_speechModel.empty()) {
+        g_speechTried = true;
+        std::string err;
+        g_speech = SpeechRecognizer::open(g_speechModel, err);
+        g_speechError = g_speech ? "" : err;
+    }
+    return g_speech;
+}
+}  // namespace
+
+void setSpeechModel(const std::string& modelPath) {
+    std::lock_guard<std::mutex> lock(g_speechMutex);
+    if (modelPath == g_speechModel) return;
+    g_speechModel = modelPath;
+    g_speech.reset();
+    g_speechTried = false;
+}
+
 // Seções automáticas: 1) marcadores gravados nos WAV (com nome, quando têm);
 // 2) falas da guia ("Refrão", "Ponte"...), que avisam a seção seguinte;
 // 3) nenhuma: a música inteira vira uma seção só.
@@ -195,14 +226,36 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
         for (const auto& st : song.stems)
             if (st.bus == BusGuide && st.audio && (!guide || classifyStem(st.name).role == "Guia")) guide = &st;
         if (guide) {
-            std::vector<GuideCue> cues = findGuideCues(*guide->audio);
+            const std::vector<GuideCue> fileCues = findGuideCues(*guide->audio);  // frames do arquivo
+            std::vector<GuideCue> cues = fileCues;                                // frames do motor
             for (auto& c : cues) {
                 c.start = int64_t(double(c.start) / guide->rate);
                 c.end = int64_t(double(c.end) / guide->rate);
             }
-            for (int bar : sectionBarsFromCues(cues, song.gridOffset, song.framesPerBar(), totalBars))
-                starts.push_back({bar, ""});
-            if (!starts.empty()) report.sectionSource = "falas da guia (" + guide->name + ")";
+            const auto groups = groupGuideCues(cues, song.gridOffset, song.framesPerBar(), totalBars);
+            // Com o modelo de voz: só os avisos que dizem um nome de seção viram seção.
+            std::vector<std::string> said;
+            if (!groups.empty()) {
+                if (auto speech = speechRecognizer()) said = speech->transcribe(*guide->audio, fileCues);
+                else {
+                    std::lock_guard<std::mutex> lock(g_speechMutex);
+                    if (!g_speechError.empty()) report.warnings.push_back(g_speechError);
+                }
+            }
+            int named = 0;
+            for (const auto& g : groups) {
+                std::string name;
+                for (size_t k = g.firstCue; k < g.endCue && k < said.size() && name.empty(); ++k) name = sectionNameFromText(said[k]);
+                if (!name.empty()) ++named;
+                starts.push_back({g.bar, name});
+            }
+            if (named > 0) {
+                starts.erase(std::remove_if(starts.begin(), starts.end(), [](const auto& s) { return s.second.empty(); }),
+                             starts.end());
+                report.sectionSource = "falas da guia, reconhecidas por voz (" + guide->name + ")";
+            } else if (!starts.empty()) {
+                report.sectionSource = "falas da guia (" + guide->name + ")";
+            }
         }
     }
     if (starts.empty() || starts.front().first != 1) starts.insert(starts.begin(), {1, ""});
@@ -221,7 +274,7 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
         if (name.empty()) name = (i == 0 && starts.size() > 1 && starts[1].first <= 9) ? "Intro" : "Parte " + std::to_string(++unnamed);
         song.sections.push_back({name, starts[i].first, end - starts[i].first});
     }
-    if (report.sectionSource.rfind("falas", 0) == 0)
+    if (report.sectionSource.rfind("falas da guia (", 0) == 0)
         report.warnings.push_back("seções criadas pelas falas da guia, com nomes provisórios: confira e renomeie");
 }
 

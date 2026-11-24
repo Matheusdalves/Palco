@@ -243,22 +243,28 @@ std::vector<GuideCue> findGuideCues(const StemAudio& a) {
     return cuesFromEnvelope(envelope(a.frames, std::min(a.channels, 2), hop, [&](int64_t f, int c) { return a.sample(f, c); }), hop);
 }
 
-std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
+std::vector<CueGroup> groupGuideCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
                                      int totalBars) {
-    std::vector<int> bars;
-    if (framesPerBar <= 0) return bars;
+    std::vector<CueGroup> groups;
+    if (framesPerBar <= 0) return groups;
     size_t i = 0;
     while (i < cues.size()) {
-        // Agrupa falas próximas ("Refrão... 1, 2, 3, 4") num aviso só.
         int64_t end = cues[i].end;
         size_t j = i + 1;
         while (j < cues.size() && double(cues[j].start - end) < framesPerBar) end = std::max(end, cues[j++].end);
         // Primeiro tempo 1 depois do aviso (folga de 1/8 de compasso para falas que encostam no tempo).
         const double pos = double(end - gridOffset) / framesPerBar - 0.125;
         const int bar = int(std::ceil(pos)) + 1;
-        if (bar > 1 && bar <= totalBars && (bars.empty() || bar > bars.back())) bars.push_back(bar);
+        if (bar > 1 && bar <= totalBars && (groups.empty() || bar > groups.back().bar)) groups.push_back({bar, i, j});
         i = j;
     }
+    return groups;
+}
+
+std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
+                                     int totalBars) {
+    std::vector<int> bars;
+    for (const auto& g : groupGuideCues(cues, gridOffset, framesPerBar, totalBars)) bars.push_back(g.bar);
     return bars;
 }
 
