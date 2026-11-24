@@ -50,6 +50,9 @@ private:
     double periodNs_ = 1e7;          // período do buffer (escrito antes de iniciar a placa)
     int64_t lastCbNs_ = 0;           // só a thread de áudio
     std::atomic<int> lateCallbacks_{0};
+    std::atomic<int64_t> maxGapNs_{0};
+    std::atomic<int> cbFrames_{0};
+    std::atomic<int64_t> totalFrames_{0};
     bool monoWindows_ = false;
     double monoCheckedAt_ = -10;
     void checkWindowsMono();
