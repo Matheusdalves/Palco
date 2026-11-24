@@ -1,16 +1,19 @@
 #pragma once
-// Motor de playback ao vivo: mixer de stems, barramentos, matriz de roteamento
-// multicanal, click, saltos de seção quantizados e loop.
+// Motor de playback ao vivo: setlist com transições, mixer de stems,
+// barramentos, matriz de roteamento multicanal, click, pad contínuo,
+// saltos de seção quantizados e loop.
 //
 // Regras de thread:
-//  - Métodos de controle (play, jumpToSection, setRoute, ...) são chamados por
-//    UMA thread de controle (interface). Eles só empurram comandos numa fila.
+//  - Métodos de controle (play, jumpToSection, setRoute, ...) podem ser
+//    chamados de qualquer thread que não seja a de áudio (interface, MIDI).
+//    Eles só empurram comandos numa fila.
 //  - process()/processInterleaved() são chamados pela thread de áudio e não
 //    alocam memória, não usam mutex e não fazem I/O.
-//  - collectGarbage() roda na thread de controle e libera músicas antigas.
+//  - collectGarbage() libera setlists antigas; chame da thread de interface.
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "palco/Song.h"
@@ -24,8 +27,8 @@ struct EngineConfig {
     double sampleRate = 48000.0;
     int numOutputs = 2;
     int maxBlockSize = 1024;
-    // Com 2 saídas: click e guia no canal esquerdo (ponto), banda em mono no
-    // direito (PA). É o truque clássico para interfaces/aparelhos estéreo.
+    // Com 2 saídas: click e guia no canal esquerdo (ponto), banda e pad em mono
+    // no direito (PA). É o truque clássico para interfaces/aparelhos estéreo.
     bool splitStereo = false;
 };
 
@@ -36,14 +39,20 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
-    // ---- Thread de controle (retornam false se a fila estiver cheia) ----
-    bool setSong(std::unique_ptr<Song> song);
+    // ---- Controle (retornam false se a fila estiver cheia) ----
+    // transitions[i] diz como a música i passa para a i+1 (pode ser menor que songs).
+    bool setSetlist(std::vector<std::unique_ptr<Song>> songs, std::vector<Transition> transitions = {});
+    bool setSong(std::unique_ptr<Song> song);  // setlist de uma música só
     bool play();
     bool pause();
     bool seek(int64_t frame);
+    bool goToSong(int index);    // parado: prepara a música; tocando: troca usando a transição da atual
+    bool nextSong();
+    bool previousSong();
     bool jumpToSection(int sectionIndex, Quantize q);
     bool setLoopSection(bool enabled);       // repete a seção atual até desligar
     bool setStopAtSectionEnd(bool enabled);  // para no fim da seção atual
+    bool setPadEnabled(bool enabled);        // pad contínuo no tom da música atual
     bool setStemGain(int stem, float gain);
     bool setStemMute(int stem, bool muted);
     bool setBusGain(int bus, float gain);
@@ -57,6 +66,10 @@ public:
     int64_t positionFrames() const { return position_.load(std::memory_order_relaxed); }
     bool isPlaying() const { return playingPub_.load(std::memory_order_relaxed); }
     int currentSection() const { return sectionPub_.load(std::memory_order_relaxed); }
+    int currentSong() const { return songPub_.load(std::memory_order_relaxed); }
+    bool isLoopEnabled() const { return loopPub_.load(std::memory_order_relaxed); }
+    bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
+    bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
     const EngineConfig& config() const { return config_; }
 
     // ---- Thread de áudio ----
@@ -64,53 +77,87 @@ public:
     void processInterleaved(float* output, int numFrames);    // intercalado
 
 private:
+    struct Setlist {
+        std::vector<std::unique_ptr<Song>> songs;
+        std::vector<Transition> transitions;
+        Transition transitionAfter(int i) const {
+            return (i >= 0 && i < int(transitions.size())) ? transitions[size_t(i)] : Transition{};
+        }
+    };
+    // Uma "deck" toca uma música. A principal recebe todos os comandos; a de
+    // saída só existe durante um crossfade, tocando o fim da música anterior.
+    struct Deck {
+        Song* song = nullptr;
+        int index = -1;
+        int64_t pos = 0;    // pode ser negativo: contagem antes da música começar
+        float fade = 1.0f;
+        float fadeStep = 0.0f;  // por frame
+        bool active = false;
+    };
     enum class CmdType {
-        SetSong, Play, Pause, Seek, Jump, Loop, StopAtEnd,
+        SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad,
         StemGain, StemMute, BusGain, Route, ClearRoutes
     };
     struct Command {
         CmdType type{};
-        Song* song = nullptr;
+        Setlist* setlist = nullptr;
         int64_t frame = 0;
         int a = 0, b = 0, c = 0;
         float value = 0.0f;
         Quantize quantize = Quantize::Immediate;
     };
-    enum class Event { None, Jump, StopAtEnd, Loop, SongEnd };
+    enum class Event { None, Jump, StopAtEnd, Loop, CrossfadeStart, SongEnd };
     struct Boundary { int64_t frame; Event event; };
 
-    bool send(const Command& c) { return commands_.push(c); }
+    bool send(const Command& c);
     void applyCommand(const Command& c);
     void processBlock(float* const* outputs, int numFrames);
     Boundary nextBoundary() const;
     void handleEvent(Event e);
-    void renderSegment(int offset, int numFrames);
+    void loadIntoMain(int index, int64_t startPos);
+    void changeSong(int index, bool keepPlaying);
+    void startCrossfade(int index, double seconds);
+    void renderDeck(Deck& d, int offset, int numFrames);
+    void renderClick(int offset, int numFrames);
+    void renderPad(int numFrames);
     void applyDefaultRouting();
-    float& route(int bus, int ch, int out) { return matrix_[(size_t(bus) * 2 + size_t(ch)) * size_t(config_.numOutputs) + size_t(out)]; }
+    float* bus(int b, int ch) { return busBuffers_.data() + (size_t(b) * 2 + size_t(ch)) * size_t(config_.maxBlockSize); }
+    float& route(int b, int ch, int out) { return matrix_[(size_t(b) * 2 + size_t(ch)) * size_t(config_.numOutputs) + size_t(out)]; }
 
     EngineConfig config_;
+    std::mutex sendMutex_;  // só entre threads de controle; a de áudio nunca trava
     SpscQueue<Command, 1024> commands_;
-    SpscQueue<Song*, 64> retired_;
+    SpscQueue<Setlist*, 64> retired_;
 
     // Estado da thread de áudio
-    Song* song_ = nullptr;
-    int64_t pos_ = 0;
+    Setlist* setlist_ = nullptr;
+    Deck main_, out_;
     bool playing_ = false;
     bool loopSection_ = false;
     bool stopAtSectionEnd_ = false;
     bool jumpPending_ = false;
     int64_t jumpAt_ = 0;
     int64_t jumpTarget_ = 0;
-    std::vector<float> matrix_;                 // [bus][canal][saída]
+    std::vector<float> matrix_;  // [bus][canal][saída]
     float busGain_[kNumBuses];
     float busGainCurrent_[kNumBuses];
-    std::vector<float> busBuffers_;             // [bus][canal][frame]
-    std::vector<float> scratch_;                // para processInterleaved
+    std::vector<float> busBuffers_;  // [bus][canal][frame]
+    std::vector<float> scratch_;     // para processInterleaved
     std::vector<float*> scratchPtrs_;
+
+    // Pad: duas vozes para fazer fade quando o tom muda.
+    struct PadVoice { int key = -1; double phase[6] = {}; float gain = 0.0f; float target = 0.0f; };
+    PadVoice padVoices_[2];
+    int padCurrent_ = 0;
+    bool padEnabled_ = false;
 
     std::atomic<int64_t> position_{0};
     std::atomic<bool> playingPub_{false};
     std::atomic<int> sectionPub_{-1};
+    std::atomic<int> songPub_{-1};
+    std::atomic<bool> loopPub_{false};
+    std::atomic<bool> padPub_{false};
+    std::atomic<bool> xfadePub_{false};
 };
 
 }  // namespace palco

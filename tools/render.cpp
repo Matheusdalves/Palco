@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
     }
     std::string err;
     auto song = std::strcmp(argv[1], "--demo") ? palco::loadSongFile(argv[1], cfg.sampleRate, err)
-                                               : palco::makeDemoSong(cfg.sampleRate);
+                                               : palco::makeDemoSong(cfg.sampleRate, 90, 0, "Demo");
     if (!song) {
         std::fprintf(stderr, "erro: %s\n", err.c_str());
         return 1;

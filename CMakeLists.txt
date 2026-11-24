@@ -20,7 +20,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # Núcleo do motor: não depende de nenhum driver de áudio.
-add_library(palco_core STATIC src/Engine.cpp)
+add_library(palco_core STATIC src/Engine.cpp src/MidiControl.cpp)
 target_include_directories(palco_core PUBLIC include)
 
 add_library(palco_io STATIC src/SongLoader.cpp)
@@ -36,8 +36,28 @@ else()
   endif()
 endif()
 
+# RtMidi: entrada MIDI (WinMM no Windows, CoreMIDI no Mac, ALSA no Linux).
+add_library(rtmidi STATIC third_party/rtmidi/RtMidi.cpp)
+target_include_directories(rtmidi PUBLIC third_party/rtmidi)
+if(WIN32)
+  target_compile_definitions(rtmidi PUBLIC __WINDOWS_MM__)
+  target_link_libraries(rtmidi PUBLIC winmm)
+elseif(APPLE)
+  target_compile_definitions(rtmidi PUBLIC __MACOSX_CORE__)
+  target_link_libraries(rtmidi PUBLIC "-framework CoreMIDI" "-framework CoreAudio" "-framework CoreFoundation")
+else()
+  find_package(ALSA)
+  if(ALSA_FOUND)
+    target_compile_definitions(rtmidi PUBLIC __LINUX_ALSA__)
+    target_link_libraries(rtmidi PUBLIC ALSA::ALSA Threads::Threads)
+  else()
+    message(STATUS "ALSA não encontrado: MIDI desativado neste build")
+    target_compile_definitions(rtmidi PUBLIC __RTMIDI_DUMMY__)
+  endif()
+endif()
+
 add_executable(palco_play tools/play.cpp)
-target_link_libraries(palco_play PRIVATE palco_io)
+target_link_libraries(palco_play PRIVATE palco_io rtmidi)
 
 add_executable(palco_render tools/render.cpp)
 target_link_libraries(palco_render PRIVATE palco_io)

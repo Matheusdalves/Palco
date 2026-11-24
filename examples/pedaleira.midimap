@@ -1,0 +1,13 @@
+# Exemplo de mapa MIDI para uma pedaleira de 4 botões que manda CC.
+# Formato: <note|cc|program> <número|*> <ação> [argumento] [ch N]
+# Ações: playpause play pause next prev loop stopend pad
+#        song N  section N  sectionnow N  sectionend N
+cc 80 playpause
+cc 81 next
+cc 82 loop
+cc 83 stopend
+program * song          # program change escolhe a música (0 = música 1)
+note 48 section 1       # notas C2.. pulam para seções no próximo compasso
+note 49 section 2
+note 50 section 3
+note 51 section 4
