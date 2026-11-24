@@ -37,6 +37,8 @@ private:
         palco::Transition transition;
         std::vector<float> stemDb;
         std::vector<bool> stemMute;
+        std::vector<bool> stemSolo;
+        std::vector<float> overview;  // forma de onda resumida (0..1), calculada ao carregar
     };
     struct Device { std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; };
     struct Route { int mode = 0; int a = 0; int b = 1; };  // mode: 0 estéreo, 1 mono, 2 desligado
@@ -48,6 +50,8 @@ private:
     void applyRoutes();
     void defaultRoutes();
     void applyStemState(int songIndex);
+    void applyStemMutes(int songIndex);  // mudo + solo -> mudo efetivo no motor
+    void applyBusGains();                // barramentos x master
     bool addSource(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
     static std::unique_ptr<Entry> makeEntry(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
     void startLoad(const std::string& source, double bpm, int key, palco::Transition t);
@@ -58,9 +62,16 @@ private:
     void connectMidi(int port);
     void disconnectMidi();
 
-    void drawTransport();
-    void drawSetlist();
-    void drawPlay();
+    // Interface: barra de cima fixa + uma tela por vez (Ao vivo, Setlist, Saídas, MIDI, Ajuda).
+    void drawHeader();
+    void drawFooter();
+    void drawLive();
+    void drawSongStrip();
+    void drawTimeline(Entry& e);
+    void drawMixer(Entry& e);
+    void drawSetlistView();
+    void drawSetlistList();
+    void drawSongDetails();
     void drawOutputs();
     void drawMidi();
     void drawHelp();
@@ -95,8 +106,10 @@ private:
     std::deque<LoadJob> loads_;  // carregamentos em segundo plano, na ordem da setlist
 
     // Controles
+    int view_ = 0;  // 0 Ao vivo, 1 Setlist, 2 Saídas, 3 MIDI, 4 Ajuda
     int quantize_ = 2;
     float busDb_[palco::kNumBuses] = {0, 0, 0, -6};
+    float masterDb_ = 0;
     Route routes_[palco::kNumBuses];
 
     // MIDI
