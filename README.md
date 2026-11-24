@@ -68,9 +68,9 @@ Um arquivo `.setlist` lista as músicas e a transição de cada uma para a próx
 
 ```
 title Culto de domingo
-song luz-da-manha/musica.palco crossfade 4
-song rio-de-graca/musica.palco auto 2
-song ao-teu-altar/musica.palco stop
+song "VS/Luz da Manhã [E] 72bpm" crossfade 4
+song "VS/Rio de Graça" auto 2
+song "VS/Ao Teu Altar/Ao Teu Altar.palco" stop
 ```
 
 `./build/palco_play examples/culto.setlist --outputs 4`
@@ -85,25 +85,74 @@ Mapa padrão: program change N vai para a música N+1; nota 36 (C1) toca/pausa;
 (C2 a B2) pulam para as seções 1 a 12 no próximo compasso; CC 64 (sustain)
 toca/pausa. Para outro mapa: `--midi-map examples/pedaleira.midimap`.
 
-## Usar seus próprios stems
+## Usar seus VS (multitracks)
 
-Crie um arquivo `.palco` na mesma pasta dos stems:
+Coloque cada VS numa pasta, com um arquivo de áudio por instrumento (WAV, MP3
+ou FLAC), como os pacotes costumam vir. Se veio em zip, é só extrair.
+
+```
+VS/
+  Luz da Manhã [E] 72bpm/
+    01 Click.wav
+    02 Guia.wav
+    Bateria.wav
+    Baixo.wav
+    Teclado.wav
+    Vozes.wav
+```
+
+E toque a pasta direto:
+
+```bash
+./build/palco_play "VS/Luz da Manhã [E] 72bpm" --outputs 4
+```
+
+O Palco reconhece sozinho:
+
+- **o papel de cada stem pelo nome do arquivo** (português, inglês ou espanhol):
+  click, guia (guia, guide, cue, contagem), pad (pad, ambiente, drone) vão para
+  o ponto/pad; bateria, baixo, guitarras, violão, teclas, vozes, cordas e metais
+  vão para o PA;
+- **o tom e o BPM pelo nome da pasta** (`[E]`, `Tom Ab`, `(F#m)`, `- Bb`, `72bpm`);
+- **o BPM, o compasso e onde começa o tempo 1 pelo próprio stem de click**, quando
+  o nome não diz;
+- quando o VS já tem click, o motor não gera outro (só faz a contagem entre músicas).
+
+Para conferir o que foi reconhecido e gravar um `.palco` na pasta (onde você pode
+marcar as seções), use:
+
+```bash
+./build/palco_import "VS/Luz da Manhã [E] 72bpm"        # uma música
+./build/palco_import --all VS                            # todas as pastas de uma vez
+./build/palco_import "VS/Luz da Manhã [E] 72bpm" --dry  # só mostra, não grava
+```
+
+Se a pasta já tiver um `.palco`, ele é usado no lugar do reconhecimento automático.
+As seções ainda precisam ser marcadas à mão no `.palco` (na interface gráfica isso
+vai ser feito tocando a música e batendo nos marcadores).
+
+## Arquivo .palco
+
+Também dá para escrever o `.palco` à mão, na mesma pasta dos stems:
 
 ```
 title Minha Música
 bpm 72
 beats 4
 key E
+offset 0.25        # segundos de silêncio antes do tempo 1
+click off          # o VS já tem click
 section Intro 1 4
 section Verso 5 8
-section Refrao 13 8
-stem bateria.wav band
-stem baixo.wav band
-stem teclado.wav band
-stem guia.wav guide
+section Refrão 13 8
+stem "01 Click.wav" click
+stem "02 Guia.wav" guide
+stem Bateria.wav band
+stem Baixo.wav band
+stem Teclado.wav band
 ```
 
-E rode `./build/palco_play minha-musica.palco --outputs 4`.
+E rode `./build/palco_play "minha pasta/musica.palco" --outputs 4`.
 
 ## O que medir nesta prova técnica
 

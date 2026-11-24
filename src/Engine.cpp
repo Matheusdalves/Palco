@@ -208,15 +208,17 @@ void Engine::applyCommand(const Command& c) {
                 switch (c.quantize) {
                     case Quantize::Immediate: break;
                     case Quantize::NextBeat: {
-                        int64_t k = int64_t(std::floor(double(pos) / fpb)) + 1;
+                        int64_t k = int64_t(std::floor(double(pos - song->gridOffset) / fpb)) + 1;
                         while (song->beatToFrame(k - 1) > pos) --k;
+                        while (song->beatToFrame(k) <= pos) ++k;
                         at = song->beatToFrame(k);
                         break;
                     }
                     case Quantize::NextBar: {
                         const int bpb = song->beatsPerBar;
-                        int64_t bar = int64_t(std::floor(double(pos) / (fpb * bpb))) + 1;
+                        int64_t bar = int64_t(std::floor(double(pos - song->gridOffset) / (fpb * bpb))) + 1;
                         while (song->beatToFrame((bar - 1) * bpb) > pos) --bar;
+                        while (song->beatToFrame(bar * bpb) <= pos) ++bar;
                         at = song->beatToFrame(bar * bpb);
                         break;
                     }
@@ -369,7 +371,9 @@ void Engine::renderClick(int offset, int n) {
     for (int i = 0; i < n; ++i) {
         const int64_t f = main_.pos + i;
         if (f >= song->lengthFrames) break;
-        int64_t k = int64_t(std::floor(double(f) / fpb));
+        // VS com click próprio: o motor só gera a contagem antes da música.
+        if (!song->generateClick && f >= 0) break;
+        int64_t k = int64_t(std::floor(double(f - song->gridOffset) / fpb));
         while (song->beatToFrame(k) > f) --k;
         while (song->beatToFrame(k + 1) <= f) ++k;
         const int64_t d = f - song->beatToFrame(k);

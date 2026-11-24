@@ -1,6 +1,8 @@
 #pragma once
+// Todos os caminhos e textos aqui são UTF-8 (inclusive no Windows).
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "palco/Song.h"
 
@@ -12,13 +14,39 @@ namespace palco {
 //   bpm 72
 //   beats 4
 //   key E                    # tom (usado pelo pad contínuo)
+//   offset 0.5               # segundos de silêncio antes do tempo 1 (opcional)
+//   click off                # o VS já tem click; o motor só faz a contagem
 //   section Intro 1 4        # nome, compasso inicial, número de compassos
 //   section Verso 5 8
-//   stem bateria.wav band    # arquivo (relativo a este .palco) e barramento
-//   stem guia.wav guide      # barramentos: band, click, guide, pad
+//   stem "01 Bateria.wav" band   # arquivo (relativo a este .palco) e barramento
+//   stem "02 Guia.wav" guide     # barramentos: band, click, guide, pad
 //
 // Os stems (WAV, FLAC ou MP3) são decodificados e convertidos para sampleRate.
 std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, std::string& error);
+
+// ---- Importação de VS (pasta com um arquivo de áudio por instrumento) ----
+
+struct ImportReport {
+    std::string folder;
+    struct StemInfo { std::string file, role; int bus; };
+    std::vector<StemInfo> stems;
+    std::string keySource, bpmSource;  // de onde veio o tom e o BPM
+    std::vector<std::string> warnings;
+    bool fromPalcoFile = false;        // a pasta já tinha um .palco
+};
+
+// Abre uma pasta de VS. Se ela tiver um .palco, usa esse arquivo. Senão,
+// reconhece os stems pelo nome, o tom e o BPM pelo nome da pasta ou dos
+// arquivos, e o BPM e o início da música pelo stem de click.
+std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate, std::string& error,
+                                   ImportReport* report = nullptr);
+
+// Escreve o .palco de uma música importada (para editar seções depois).
+bool writeSongFile(const Song& song, const ImportReport& report, const std::string& path, std::string& error);
+
+// Abre o que o usuário apontar: pasta de VS ou arquivo .palco.
+std::unique_ptr<Song> openSong(const std::string& path, double sampleRate, std::string& error,
+                               ImportReport* report = nullptr);
 
 // Música de demonstração sintetizada, para testar roteamento sem ter stems.
 // key: 0=C ... 11=B.
@@ -30,13 +58,13 @@ struct LoadedSetlist {
     std::vector<Transition> transitions;  // transitions[i]: da música i para a i+1
 };
 
-// Lê uma setlist em texto (.setlist). Exemplo:
+// Lê uma setlist em texto (.setlist). Caminhos com espaço vão entre aspas.
 //
 //   title Culto de domingo
-//   song luz-da-manha/musica.palco crossfade 4    # crossfade de 4 s para a próxima
-//   song rio-de-graca/musica.palco auto 2         # emenda com 2 s de contagem
-//   song ao-teu-altar/musica.palco stop           # para e prepara a próxima
-//   song demo 120 A                               # música demo (bpm, tom)
+//   song "VS/Luz da Manhã [E] 72bpm" crossfade 4   # pasta de VS
+//   song "Rio de Graça/musica.palco" auto 2         # arquivo .palco
+//   song "VS/Ao Teu Altar" stop
+//   song demo 120 A                                 # música demo (bpm, tom)
 bool loadSetlistFile(const std::string& path, double sampleRate, LoadedSetlist& out, std::string& error);
 
 // Setlist de demonstração com três músicas e os três tipos de transição.

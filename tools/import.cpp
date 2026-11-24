@@ -1,0 +1,75 @@
+// Reconhece uma pasta de VS e cria o arquivo .palco dela.
+//
+//   palco_import <pasta do VS> [--dry]       (--dry só mostra, não grava)
+//   palco_import --all <pasta com várias pastas de VS>
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "Utf8Args.h"
+#include "palco/SongLoader.h"
+
+namespace fs = std::filesystem;
+
+static const char* kKeys[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+
+static bool importOne(const std::string& folder, bool dry) {
+    std::string err;
+    palco::ImportReport rep;
+    auto song = palco::importFolder(folder, 48000, err, &rep);
+    if (!song) {
+        std::printf("ERRO  %s\n      %s\n", folder.c_str(), err.c_str());
+        return false;
+    }
+    if (rep.fromPalcoFile) {
+        std::printf("ok    %s (já tinha .palco, mantido)\n", song->title.c_str());
+        return true;
+    }
+    std::printf("\n%s\n", song->title.c_str());
+    std::printf("  Tom: %s (%s)   BPM: %g (%s)   Compasso: %d/4   Duração: %d:%02d\n",
+                song->key >= 0 ? kKeys[song->key] : "?", song->key >= 0 ? rep.keySource.c_str() : "não achei",
+                song->bpm, rep.bpmSource.c_str(), song->beatsPerBar, int(song->lengthFrames / 48000 / 60),
+                int(song->lengthFrames / 48000 % 60));
+    for (const auto& s : rep.stems) std::printf("  %-10s %s\n", s.role.c_str(), s.file.c_str());
+    for (const auto& w : rep.warnings) std::printf("  aviso: %s\n", w.c_str());
+    if (dry) return true;
+    fs::path out = fs::u8path(rep.folder) / fs::u8path(song->title + ".palco");
+    const auto u = out.u8string();
+    if (!palco::writeSongFile(*song, rep, std::string(u.begin(), u.end()), err)) {
+        std::printf("  ERRO: %s\n", err.c_str());
+        return false;
+    }
+    std::printf("  gravado: %s\n", std::string(u.begin(), u.end()).c_str());
+    return true;
+}
+
+int main(int argc, char** argv) {
+    const auto args = utf8Args(argc, argv);
+    if (args.size() < 2) {
+        std::printf("uso: palco_import <pasta do VS> [--dry]\n     palco_import --all <pasta com várias pastas de VS> [--dry]\n");
+        return 1;
+    }
+    bool dry = false, all = false;
+    std::string folder;
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--dry") dry = true;
+        else if (args[i] == "--all") all = true;
+        else folder = args[i];
+    }
+    if (!all) return importOne(folder, dry) ? 0 : 1;
+
+    int ok = 0, fail = 0;
+    std::error_code ec;
+    std::vector<fs::path> dirs;
+    for (const auto& e : fs::directory_iterator(fs::u8path(folder), ec))
+        if (e.is_directory()) dirs.push_back(e.path());
+    std::sort(dirs.begin(), dirs.end());
+    for (const auto& d : dirs) {
+        const auto u = d.u8string();
+        (importOne(std::string(u.begin(), u.end()), dry) ? ok : fail)++;
+    }
+    std::printf("\n%d pasta(s) reconhecida(s), %d com erro.\n", ok, fail);
+    return fail ? 1 : 0;
+}
