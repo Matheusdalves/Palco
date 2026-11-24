@@ -11,6 +11,9 @@
 #include <string>
 #include <vector>
 
+#ifdef __linux__
+#include <unistd.h>
+#endif
 #include "miniaudio.h"
 #include "palco/AudioFile.h"
 #include "palco/Engine.h"
@@ -77,13 +80,15 @@ static void test_key_and_bpm_from_names() {
 }
 
 // Click sintético: acento (mais forte) no tempo 1.
-static std::vector<float> makeClick(double sr, double bpm, int beatsPerBar, double offsetSec, double seconds) {
+static std::vector<float> makeClick(double sr, double bpm, int beatsPerBar, double offsetSec, double seconds,
+                                    float midAccent = 0.0f) {
     std::vector<float> v(size_t(sr * seconds), 0.0f);
     const double fpb = sr * 60.0 / bpm;
     for (int k = 0;; ++k) {
         const int64_t start = int64_t(std::llround(offsetSec * sr + k * fpb));
         if (start >= int64_t(v.size())) break;
-        const float amp = (k % beatsPerBar == 0) ? 0.9f : 0.5f;
+        float amp = (k % beatsPerBar == 0) ? 0.9f : 0.5f;
+        if (midAccent > 0 && k % beatsPerBar == beatsPerBar / 2) amp = midAccent;
         for (int64_t i = 0; i < int64_t(sr * 0.03) && start + i < int64_t(v.size()); ++i)
             v[size_t(start + i)] = amp * float(std::sin(2 * 3.14159265 * 1200 * double(i) / sr) * std::exp(-double(i) / (sr * 0.008)));
     }
@@ -100,6 +105,9 @@ static void test_analyze_click() {
         CHECK(std::llabs(a.firstBeat - 12000) < 50);
         CHECK(a.beatsPerBar == 4);
     }
+    // Click com três níveis (tempo 3 meio acentuado) continua sendo 4/4.
+    auto c4 = makeClick(sr, 79, 4, 0.0, 30, 0.75f);
+    CHECK(analyzeClick(c4.data(), int64_t(c4.size()), 1, sr).beatsPerBar == 4);
     auto c3 = makeClick(sr, 90, 3, 0.0, 20);  // valsa
     CHECK(analyzeClick(c3.data(), int64_t(c3.size()), 1, sr).beatsPerBar == 3);
     std::vector<float> silence(48000, 0.0f);
@@ -137,7 +145,7 @@ static fs::path makeVsFolder(const fs::path& base, const std::string& name, bool
 
 static void test_import_folder() {
     const fs::path base = fs::temp_directory_path() / "palco_import_test";
-    fs::remove_all(base);
+    { std::error_code ec; fs::remove_all(base, ec); }
     const fs::path folder = makeVsFolder(base, "Luz da Manhã [E]", false);
     std::string err;
     ImportReport rep;
@@ -181,8 +189,7 @@ static void test_import_folder() {
     const auto sl = (base / "culto.setlist").u8string();
     CHECK(loadSetlistFile(std::string(sl.begin(), sl.end()), 48000, list, err));
     CHECK(list.songs.size() == 2 && list.songs[0]->title == "Luz da Manhã");
-    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
-    fs::remove_all(base, ec);
+    { std::error_code ec; fs::remove_all(base, ec); }
 }
 
 static void test_engine_click_off_counts_in_only() {
@@ -251,7 +258,7 @@ static void writeRawWav(const fs::path& path, const std::vector<float>& interlea
 
 static void test_wav_is_memory_mapped() {
     const fs::path base = fs::temp_directory_path() / "palco_wav_test";
-    fs::remove_all(base);
+    { std::error_code ec; fs::remove_all(base, ec); }
     fs::create_directories(base);
     const int rate = 44100;
     std::vector<float> st(size_t(rate) * 2);
@@ -276,14 +283,13 @@ static void test_wav_is_memory_mapped() {
         if (maxErr > k.tol) std::printf("  %s: erro %g\n", k.name, maxErr);
         CHECK(maxErr <= k.tol);
     }
-    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
-    fs::remove_all(base, ec);
+    { std::error_code ec; fs::remove_all(base, ec); }
 }
 
 static void test_engine_plays_mapped_wav_with_rate_conversion() {
     // WAV a 44,1 kHz tocando num Engine a 48 kHz: um tom de 441 Hz deve continuar em 441 Hz.
     const fs::path base = fs::temp_directory_path() / "palco_rate_test";
-    fs::remove_all(base);
+    { std::error_code ec; fs::remove_all(base, ec); }
     fs::create_directories(base);
     const int rate = 44100;
     std::vector<float> tone(size_t(rate) * 2);
@@ -316,13 +322,12 @@ static void test_engine_plays_mapped_wav_with_rate_conversion() {
     float peak = 0;
     for (float v : l) peak = std::max(peak, std::fabs(v));
     CHECK(peak > 0.49f && peak < 0.51f);
-    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
-    fs::remove_all(base, ec);
+    { std::error_code ec; fs::remove_all(base, ec); }
 }
 
 static void test_prefetcher_runs_alongside_engine() {
     const fs::path base = fs::temp_directory_path() / "palco_prefetch_test";
-    fs::remove_all(base);
+    { std::error_code ec; fs::remove_all(base, ec); }
     fs::create_directories(base);
     std::vector<float> noise(size_t(48000) * 10 * 2);
     for (size_t i = 0; i < noise.size(); ++i) noise[i] = float((i * 2654435761u) % 1000) / 2000.0f - 0.25f;
@@ -347,8 +352,69 @@ static void test_prefetcher_runs_alongside_engine() {
         prefetch.setSongs({});
     }
     CHECK(engine.positionFrames() == 400 * 256);
-    std::error_code ec;  // no Windows, arquivos ainda mapeados não podem ser apagados
-    fs::remove_all(base, ec);
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
+
+#ifdef __linux__
+static int64_t residentBytes() {
+    std::ifstream f("/proc/self/statm");
+    long long size = 0, rss = 0;
+    f >> size >> rss;
+    return int64_t(rss) * sysconf(_SC_PAGESIZE);
+}
+#endif
+
+static void test_release_played_pages() {
+    const fs::path base = fs::temp_directory_path() / "palco_release_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    fs::create_directories(base);
+    std::vector<float> noise(size_t(48000) * 60 * 2);  // 60 s estéreo, 16 bits = 11 MB
+    for (size_t i = 0; i < noise.size(); ++i) noise[i] = float((i * 2654435761u) % 1000) / 2000.0f - 0.25f;
+    writeRawWav(base / "Bateria.wav", noise, 2, 48000, 16, false);
+    std::string err;
+    const auto u = (base / "Bateria.wav").u8string();
+    {
+        auto a = openAudioFile(std::string(u.begin(), u.end()), 48000, err);
+        CHECK(a && a->memoryMapped());
+        if (!a) return;
+        auto sum = [&] { double t = 0; for (int64_t f = 0; f < a->frames; f += 7) t += a->sample(f, f % 2); return t; };
+        const double before = sum();
+#ifdef __linux__
+        const int64_t loaded = residentBytes();
+#endif
+        releasePages(*a, 0, a->frames);
+#ifdef __linux__
+        const int64_t released = residentBytes();
+        if (loaded - released < 8 * 1024 * 1024)
+            std::printf("  memória: %lld -> %lld\n", (long long)loaded, (long long)released);
+        CHECK(loaded - released >= 8 * 1024 * 1024);
+#endif
+        CHECK(sum() == before);  // os dados voltam do disco iguais
+        releasePages(*a, -5, a->frames + 99);  // fora dos limites: ignora
+    }
+    // Motor tocando com leitura antecipada e liberação depois de um salto para frente.
+    writeRawWav(base / "01 Click.wav", noise, 2, 48000, 16, false);
+    const auto ud = base.u8string();
+    auto song = importFolder(std::string(ud.begin(), ud.end()), 48000, err);
+    CHECK(song != nullptr);
+    if (song) {
+        Engine engine(EngineConfig{48000, 2, 256, false});
+        Prefetcher prefetch(engine);
+        prefetch.setSongs({song.get()});
+        engine.setSong(std::make_unique<Song>(*song));
+        engine.play();
+        std::vector<float> l(256), r(256);
+        float* p[2] = {l.data(), r.data()};
+        for (int i = 0; i < 20; ++i) engine.process(p, 256);
+        engine.seek(48000 * 40);
+        for (int i = 0; i < 200; ++i) {
+            engine.process(p, 256);
+            if (i % 20 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        }
+        CHECK(engine.positionFrames() > 48000 * 40);
+        prefetch.setSongs({});
+    }
+    { std::error_code ec; fs::remove_all(base, ec); }
 }
 
 int main() {
@@ -361,6 +427,7 @@ int main() {
         {"WAV 16/24/float lido direto do disco", test_wav_is_memory_mapped},
         {"WAV 44,1 kHz tocando a 48 kHz, sem duplicar ao copiar", test_engine_plays_mapped_wav_with_rate_conversion},
         {"leitura antecipada do disco junto com o motor", test_prefetcher_runs_alongside_engine},
+        {"devolve ao sistema o trecho que já tocou", test_release_played_pages},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

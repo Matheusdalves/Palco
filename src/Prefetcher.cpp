@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 
+#include "palco/AudioFile.h"
+
 namespace palco {
 
 Prefetcher::Prefetcher(const Engine& engine) : engine_(engine), thread_([this] { run(); }) {}
@@ -47,17 +49,38 @@ void Prefetcher::touch(const StemAudio& a, int64_t from, int64_t to) {
     (void)sink;
 }
 
+void Prefetcher::release(const SongRef& s, int64_t from, int64_t to) {
+    // Trechos protegidos: começo da música e de cada seção, que a leitura
+    // antecipada mantém prontos para pulos.
+    const int64_t back = int64_t(s.sampleRate * 0.25), secLen = int64_t(s.sampleRate * 2);
+    std::vector<std::pair<int64_t, int64_t>> keep{{0, int64_t(s.sampleRate * 4)}};
+    for (int64_t st : s.sectionStarts) keep.push_back({st - back, st + secLen});
+    std::sort(keep.begin(), keep.end());
+    int64_t cur = from;
+    for (const auto& k : keep) {
+        if (k.second <= cur) continue;
+        if (k.first >= to) break;
+        if (k.first > cur)
+            for (const auto& st : s.stems) releasePages(*st.audio, int64_t(double(cur) * st.rate), int64_t(double(k.first) * st.rate));
+        cur = std::max(cur, k.second);
+    }
+    if (cur < to)
+        for (const auto& st : s.stems) releasePages(*st.audio, int64_t(double(cur) * st.rate), int64_t(double(to) * st.rate));
+}
+
 void Prefetcher::run() {
     using namespace std::chrono;
     auto lastSections = steady_clock::now() - seconds(10);
     std::shared_ptr<const std::vector<SongRef>> songs;
     int lastSong = -2;
+    int64_t releasedUpTo = 0;  // na música atual, o que já foi devolvido
+    int previous = -1;         // música anterior, a liberar depois da transição
     for (;;) {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait_for(lock, milliseconds(15));
             if (stop_) return;
-            if (songs_ != songs) { songs = songs_; lastSong = -2; }
+            if (songs_ != songs) { songs = songs_; lastSong = -2; previous = -1; releasedUpTo = 0; }
         }
         if (!songs || songs->empty()) continue;
         const int cur = engine_.currentSong();
@@ -73,7 +96,27 @@ void Prefetcher::run() {
         // A cada meio segundo (ou ao trocar de música): começo das seções e da próxima música.
         const auto now = steady_clock::now();
         if (cur != lastSong || now - lastSections > milliseconds(500)) {
+            if (cur != lastSong) {
+                if (lastSong >= 0 && lastSong < int(songs->size())) previous = lastSong;
+                releasedUpTo = 0;
+            }
             lastSong = cur;
+
+            // Devolve o que tocou há mais de 10 s, em blocos de pelo menos 5 s.
+            const int64_t keepBehind = int64_t(s.sampleRate * 10), chunk = int64_t(s.sampleRate * 5);
+            if (pos < releasedUpTo) releasedUpTo = std::max<int64_t>(0, pos - keepBehind);  // voltou atrás
+            if (pos - keepBehind >= releasedUpTo + chunk) {
+                release(s, releasedUpTo, pos - keepBehind);
+                releasedUpTo = pos - keepBehind;
+            }
+            // A música anterior inteira, quando a transição acabou.
+            if (previous >= 0 && previous != cur && !engine_.isCrossfading()) {
+                const SongRef& p = (*songs)[size_t(previous)];
+                int64_t len = 0;
+                for (const auto& st : p.stems) len = std::max(len, int64_t(double(st.audio->frames) / st.rate) + 1);
+                release(p, 0, len);
+                previous = -1;
+            }
             lastSections = now;
             const int64_t secLen = int64_t(s.sampleRate * 2);
             for (int64_t start : s.sectionStarts)
