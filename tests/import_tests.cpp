@@ -108,6 +108,8 @@ static void test_analyze_click() {
     // Click com três níveis (tempo 3 meio acentuado) continua sendo 4/4.
     auto c4 = makeClick(sr, 79, 4, 0.0, 30, 0.75f);
     CHECK(analyzeClick(c4.data(), int64_t(c4.size()), 1, sr).beatsPerBar == 4);
+    auto c2 = makeClick(sr, 79, 2, 0.0, 20);
+    CHECK(analyzeClick(c2.data(), int64_t(c2.size()), 1, sr).beatsPerBar == 4);
     auto c3 = makeClick(sr, 90, 3, 0.0, 20);  // valsa
     CHECK(analyzeClick(c3.data(), int64_t(c3.size()), 1, sr).beatsPerBar == 3);
     std::vector<float> silence(48000, 0.0f);
