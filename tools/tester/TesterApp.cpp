@@ -31,8 +31,8 @@ namespace {
 
 const char* kKeys[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
 const char* kBusNames[] = {"Banda (PA)", "Click", "Guia", "Pad"};
-const int kBuffers[] = {64, 128, 256, 512, 1024};
-const char* kBufferNames[] = {"64", "128", "256", "512", "1024"};
+const int kBuffers[] = {64, 128, 240, 480, 960};  // 240 = 5 ms e 480 = 10 ms a 48 kHz
+const char* kBufferNames[] = {"64 (1,3 ms)", "128 (2,7 ms)", "240 (5 ms)", "480 (10 ms)", "960 (20 ms)"};
 const char* kQuantNames[] = {"Agora", "Próximo tempo", "Próximo compasso", "Fim da seção"};
 const char* kTransNames[] = {"Parar", "Automático", "Crossfade"};
 
@@ -156,26 +156,50 @@ void TesterApp::openAudio() {
         audioStatus_ = "Não consegui iniciar o sistema de áudio.";
         return;
     }
-    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-    cfg.playback.format = ma_format_f32;
-    cfg.playback.channels = ma_uint32(outputs_);
-    cfg.sampleRate = 48000;
-    cfg.periodSizeInFrames = ma_uint32(kBuffers[bufferIdx_]);
-    cfg.performanceProfile = ma_performance_profile_low_latency;
-    cfg.dataCallback = audioCallback;
-    cfg.pUserData = this;
-    if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) cfg.playback.pDeviceID = &devices_[size_t(deviceIdx_)].id;
-    if (ma_device_init(&ctx_, &cfg, &device_) != MA_SUCCESS || ma_device_start(&device_) != MA_SUCCESS) {
-        audioStatus_ = "Não consegui abrir a saída com " + std::to_string(outputs_) +
-                       " canais. Tente menos saídas ou outra placa.";
+    // Modo exclusivo (WASAPI): o Palco fala direto com a placa, sem passar pelo mixer do
+    // Windows, onde ficam o "Áudio mono" e os efeitos do driver. Se a placa estiver ocupada
+    // ou não aceitar, volta para o modo compartilhado.
+    auto tryOpen = [&](bool exclusive) {
+        ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+        cfg.playback.format = ma_format_f32;  // formato do Palco; o miniaudio converte para o da placa
+        cfg.playback.channels = ma_uint32(outputs_);
+        cfg.playback.shareMode = exclusive ? ma_share_mode_exclusive : ma_share_mode_shared;
+        cfg.sampleRate = 48000;
+        cfg.periodSizeInFrames = ma_uint32(kBuffers[bufferIdx_]);
+        cfg.performanceProfile = ma_performance_profile_low_latency;
+        cfg.dataCallback = audioCallback;
+        cfg.pUserData = this;
+        if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) cfg.playback.pDeviceID = &devices_[size_t(deviceIdx_)].id;
+        if (ma_device_init(&ctx_, &cfg, &device_) != MA_SUCCESS) return false;
+        periodNs_ = 1e9 * double(std::max<ma_uint32>(1, device_.playback.internalPeriodSizeInFrames)) /
+                    double(std::max<ma_uint32>(1, device_.playback.internalSampleRate));
+        lastCbNs_ = 0;
+        lateCallbacks_ = 0;
+        if (ma_device_start(&device_) != MA_SUCCESS) {
+            ma_device_uninit(&device_);
+            return false;
+        }
+        return true;
+    };
+    exclusiveActive_ = false;
+    std::string fallbackNote;
+    if (exclusive_ && ctx_.backend == ma_backend_wasapi) {
+        exclusiveActive_ = tryOpen(true);
+        if (!exclusiveActive_) fallbackNote = "Modo exclusivo indisponível (placa ocupada ou formato não aceito). ";
+    }
+    if (!exclusiveActive_ && !tryOpen(false)) {
+        audioStatus_ = "Não consegui abrir a saída com " + std::to_string(outputs_) + " canais. Tente menos saídas ou outra placa.";
         return;
     }
     deviceOpen_ = true;
-    char b[256];
-    std::snprintf(b, sizeof b, "Aberto: %s · %u canais · %u Hz · buffer %u (%.1f ms) · %s", device_.playback.name,
-                  device_.playback.channels, device_.sampleRate, device_.playback.internalPeriodSizeInFrames,
-                  1000.0 * device_.playback.internalPeriodSizeInFrames / device_.sampleRate,
-                  ma_get_backend_name(ctx_.backend));
+    static const char* fmtNames[] = {"?", "8 bits", "16 bits", "24 bits", "32 bits", "float"};
+    const int fi = int(device_.playback.internalFormat);
+    char b[320];
+    std::snprintf(b, sizeof b, "%s%s · %s · %u canais · %u Hz %s · buffer %u (%.1f ms)", fallbackNote.c_str(),
+                  exclusiveActive_ ? "EXCLUSIVO" : "compartilhado", device_.playback.name, device_.playback.internalChannels,
+                  device_.playback.internalSampleRate, fi >= 0 && fi <= 5 ? fmtNames[fi] : "?",
+                  device_.playback.internalPeriodSizeInFrames,
+                  1000.0 * device_.playback.internalPeriodSizeInFrames / std::max<ma_uint32>(1, device_.playback.internalSampleRate));
     audioStatus_ = b;
 }
 
@@ -248,6 +272,10 @@ void TesterApp::applyBusGains() {
 
 // Thread de áudio: o motor e, por cima, o bip do teste de lado (2 s, bipes de 0,25 s a 880 Hz).
 void TesterApp::renderAudio(float* out, int frames) {
+    // Conta callbacks atrasados (mais de 1,5 período desde o anterior): sinal de risco de estalo.
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (lastCbNs_ != 0 && double(nowNs - lastCbNs_) > periodNs_ * 1.5) lateCallbacks_.fetch_add(1, std::memory_order_relaxed);
+    lastCbNs_ = nowNs;
     engine_->processInterleaved(out, frames);
     const int seq = testSeq_.load(std::memory_order_acquire);
     if (seq != testSeqSeen_) {
@@ -417,7 +445,7 @@ void TesterApp::collectLoads() {
 void TesterApp::saveSettings() {
     std::ofstream f(fs::u8path(settingsPath_));
     if (!f) return;
-    f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\n";
+    f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
     for (const auto& e : songs_)
         f << "song\t" << e.source << "\t" << int(e.transition.mode) << "\t" << e.transition.gapSeconds << "\t"
@@ -445,6 +473,7 @@ void TesterApp::loadSettings() {
         if (key == "outputs") ss >> outputs_;
         else if (key == "split") ss >> split_;
         else if (key == "buffer") ss >> bufferIdx_;
+        else if (key == "exclusive") ss >> exclusive_;
         else if (key == "device") {
             std::string name;
             std::getline(ss >> std::ws, name);
@@ -1210,7 +1239,15 @@ void TesterApp::drawFooter() {
     ImGui::PushFont(F(uiFonts().label));
     if (deviceOpen_) ImGui::TextColored(kMuted, "%s", audioStatus_.c_str());
     else ImGui::TextColored(kRed, "Sem saída de áudio: veja Saídas.  %s", audioStatus_.c_str());
-    if (monoWindows_ && split_) {
+    {
+        const int late = lateCallbacks_.load(std::memory_order_relaxed);
+        if (deviceOpen_ && late > 0) {
+            ImGui::SameLine(0, 24 * S);
+            ImGui::TextColored(kAmber, "atrasos de buffer: %d", late);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Vezes em que a placa esperou mais que 1,5 buffer. Se crescer tocando, aumente o buffer.");
+        }
+    }
+    if (monoWindows_ && split_ && !exclusiveActive_) {
         ImGui::SameLine(0, 24 * S);
         ImGui::TextColored(kRed, "\"Áudio mono\" do Windows ligado: o estéreo dividido não funciona (veja Saídas)");
     }
@@ -1881,6 +1918,10 @@ void TesterApp::drawOutputs() {
     ImGui::SetNextItemWidth(140 * S);
     ImGui::Combo("buffer (frames)", &bufferIdx_, kBufferNames, 5);
     ImGui::Checkbox("Estéreo dividido (com 2 saídas: click e guia no esquerdo, banda no direito)", &split_);
+    ImGui::Checkbox("Modo exclusivo (recomendado): o Palco usa a placa sozinho, sem o mixer do Windows", &exclusive_);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Assim o \"Áudio mono\" e os efeitos do Windows não juntam os lados nem mudam o som.\n"
+                          "Enquanto o Palco estiver aberto, outros programas não tocam nessa saída.");
     ImGui::Dummy(ImVec2(0, 4 * S));
     ImGui::PushStyleColor(ImGuiCol_Button, darken(kAccent, 0.25f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, darken(kAccent, 0.1f));
@@ -1961,13 +2002,13 @@ void TesterApp::drawOutputs() {
     // Teste de lado: confirmar no fone que cada saída vai para o lado certo.
     ImGui::Dummy(ImVec2(0, 14 * S));
     caps("TESTE DE LADO (PARA CONFERIR NO FONE)");
-    if (monoWindows_) {
+    if (monoWindows_ && !exclusiveActive_) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.30f, 0.10f, 0.10f, 0.55f));
         ImGui::PushStyleColor(ImGuiCol_Border, alpha(kRed, 0.6f));
         ImGui::BeginChild("monowarn", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
         ImGui::TextColored(lighten(kRed, 0.3f), "O \"Áudio mono\" do Windows está LIGADO.");
         ImGui::TextWrapped("Ele junta esquerda e direita em todos os programas, então o click e a guia não conseguem sair "
-                           "num lado só. Para desligar: Configurações > Acessibilidade > Áudio > Áudio mono.");
+                           "num lado só. Ligue o \"Modo exclusivo\" acima e clique em Aplicar: assim o Palco não passa pelo mixer do Windows.");
         ImGui::EndChild();
         ImGui::PopStyleColor(2);
     }
