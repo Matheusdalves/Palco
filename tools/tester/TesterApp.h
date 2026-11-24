@@ -63,6 +63,7 @@ private:
     void disconnectMidi();
 
     // Interface: barra de cima fixa + uma tela por vez (Ao vivo, Setlist, Saídas, MIDI, Ajuda).
+    void drawRail();
     void drawHeader();
     void drawFooter();
     void drawLive();
