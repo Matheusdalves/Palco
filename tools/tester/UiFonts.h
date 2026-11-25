@@ -6,6 +6,7 @@ struct ImFont;
 struct UiFonts {
     ImFont* big = nullptr;      // números grandes e finos (tempo, BPM)
     ImFont* label = nullptr;    // rótulos pequenos em semibold
+    ImFont* tiny = nullptr;     // 9 px (escala dos faders)
     ImFont* mid = nullptr;      // semibold 15 (próxima seção)
     ImFont* section = nullptr;  // semibold 22 (seção atual no topo)
     ImFont* iconSmall = nullptr;  // ícones de 14 px (pílulas)

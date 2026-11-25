@@ -511,7 +511,7 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
         const int64_t len = stem.numFrames();
         const float step = (target - start) / float(n);
         const bool redirected = redirect.on && stem.bus == BusGuide;
-        float peak = 0.0f;
+        float peak = 0.0f, peakR = 0.0f;
         for (int i = 0; i < n; ++i) {
             const int64_t f = d.pos + i;
             float l = 0.0f, r = 0.0f;
@@ -542,9 +542,13 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
             const float g = (start + step * float(i + 1)) * fade;
             L[i] += l * g;
             R[i] += r * g;
-            peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)) * g);
+            peak = std::max(peak, std::fabs(l) * g);
+            peakR = std::max(peakR, std::fabs(r) * g);
         }
-        if (meter && index < kMaxMeteredStems) raisePeak(stemPeak_[index], peak);
+        if (meter && index < kMaxMeteredStems) {
+            raisePeak(stemPeak_[index], peak);
+            raisePeak(stemPeakR_[index], peakR);
+        }
     }
 }
 
@@ -679,7 +683,7 @@ void Engine::processBlock(float* const* outputs, int n) {
             const float* src = bus(b, ch);
             float peak = 0.0f;
             for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(src[i]));
-            raisePeak(busPeak_[b], peak * std::max(g0, g1));
+            raisePeak(ch == 0 ? busPeak_[b] : busPeakR_[b], peak * std::max(g0, g1));
             for (int o = 0; o < config_.numOutputs; ++o) {
                 const float r = route(b, ch, o);
                 if (r == 0.0f) continue;
