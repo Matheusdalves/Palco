@@ -17,6 +17,9 @@
 #endif
 #include <windows.h>
 #endif
+#ifdef _WIN32
+#pragma comment(lib, "Normaliz.lib")
+#endif
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "palco/Import.h"
@@ -397,6 +400,28 @@ std::vector<float> computeOverview(const palco::Song& s, int bins) {
 
 }  // namespace
 
+// Junta acentos "soltos" (NFD, de zips do Mac/Telegram) com a letra, para a fonte
+// conseguir desenhar ("c" + U+0327 -> "ç").
+static std::string toNfc(const std::string& s) {
+#ifdef _WIN32
+    if (s.empty()) return s;
+    const int wl = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    std::wstring w(size_t(wl), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), wl);
+    int nl = NormalizeString(NormalizationC, w.data(), wl, nullptr, 0);
+    if (nl <= 0) return s;
+    std::wstring o(size_t(nl), L'\0');
+    nl = NormalizeString(NormalizationC, w.data(), wl, o.data(), nl);
+    if (nl <= 0) return s;
+    o.resize(size_t(nl));
+    const int ul = WideCharToMultiByte(CP_UTF8, 0, o.data(), nl, nullptr, 0, nullptr, nullptr);
+    std::string r(size_t(ul), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, o.data(), nl, r.data(), ul, nullptr, nullptr);
+    return r;
+#else
+    return s;
+#endif
+}
 std::unique_ptr<TesterApp::Entry> TesterApp::makeEntry(const std::string& source, double bpm, int key, Transition t,
                                                       std::string& err) {
     auto e = std::make_unique<Entry>();
@@ -416,6 +441,8 @@ std::unique_ptr<TesterApp::Entry> TesterApp::makeEntry(const std::string& source
     }
     e->stemDb.assign(e->master->stems.size(), 0.0f);
     e->stemMute.assign(e->master->stems.size(), false);
+    e->master->title = toNfc(e->master->title);
+    for (auto& sec : e->master->sections) sec.name = toNfc(sec.name);
     e->stemSolo.assign(e->master->stems.size(), false);
     e->overview = computeOverview(*e->master, 1200);
     return e;
