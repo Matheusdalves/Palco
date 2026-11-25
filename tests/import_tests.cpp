@@ -467,6 +467,8 @@ static void test_section_names() {
     CHECK(sectionNameFromText("Tinal.") == "Final");
     CHECK(sectionNameFromText("Pongti") == "Ponte");
     CHECK(sectionNameFromText("Pongchi") == "Ponte");
+    CHECK(sectionNameFromText("Pinti") == "");
+    CHECK(sectionNameFromText("Penti") == "");
     CHECK(sectionNameFromText("Ponti, Pongti") == "Ponte");
     CHECK(sectionNameFromText("Refrão, Um") == "Refrão 1");
     CHECK(sectionNameFromText("Verse two") == "Verso 2");

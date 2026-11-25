@@ -328,6 +328,8 @@ std::string sectionNameFromText(const std::string& text) {
         {"nstrmntl", "Instrumental"}, {"prcrs", "Pré-refrão"},
         // "Pré-refrão" falado em português sai como "Repair", "Repo-te" ("rpt" não entra: casaria com "Repeat").
         {"rpr", "Pré-refrão"}, {"prfr", "Pré-refrão"}, {"prrfr", "Pré-refrão"},
+        // Ponte ("Pongti", "Ponti", "Pongchi"): só palavras que começam com "po", senão
+        // "Pinti"/"Penti" (o aviso do Pré-refrão mal ouvido) viram Ponte.
         {"pnt", "Ponte"}, {"pngt", "Ponte"}, {"pngc", "Ponte"}, {"pnc", "Ponte"}, {"pntc", "Ponte"},
         {"trnrnd", "Turnaround"}, {"cpl", "A cappella"}, {"tnl", "Final"}, {"fnl", "Final"},
     };
@@ -346,7 +348,8 @@ std::string sectionNameFromText(const std::string& text) {
             }
             if (skel.size() >= 3)
                 for (const auto& f : fuzzy)
-                    if (skel == f.skel) {
+                    if (skel == f.skel &&
+                        (f.skel[0] != 'p' || std::strcmp(f.name, "Ponte") != 0 || (e - i >= 2 && s[i] == 'p' && s[i + 1] == 'o'))) {
                         return std::string(f.name) + numberAfter(s, e);
                     }
         }
