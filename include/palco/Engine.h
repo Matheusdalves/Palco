@@ -87,6 +87,7 @@ public:
     int pendingSection() const { return pendingPub_.load(std::memory_order_relaxed); }  // -1 se nenhum pulo agendado
     int currentSong() const { return songPub_.load(std::memory_order_relaxed); }
     bool isLoopEnabled() const { return loopPub_.load(std::memory_order_relaxed); }
+    bool isStopAtSectionEnd() const { return stopAtEndPub_.load(std::memory_order_relaxed); }
     bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
     bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
     int transpose() const { return transposePub_.load(std::memory_order_relaxed); }  // da música atual
@@ -231,6 +232,7 @@ private:
     std::atomic<int> pendingPub_{-1};
     std::atomic<int> songPub_{-1};
     std::atomic<bool> loopPub_{false};
+    std::atomic<bool> stopAtEndPub_{false};
     std::atomic<bool> padPub_{false};
     std::atomic<bool> xfadePub_{false};
     std::atomic<int> transposePub_{0};

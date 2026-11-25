@@ -2067,7 +2067,11 @@ void TesterApp::drawHeader() {
     const bool loop = engine_ && engine_->isLoopEnabled();
     std::snprintf(tip, sizeof tip, "Repetir seção: %s", loop ? "ligado" : "desligado");
     if (iconBtn("loop", kIcoRepeat, IconLoop, loop, kBlue, tip) && engine_) engine_->setLoopSection(!loop);
-    if (iconBtn("stopend", 0, IconStopEnd, false, kAmber, "Parar no fim da seção atual") && engine_) engine_->setStopAtSectionEnd(true);
+    const bool stopEnd = engine_ && engine_->isStopAtSectionEnd();
+    if (iconBtn("stopend", 0, IconStopEnd, stopEnd, kAmber,
+                stopEnd ? "Parar no fim da seção: ligado (clique para cancelar)" : "Parar no fim da seção: desligado") &&
+        engine_)
+        engine_->setStopAtSectionEnd(!stopEnd);
 
     // Fade: um botão só. Música cheia: ícone de fade out (4 s). Música sem som: fade in (6 s),
     // com o botão âmbar cheio. Durante o fade pisca e o ícone enche conforme o volume.

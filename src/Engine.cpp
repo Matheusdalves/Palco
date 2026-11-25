@@ -688,6 +688,7 @@ void Engine::processBlock(float* const* outputs, int n) {
     pendingPub_.store(jumpPending_ ? jumpSection_ : -1, std::memory_order_relaxed);
     songPub_.store(main_.index, std::memory_order_relaxed);
     loopPub_.store(loopSection_, std::memory_order_relaxed);
+    stopAtEndPub_.store(stopAtSectionEnd_, std::memory_order_relaxed);
     padPub_.store(padEnabled_, std::memory_order_relaxed);
     xfadePub_.store(out_.active, std::memory_order_relaxed);
     transposePub_.store(transpose_, std::memory_order_relaxed);
