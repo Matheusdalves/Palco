@@ -18,8 +18,8 @@ namespace palco {
 namespace {
 // Vocabulário das guias, em português e inglês: ajuda o modelo a acertar palavras curtas.
 const char* kPrompt =
-    "Intro, Verso 1, Verso 2, Pré-refrão, Refrão, Ponte, Instrumental, Interlúdio, Tag, Final. "
-    "Intro, Verse 1, Verse 2, Pre-Chorus, Chorus, Bridge, Instrumental, Interlude, Tag, Outro, Ending.";
+    "Intro, Verso, Pré-refrão, Refrão, Ponte, Instrumental, Interlúdio, Tag, Final. "
+    "Intro, Verse, Pre-Chorus, Chorus, Refrain, Bridge, Interlude, Breakdown, Tag, Outro, Ending.";
 
 void quietLog(enum ggml_log_level, const char*, void*) {}
 }  // namespace

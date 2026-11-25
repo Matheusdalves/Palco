@@ -274,11 +274,13 @@ std::string sectionNameFromText(const std::string& text) {
         {"pre-refrao", "Pré-refrão"}, {"pre refrao", "Pré-refrão"}, {"prerefrao", "Pré-refrão"},
         {"pre-chorus", "Pré-refrão"}, {"pre chorus", "Pré-refrão"}, {"prechorus", "Pré-refrão"},
         {"pre-coro", "Pré-refrão"}, {"pre coro", "Pré-refrão"},
+        // "Interlude" às vezes sai partido ("Intro, Lude"): checar antes de "intro".
+        {"interludio", "Interlúdio"}, {"interlude", "Interlúdio"}, {"lude", "Interlúdio"},
         {"intro", "Intro"}, {"introducao", "Intro"},
         {"verso", "Verso"}, {"verse", "Verso"}, {"estrofe", "Verso"},
-        {"refrao", "Refrão"}, {"chorus", "Refrão"}, {"coro", "Refrão"},
+        {"refrao", "Refrão"}, {"chorus", "Refrão"}, {"refrain", "Refrão"}, {"coro", "Refrão"},
         {"ponte", "Ponte"}, {"bridge", "Ponte"}, {"puente", "Ponte"},
-        {"interludio", "Interlúdio"}, {"interlude", "Interlúdio"}, {"instrumental", "Instrumental"},
+        {"instrumental", "Instrumental"},
         {"solo", "Solo"}, {"tag", "Tag"}, {"vamp", "Vamp"}, {"breakdown", "Breakdown"}, {"break", "Breakdown"},
         {"final", "Final"}, {"outro", "Final"}, {"ending", "Final"}, {"fim", "Final"},
     };
