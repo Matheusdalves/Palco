@@ -53,6 +53,9 @@ private:
     std::atomic<int64_t> maxGapNs_{0};
     std::atomic<int> cbFrames_{0};
     std::atomic<int64_t> totalFrames_{0};
+    int64_t watchFrames_ = -1;
+    double watchAt_ = 0;
+    bool exclusiveStalled_ = false;  // o exclusivo travou: nesta execução usa o compartilhado
     bool monoWindows_ = false;
     double monoCheckedAt_ = -10;
     void checkWindowsMono();
@@ -117,6 +120,11 @@ private:
 
     std::function<std::string()> pickFolder_;
     std::string settingsPath_;
+
+    // Pad: knobs (salvos no config) e preset escolhido (-1 = ajuste próprio)
+    float padVals_[palco::kPadParamCount] = {0.45f, 0.45f, 0.35f, 0.6f, 0.5f, 0.2f, 0.35f, 2.5f, 0.0f};
+    int padPreset_ = -1;
+    void drawPad();
 
     // Áudio
     ma_context ctx_{};
