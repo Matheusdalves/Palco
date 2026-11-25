@@ -460,12 +460,18 @@ static void test_section_names() {
     CHECK(sectionNameFromText("Ponte") == "Ponte");
     // O que o reconhecimento ouviu na guia da Estações.
     CHECK(sectionNameFromText("Repair...") == "Pré-refrão");
-    CHECK(sectionNameFromText("Repo-te") == "Pré-refrão");
+    CHECK(sectionNameFromText("Repeat chorus") == "Refrão");
     CHECK(sectionNameFromText("Turn around...") == "Turnaround");
     CHECK(sectionNameFromText("Acapela") == "A cappella");
     CHECK(sectionNameFromText("Capela") == "A cappella");
     CHECK(sectionNameFromText("Tinal.") == "Final");
-    CHECK(composeAccents("Estac\xCC\xA7" "o\xCC\x83" "es") == "Esta\xC3\xA7\xC3\xB5" "es");
+    CHECK(sectionNameFromText("Pongti") == "Ponte");
+    CHECK(sectionNameFromText("Pongchi") == "Ponte");
+    CHECK(sectionNameFromText("Ponti, Pongti") == "Ponte");
+    CHECK(sectionNameFromText("Refrão, Um") == "Refrão 1");
+    CHECK(sectionNameFromText("Verse two") == "Verso 2");
+    CHECK(sectionNameFromText("Verso, V, Verso") == "Verso");
+    CHECK(sectionNameFromText("Repeat") == "");    CHECK(composeAccents("Estac\xCC\xA7" "o\xCC\x83" "es") == "Esta\xC3\xA7\xC3\xB5" "es");
     CHECK(composeAccents("Estações") == "Estações");
     CHECK(sectionNameFromText("Outro") == "Final");
     CHECK(sectionNameFromText("Instrumental 1") == "Instrumental 1");

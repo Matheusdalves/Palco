@@ -322,10 +322,6 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
             starts[i].second = "Verso " + std::to_string(n);
         }
     }
-    // A contagem e o aviso da introdução falados várias vezes: uma Intro só.
-    for (size_t i = 1; i < starts.size();)
-        if (starts[i].second == "Intro" && starts[i - 1].second == "Intro") starts.erase(starts.begin() + i);
-        else ++i;
     song.sections.clear();
     int unnamed = 0;
     for (size_t i = 0; i < starts.size(); ++i) {
@@ -333,6 +329,11 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
         if (end <= starts[i].first) continue;
         std::string name = starts[i].second;
         if (name.empty()) name = (i == 0 && starts.size() > 1 && starts[1].first <= 9) ? "Intro" : "Parte " + std::to_string(++unnamed);
+        // A contagem e o aviso da introdução falados várias vezes: uma Intro só.
+        if (name == "Intro" && !song.sections.empty() && song.sections.back().name == "Intro") {
+            song.sections.back().lengthBars += end - starts[i].first;
+            continue;
+        }
         song.sections.push_back({name, starts[i].first, end - starts[i].first});
     }
     if (report.sectionSource.rfind("falas da guia (", 0) == 0)
@@ -361,12 +362,22 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
     }
     report.folder = utf8(dir);
 
-    std::vector<fs::path> audio;
-    for (const auto& e : fs::directory_iterator(dir, ec)) {
-        if (!e.is_regular_file()) continue;
-        if (e.path().extension() == ".palco") {
+    // Um .palco na pasta: usa ele. Mais de um (ex.: o mesmo nome com acento
+    // gravado de dois jeitos): usa o mais recente e avisa.
+    std::vector<fs::path> palcos;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+        if (e.is_regular_file() && e.path().extension() == ".palco" && utf8(e.path().filename()).rfind("._", 0) != 0)
+            palcos.push_back(e.path());
+    if (!palcos.empty()) {
+        std::error_code tec;
+        const fs::path chosen = *std::max_element(palcos.begin(), palcos.end(), [&](const fs::path& a, const fs::path& b) {
+            return fs::last_write_time(a, tec) < fs::last_write_time(b, tec);
+        });
+        if (palcos.size() > 1)
+            report.warnings.push_back("mais de um .palco na pasta: usei o mais recente, " + utf8(chosen.filename()));
+        {
             report.fromPalcoFile = true;
-            auto song = loadSongFile(utf8(e.path()), sampleRate, error);
+            auto song = loadSongFile(utf8(chosen), sampleRate, error);
             // .palco sem seções marcadas (só "Música" inteira): tenta achar as seções agora.
             if (song && song->sections.size() == 1 && song->sections[0].name == "Música") {
                 detectSections(*song, song->sections[0].lengthBars, report);
@@ -376,6 +387,10 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
             if (song && reportOut) *reportOut = report;
             return song;
         }
+    }
+    std::vector<fs::path> audio;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file()) continue;
         // Lixo de zip feito no Mac (__MACOSX, "._arquivo.wav").
         if (utf8(e.path().filename()).rfind("._", 0) == 0) continue;
         if (isAudioFile(e.path())) audio.push_back(e.path());
