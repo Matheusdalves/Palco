@@ -89,6 +89,8 @@ private:
     void collectLoads();
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
+    bool saveTranspose(Entry& e, std::string& err);
+    float fadeSeconds_ = 4.0f;  // duração do fade in/out (salva no config)
     int pendingSec_ = -1, pendingSong_ = -1;  // pulo de seção agendado (pisca até acontecer)
     double pendingAt_ = 0;
     int secMenu_ = -1;     // seção do menu/renomear

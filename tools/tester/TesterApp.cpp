@@ -493,7 +493,7 @@ void TesterApp::saveSettings() {
     std::ofstream f(fs::u8path(settingsPath_));
     if (!f) return;
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
-    f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\n";
+    f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\nfadesec " << fadeSeconds_ << "\n";
     for (int i = 0; i < palco::kPadParamCount; ++i) f << "padparam " << i << " " << padVals_[i] << "\n";
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
     for (const auto& e : songs_)
@@ -525,6 +525,7 @@ void TesterApp::loadSettings() {
         else if (key == "exclusive") ss >> exclusive_;
         else if (key == "padpreset") ss >> padPreset_;
         else if (key == "quantize") { ss >> quantize_; quantize_ = std::clamp(quantize_, 0, 3); }
+        else if (key == "fadesec") { ss >> fadeSeconds_; fadeSeconds_ = std::clamp(fadeSeconds_, 1.0f, 30.0f); }
         else if (key == "padparam") {
             int i = -1;
             float v = 0;
@@ -1266,7 +1267,7 @@ void TesterApp::drawHeader() {
     // Transporte (centralizado quando couber)
     const float rS = 22 * S, rP = 32 * S, gap = 14 * S;
     const float groupW = rS * 2 * 3 + rP * 2 + gap * 3;
-    const float rightW = 3 * 120 * S + 2 * 10 * S;
+    const float rightW = 3 * 112 * S + 2 * 8 * S;
     float gx = std::max(leftEnd, wp.x + (ws.x - groupW) / 2);
     if (gx + groupW + 24 * S + rightW > wp.x + ws.x - 20 * S) gx = std::max(leftEnd, wp.x + ws.x - 20 * S - rightW - 24 * S - groupW);
     float cx = gx + rS;
@@ -1299,23 +1300,60 @@ void TesterApp::drawHeader() {
     cx += rS * 2 + gap;
     if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música") && engine_) engine_->nextSong();
 
-    // Controles da música, alinhados à direita
-    const ImVec2 ps(120 * S, 40 * S);
-    float rx = wp.x + ws.x - 20 * S - rightW;
+    // Controles da música, alinhados à direita, em duas linhas:
+    // PAD · REPETIR · PARAR NO FIM  /  FADE IN · FADE OUT · duração do fade
+    const ImVec2 ps(112 * S, 28 * S);
+    const float rowGap = 6 * S;
+    const float y1 = cy - ps.y - rowGap / 2, y2 = cy + rowGap / 2;
+    const float rx0 = wp.x + ws.x - 20 * S - rightW;
+    float rx = rx0;
     const bool pad = engine_ && engine_->isPadEnabled();
-    if (pillToggle("pad", ImVec2(rx, cy - ps.y / 2), ps, 0, -1, "PAD", pad, busColor(palco::BusPad), "Pad contínuo no tom da música") &&
-        engine_)
+    if (pillToggle("pad", ImVec2(rx, y1), ps, 0, -1, "PAD", pad, busColor(palco::BusPad), "Pad contínuo no tom da música") && engine_)
         engine_->setPadEnabled(!pad);
-    rx += ps.x + 10 * S;
+    rx += ps.x + 8 * S;
     const bool loop = engine_ && engine_->isLoopEnabled();
-    if (pillToggle("loop", ImVec2(rx, cy - ps.y / 2), ps, kIcoRepeat, IconLoop, "REPETIR", loop, kBlue, "Repetir a seção atual até desligar") &&
+    if (pillToggle("loop", ImVec2(rx, y1), ps, kIcoRepeat, IconLoop, "REPETIR", loop, kBlue, "Repetir a seção atual até desligar") &&
         engine_)
         engine_->setLoopSection(!loop);
-    rx += ps.x + 10 * S;
-    if (pillToggle("stopend", ImVec2(rx, cy - ps.y / 2), ps, 0, IconStopEnd, "PARAR NO FIM", false, kAccent,
-                   "Parar quando a seção atual acabar") &&
+    rx += ps.x + 8 * S;
+    if (pillToggle("stopend", ImVec2(rx, y1), ps, 0, IconStopEnd, "PARAR NO FIM", false, kAccent, "Parar quando a seção atual acabar") &&
         engine_)
         engine_->setStopAtSectionEnd(true);
+
+    // Fade da música (o pad do Palco continua): mostra subindo/descendo enquanto acontece.
+    const int fade = engine_ ? engine_->fadeState() : 0;
+    const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 6.0f);
+    rx = rx0;
+    char tip[128];
+    std::snprintf(tip, sizeof tip, "Sobe o volume da música em %g s (parado: começa a tocar do zero)", fadeSeconds_);
+    if (pillToggle("fadein", ImVec2(rx, y2), ps, 0, -1, fade > 0 ? "SUBINDO..." : "FADE IN", fade > 0,
+                   fade > 0 ? alpha(kAccent, 0.6f + 0.4f * pulse) : kAccent, tip) &&
+        engine_)
+        engine_->fadeIn(fadeSeconds_);
+    rx += ps.x + 8 * S;
+    std::snprintf(tip, sizeof tip, "Desce o volume da música em %g s e pausa onde parar", fadeSeconds_);
+    if (pillToggle("fadeout", ImVec2(rx, y2), ps, 0, -1, fade < 0 ? "DESCENDO..." : "FADE OUT", fade < 0,
+                   fade < 0 ? alpha(kAmber, 0.6f + 0.4f * pulse) : kAmber, tip) &&
+        engine_)
+        engine_->fadeOut(fadeSeconds_);
+    rx += ps.x + 8 * S;
+    {
+        // Duração do fade: clique troca (2, 4, 6, 8, 10, 15 s); rodinha ajusta de 1 em 1 s.
+        static const float steps[] = {2, 4, 6, 8, 10, 15};
+        char lab[24];
+        std::snprintf(lab, sizeof lab, "FADE %g s", fadeSeconds_);
+        const ImVec2 pp(rx, y2);
+        if (pillToggle("fadesec", pp, ps, 0, -1, lab, false, kText, "Duração do fade: clique para trocar, rodinha ajusta")) {
+            size_t k = 0;
+            while (k < 6 && steps[k] <= fadeSeconds_ + 0.01f) ++k;
+            fadeSeconds_ = k < 6 ? steps[k] : steps[0];
+            saveSettings();
+        }
+        if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0) {
+            fadeSeconds_ = std::clamp(fadeSeconds_ + ImGui::GetIO().MouseWheel, 1.0f, 30.0f);
+            saveSettings();
+        }
+    }
     ImGui::EndChild();
 }
 
@@ -1547,8 +1585,39 @@ void TesterApp::drawTimeline(Entry& e) {
     ImGui::PopFont();
     char tag[64];
     ImGui::SameLine(0, 14 * S);
-    std::snprintf(tag, sizeof tag, "TOM %s", s.key >= 0 ? kKeys[s.key] : "?");
-    inlineChip(tag, kAccent);
+    {
+        // Tom: − / + em semitons (tom original -> tom tocado). Clique duplo volta ao original.
+        const int t = e.master->transpose;
+        const int k0 = s.key >= 0 ? s.key : -1;
+        if (k0 >= 0 && t != 0)
+            std::snprintf(tag, sizeof tag, "TOM %s -> %s (%+d)", kKeys[k0], kKeys[((k0 + t) % 12 + 12) % 12], t);
+        else if (k0 >= 0)
+            std::snprintf(tag, sizeof tag, "TOM %s", kKeys[k0]);
+        else
+            std::snprintf(tag, sizeof tag, t ? "TOM %+d" : "TOM ?", t);
+        auto setT = [&](int nt) {
+            nt = std::clamp(nt, -12, 12);
+            if (nt == e.master->transpose) return;
+            e.master->transpose = nt;
+            if (engine_) engine_->setTranspose(nt);
+            std::string err;
+            if (!saveTranspose(e, err)) message_ = "Não consegui gravar o tom: " + err;
+        };
+        const ImVec2 bsz(22 * S, 22 * S);
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        if (chipButton("tdown", p0, bsz, "-", false, kAccent, "Baixar meio tom")) setT(t - 1);
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + bsz.x + 4 * S, p0.y));
+        inlineChip(tag, t != 0 ? kAmber : kAccent);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Tom da música%s\nClique duplo: volta ao tom original", t ? " (tocando em outro tom; click e guia não mudam)" : "");
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) setT(0);
+        }
+        ImGui::SameLine(0, 4 * S);
+        const ImVec2 p1 = ImGui::GetCursorScreenPos();
+        if (chipButton("tup", p1, bsz, "+", false, kAccent, "Subir meio tom")) setT(t + 1);
+        ImGui::SetCursorScreenPos(ImVec2(p1.x + bsz.x, p1.y));
+        ImGui::Dummy(ImVec2(0, bsz.y));
+    }
     ImGui::SameLine(0, 6 * S);
     std::snprintf(tag, sizeof tag, "%g BPM", s.bpm);
     inlineChip(tag, kBlue);
@@ -1852,6 +1921,60 @@ void TesterApp::setSections(Entry& e, const std::vector<palco::Section>& secs) {
     }
 }
 
+// Grava o tom (transpose) no .palco: troca/acrescenta só a linha "transpose" e
+// mantém o resto. Sem .palco, cria o arquivo completo (o writeSongFile já inclui o tom).
+bool TesterApp::saveTranspose(Entry& e, std::string& err) {
+    if (e.source == "demo") return true;
+    const fs::path src = fs::u8path(palco::resolvePath(e.source));
+    std::error_code ec;
+    fs::path palcoFile;
+    if (src.extension() == ".palco") palcoFile = src;
+    const fs::path folder = e.report.folder.empty() ? src : fs::u8path(e.report.folder);
+    if (palcoFile.empty() && fs::is_directory(folder, ec))
+        for (const auto& it : fs::directory_iterator(folder, ec))
+            if (it.is_regular_file() && it.path().extension() == ".palco") {
+                palcoFile = it.path();
+                break;
+            }
+    if (palcoFile.empty()) {
+        const fs::path out = folder / fs::u8path(e.master->title + ".palco");
+        const auto u = out.u8string();
+        if (!palco::writeSongFile(*e.master, e.report, std::string(u.begin(), u.end()), err)) return false;
+        e.report.fromPalcoFile = true;
+        return true;
+    }
+    std::ifstream in(palcoFile);
+    if (!in) {
+        err = "não consegui ler o .palco";
+        return false;
+    }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t k = line.find_first_not_of(" \t");
+        if (k != std::string::npos && line.compare(k, 10, "transpose ") == 0) continue;  // a antiga sai
+        lines.push_back(line);
+    }
+    in.close();
+    if (e.master->transpose != 0) {
+        const std::string t = "transpose " + std::to_string(e.master->transpose) + "     # semitons (tocar em outro tom)";
+        size_t at = lines.size();
+        for (size_t i = 0; i < lines.size(); ++i)
+            if (lines[i].rfind("key ", 0) == 0) { at = i + 1; break; }
+        if (at == lines.size())
+            for (size_t i = 0; i < lines.size(); ++i)
+                if (lines[i].rfind("section ", 0) == 0) { at = i; break; }
+        lines.insert(lines.begin() + long(at), t);
+    }
+    std::ofstream out(palcoFile, std::ios::trunc);
+    if (!out) {
+        err = "não consegui gravar o .palco";
+        return false;
+    }
+    for (const auto& l : lines) out << l << "\n";
+    return bool(out);
+}
 // Grava as seções no .palco. Se o .palco já existe, troca só as linhas "section" (mantém o
 // resto como está); senão cria o arquivo completo com writeSongFile.
 bool TesterApp::saveSections(Entry& e, std::string& err) {
