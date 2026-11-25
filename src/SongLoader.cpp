@@ -277,6 +277,15 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
                 starts.push_back({g.bar, name});
             }
             if (named > 0) {
+                // A guia às vezes fala o aviso em duas partes ("Pré..." e, 2 compassos
+                // depois, "Pré-refrão"): um aviso sem nome até 2 compassos antes de um
+                // aviso com nome marca o começo de verdade da seção.
+                for (size_t k = 0; k + 1 < starts.size(); ++k)
+                    if (starts[k].second.empty() && !starts[k + 1].second.empty() &&
+                        starts[k + 1].first - starts[k].first <= 2 && (k == 0 || starts[k - 1].second != starts[k + 1].second)) {
+                        starts[k].second = starts[k + 1].second;
+                        starts.erase(starts.begin() + long(k) + 1);
+                    }
                 starts.erase(std::remove_if(starts.begin(), starts.end(), [](const auto& s) { return s.second.empty(); }),
                              starts.end());
                 report.sectionSource = "falas da guia, reconhecidas por voz (" + guide->name + ")";
