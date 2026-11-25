@@ -348,17 +348,8 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
         if (name.empty()) name = "Parte " + std::to_string(++unnamed);
         song.sections.push_back({name, starts[i].first, end - starts[i].first});
     }
-    // A guia avisa a mesma parte a cada volta ("Intro", "Intro", "Ponte", "Ponte"...):
-    // numera as voltas seguidas (Intro 1, Intro 2, Ponte 1...) para dar para pular para cada uma.
-    for (size_t i = 0; i < song.sections.size();) {
-        size_t j = i + 1;
-        while (j < song.sections.size() && song.sections[j].name == song.sections[i].name) ++j;
-        const std::string& n = song.sections[i].name;
-        const bool numbered = !n.empty() && std::isdigit(static_cast<unsigned char>(n.back()));
-        if (j - i > 1 && !numbered)
-            for (size_t k = i; k < j; ++k) song.sections[k].name += " " + std::to_string(k - i + 1);
-        i = j;
-    }
+    // Voltas seguidas com o mesmo nome ("Ponte", "Ponte"...) ficam separadas e sem
+    // número: o número só aparece quando a própria guia fala ("Bridge 1", "Bridge 2").
     if (report.sectionSource.rfind("falas da guia (", 0) == 0)
         report.warnings.push_back("seções criadas pelas falas da guia, com nomes provisórios: confira e renomeie");
 }
