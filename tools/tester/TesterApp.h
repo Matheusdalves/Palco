@@ -154,7 +154,7 @@ private:
 
     // Controles
     int view_ = 0;  // 0 Ao vivo, 1 Setlist, 2 Saídas, 3 MIDI, 4 Ajuda
-    int quantize_ = 2;
+    int quantize_ = 3;  // padrão: pula no fim da seção atual (salvo no config)
     float busDb_[palco::kNumBuses] = {0, 0, 0, -6};
     float masterDb_ = 0;
     std::vector<LevelMeter> stemMeters_;
