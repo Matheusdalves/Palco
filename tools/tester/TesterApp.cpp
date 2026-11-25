@@ -492,7 +492,7 @@ void TesterApp::saveSettings() {
     std::ofstream f(fs::u8path(settingsPath_));
     if (!f) return;
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
-    f << "padpreset " << padPreset_ << "\n";
+    f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\n";
     for (int i = 0; i < palco::kPadParamCount; ++i) f << "padparam " << i << " " << padVals_[i] << "\n";
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
     for (const auto& e : songs_)
@@ -523,6 +523,7 @@ void TesterApp::loadSettings() {
         else if (key == "buffer") ss >> bufferIdx_;
         else if (key == "exclusive") ss >> exclusive_;
         else if (key == "padpreset") ss >> padPreset_;
+        else if (key == "quantize") { ss >> quantize_; quantize_ = std::clamp(quantize_, 0, 3); }
         else if (key == "padparam") {
             int i = -1;
             float v = 0;
@@ -1563,7 +1564,7 @@ void TesterApp::drawTimeline(Entry& e) {
     ImGui::SameLine(0, 10 * S);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 6 * S);
     ImGui::SetNextItemWidth(comboW);
-    ImGui::Combo("##quant", &quantize_, kQuantNames, 4);
+    if (ImGui::Combo("##quant", &quantize_, kQuantNames, 4)) saveSettings();
 
     ImGui::Dummy(ImVec2(0, 2 * S));
     const float w = ImGui::GetContentRegionAvail().x;
