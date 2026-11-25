@@ -867,14 +867,14 @@ void drawShapeIcon(ImDrawList* dl, int icon, ImVec2 c, float r, ImU32 fg) {
 
 // Ícone da fonte do Windows (cp = 0: só a forma desenhada); se não houver, desenha a forma equivalente.
 // small = 14 px (pílulas), big = 26 px.
-void icon(ImDrawList* dl, unsigned cp, int fallback, ImVec2 c, const ImVec4& color, bool big = false, bool sm = false) {
-    ImFont* f = big ? uiFonts().iconBig : sm ? uiFonts().iconSmall : uiFonts().icon;
+void icon(ImDrawList* dl, unsigned cp, int fallback, ImVec2 c, const ImVec4& color, bool big = false, bool sm = false, bool mid = false) {
+    ImFont* f = big ? uiFonts().iconBig : sm ? uiFonts().iconSmall : mid ? uiFonts().iconMid : uiFonts().icon;
     if (cp && f && f->FindGlyphNoFallback(ImWchar(cp))) {
         const std::string s = utf8(cp);
         const ImVec2 ts = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, s.c_str());
         dl->AddText(f, f->FontSize, ImVec2(std::floor(c.x - ts.x / 2), std::floor(c.y - ts.y / 2)), col(color), s.c_str());
     } else if (fallback >= 0) {
-        drawShapeIcon(dl, fallback, c, (big ? 11.0f : sm ? 5.5f : 7.0f) * ui(), col(color));
+        drawShapeIcon(dl, fallback, c, (big ? 11.0f : sm ? 5.5f : mid ? 9.5f : 7.0f) * ui(), col(color));
     }
 }
 
@@ -1512,7 +1512,7 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
 
     float y = p0.y + 2 * S;
     if (mute || solo) {
-        const float cw = std::min(22 * S, (w - 6 * S) / 2), ch = 18 * S, x0 = p0.x + (w - 2 * cw - 2 * S) / 2;
+        const float cw = std::min(24 * S, (w - 2 * S) / 2), ch = 22 * S, x0 = p0.x + (w - 2 * cw - 2 * S) / 2;
         if (mute && chipButton("m", ImVec2(x0, y), ImVec2(cw, ch), "M", *mute, kAmber, "Mudo")) {
             *mute = !*mute;
             changed = true;
@@ -1522,7 +1522,7 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
             changed = true;
         }
     }
-    y += 18 * S;
+    y += 22 * S;
 
     // área do fader: margem de meia capa em cima e embaixo
     const float capH = 16 * S, capW = std::min(30 * S, w - 22 * S);
@@ -1824,7 +1824,7 @@ void TesterApp::drawRail() {
 
 void TesterApp::drawHeader() {
     const float S = ui();
-    const float H = 68 * S;
+    const float H = 76 * S;
     const int cur = engine_ ? engine_->currentSong() : -1;
     const palco::Song* s = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master.get() : nullptr;
     const bool playing = engine_ && engine_->isPlaying();
@@ -1875,9 +1875,9 @@ void TesterApp::drawHeader() {
     dl->AddLine(ImVec2(x, wp.y + 18 * S), ImVec2(x, wp.y + ws.y - 18 * S), col(kLine));
     x += 22 * S;
 
-    const float rS = 22 * S, rP = 32 * S, gap = 14 * S;
+    const float rS = 26 * S, rP = 32 * S, gap = 12 * S;  // anterior/parar/próxima com 52 px; tocar com 64
     const float groupW = rS * 2 * 3 + rP * 2 + gap * 3;
-    const float rightW = 4 * 32 * S + 3 * 6 * S;  // 4 botões de ícone
+    const float rightW = 4 * 64 * S + 3 * 6 * S;  // 4 blocos de 64 px
 
     // Seção atual: nome, um bloco por compasso e o cartão "a seguir"
     float leftEnd = x;
@@ -2020,22 +2020,40 @@ void TesterApp::drawHeader() {
     cx += rS * 2 + gap;
     if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música") && engine_) engine_->nextSong();
 
-    // Controles da música: botões quadrados só com ícone (32×32, raio 8, 6 px entre eles),
+    // Controles da música: blocos de 64×52 (raio 10, 6 px entre eles) com ícone de 24 px,
     // alinhados à direita numa linha, no meio da altura do topo. O nome e o estado ficam na dica.
-    const float bsz = 32 * S, bgap = 6 * S;
+    const float bw = 64 * S, bh = 52 * S, bgap = 6 * S;
     float rx = wp.x + ws.x - 20 * S - rightW;
-    const float by = std::floor(cy - bsz / 2);
-    auto iconBtn = [&](const char* id, unsigned cp, int fb, bool on, const ImVec4& ac, const char* tip) {
-        const ImVec2 p(rx, by), q(rx + bsz, by + bsz);
+    const float by = std::floor(cy - bh / 2);
+    // fundo do bloco: #202630 -> #191E26 com borda #2B333E; ligado, mistura a cor do controle
+    auto blockBg = [&](ImVec2 p, ImVec2 q, float h, bool held, bool on, const ImVec4& ac) {
+        ImVec4 top = mix(kSurf, lighten(kSurf, 0.08f), h), bot = mix(kSurf2, lighten(kSurf2, 0.06f), h);
+        if (held) std::swap(top, bot);
+        if (on) {
+            top = mix(kSurf, ac, 0.30f + 0.06f * h);
+            bot = mix(kSurf2, ac, 0.20f + 0.06f * h);
+        }
+        gradRect(dl, p, q, top, bot, 10 * S);
+        dl->AddRect(p, q, col(on ? alpha(ac, 0.6f) : mix(kFieldLine, lighten(kFieldLine, 0.25f), h)), 10 * S);
+        dl->AddLine(ImVec2(p.x + 10 * S, p.y + 1), ImVec2(q.x - 10 * S, p.y + 1), col(1, 1, 1, 0.05f + 0.03f * h));
+    };
+    auto iconBtn = [&](const char* id, unsigned cp, int fb, bool on, const ImVec4& ac, const char* tip, const char* sub = nullptr) {
+        const ImVec2 p(rx, by), q(rx + bw, by + bh);
         ImGui::SetCursorScreenPos(p);
-        const bool pressed = ImGui::InvisibleButton(id, ImVec2(bsz, bsz));
+        const bool pressed = ImGui::InvisibleButton(id, ImVec2(bw, bh));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
-        surface(dl, p, q, 8 * S, h, ImGui::IsItemActive(), on, ac);
-        focusRing(p, q, 8 * S);
-        icon(dl, cp, fb, (p + q) * 0.5f, on ? lighten(ac, 0.25f) : mix(lighten(kMuted, 0.3f), kText, h), false, cp == 0);
+        blockBg(p, q, h, ImGui::IsItemActive(), on, ac);
+        focusRing(p, q, 10 * S);
+        const ImVec4 ic = on ? lighten(ac, 0.3f) : mix(lighten(kMuted, 0.35f), kText, h);
+        if (sub) {  // ícone em cima e um texto pequeno embaixo (o tom do pad)
+            icon(dl, cp, fb, ImVec2((p.x + q.x) / 2, p.y + 20 * S), ic, false, false, true);
+            textCentered(dl, uiFonts().label, ImVec2((p.x + q.x) / 2, q.y - 11 * S), on ? lighten(ac, 0.3f) : lighten(kMuted, 0.2f), sub);
+        } else {
+            icon(dl, cp, fb, (p + q) * 0.5f, ic, false, false, true);
+        }
         if (hovered) ImGui::SetTooltip("%s", tip);
-        rx += bsz + bgap;
+        rx += bw + bgap;
         return pressed;
     };
     const bool pad = engine_ && engine_->isPadEnabled();
@@ -2044,11 +2062,12 @@ void TesterApp::drawHeader() {
         std::snprintf(tip, sizeof tip, "Pad em %s: %s", kKeys[((s->key + s->transpose) % 12 + 12) % 12], pad ? "ligado" : "desligado");
     else
         std::snprintf(tip, sizeof tip, "Pad: %s", pad ? "ligado" : "desligado");
-    if (iconBtn("pad", 0, IconWave, pad, busColor(palco::BusPad), tip) && engine_) engine_->setPadEnabled(!pad);
+    const char* padKeyName = s && s->key >= 0 ? kKeys[((s->key + s->transpose) % 12 + 12) % 12] : "Pad";
+    if (iconBtn("pad", 0, IconWave, pad, busColor(palco::BusPad), tip, padKeyName) && engine_) engine_->setPadEnabled(!pad);
     const bool loop = engine_ && engine_->isLoopEnabled();
     std::snprintf(tip, sizeof tip, "Repetir seção: %s", loop ? "ligado" : "desligado");
     if (iconBtn("loop", kIcoRepeat, IconLoop, loop, kBlue, tip) && engine_) engine_->setLoopSection(!loop);
-    if (iconBtn("stopend", 0, IconStopEnd, false, kAccent, "Parar no fim da seção atual") && engine_) engine_->setStopAtSectionEnd(true);
+    if (iconBtn("stopend", 0, IconStopEnd, false, kAmber, "Parar no fim da seção atual") && engine_) engine_->setStopAtSectionEnd(true);
 
     // Fade: um botão só. Música cheia: ícone de fade out (4 s). Música sem som: fade in (6 s),
     // com o botão âmbar cheio. Durante o fade pisca e o ícone enche conforme o volume.
@@ -2057,22 +2076,23 @@ void TesterApp::drawHeader() {
         const float level = engine_ ? engine_->fadeLevel() : 1.0f;
         const bool goingIn = fade > 0 || (fade == 0 && level < 0.5f);  // próximo clique/estado: fade in
         const bool silent = fade == 0 && level < 0.5f;
-        const ImVec2 p(rx, by), q(rx + bsz, by + bsz);
+        const ImVec2 p(rx, by), q(rx + bw, by + bh);
         ImGui::SetCursorScreenPos(p);
-        const bool pressed = ImGui::InvisibleButton("fade", ImVec2(bsz, bsz));
+        const bool pressed = ImGui::InvisibleButton("fade", ImVec2(bw, bh));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
         const float blink = fade != 0 ? 0.75f + 0.25f * std::sin(float(ImGui::GetTime()) * 2.0f * 3.14159265f * 2.0f) : 1.0f;
         if (silent) {
-            gradRect(dl, p, q, alpha(lighten(kAmber, 0.08f + 0.08f * h), 1.0f), kAmber, 8 * S);
+            gradRect(dl, p, q, lighten(kAmber, 0.08f + 0.08f * h), kAmber, 10 * S);
         } else {
-            surface(dl, p, q, 8 * S, h, ImGui::IsItemActive(), fade != 0, fade < 0 ? kAmber : kAccent);
+            blockBg(p, q, h, ImGui::IsItemActive(), fade != 0, fade < 0 ? kAmber : kAccent);
         }
-        focusRing(p, q, 8 * S);
-        // triângulo: fade out = canto alto à esquerda descendo até a direita; fade in = espelhado
-        const float m = 8 * S;
-        const ImVec2 bl(p.x + m, q.y - m), br(q.x - m, q.y - m);
-        const ImVec2 top = goingIn ? ImVec2(q.x - m, p.y + m) : ImVec2(p.x + m, p.y + m);
+        focusRing(p, q, 10 * S);
+        // triângulo de 24 px: fade out = canto alto à esquerda descendo até a direita; fade in = espelhado
+        const float hw = 13 * S, hh = 11 * S;
+        const ImVec2 ctr = (p + q) * 0.5f;
+        const ImVec2 bl(ctr.x - hw, ctr.y + hh), br(ctr.x + hw, ctr.y + hh);
+        const ImVec2 top = goingIn ? ImVec2(ctr.x + hw, ctr.y - hh) : ImVec2(ctr.x - hw, ctr.y - hh);
         const ImVec4 ink = silent ? kInk : alpha(fade < 0 ? lighten(kAmber, 0.2f) : fade > 0 ? lighten(kAccent, 0.2f) : kText, blink);
         if (fade != 0) {  // enche de baixo para cima conforme o volume da música
             const float fillY = bl.y - level * (bl.y - top.y);
@@ -2081,7 +2101,7 @@ void TesterApp::drawHeader() {
             dl->PopClipRect();
         }
         if (silent) dl->AddTriangleFilled(top, bl, br, col(ink));
-        else dl->AddTriangle(top, bl, br, col(ink), 2 * S);
+        else dl->AddTriangle(top, bl, br, col(ink), 2.5f * S);
         // clicar durante o fade inverte o sentido a partir do volume atual
         const bool clickIn = fade < 0 || silent;
         if (hovered)
@@ -2192,7 +2212,7 @@ void TesterApp::drawLive() {
         return;
     }
     Entry& e = songs_[size_t(cur)];
-    ImGui::BeginChild("timeline", ImVec2(0, 160 * S), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild("timeline", ImVec2(0, 152 * S), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     drawTimeline(e);
     ImGui::EndChild();
     drawMixer(e);
@@ -2390,23 +2410,23 @@ void TesterApp::drawTimeline(Entry& e) {
             std::string err;
             if (!saveTranspose(e, err)) message_ = "Não consegui gravar o tom: " + err;
         };
-        // Pílula de 28 px: [−] texto [+], ícones de 14 px com alvos de 28×26.
+        // Pílula de 34 px: [−] texto [+], ícones de 14 px com alvos de 34×32.
         const ImVec4 tc = t != 0 ? kAmber : kAccent;
         ImFont* lf = uiFonts().label;
         const ImVec2 ts = textSize(lf, tag);
-        const float bh = 28 * S, bw = 28 * S;
+        const float bh = 34 * S, bw = 34 * S;  // pílula de 34 px; − e + com alvos de 34×32
         const ImVec2 p0 = ImGui::GetCursorScreenPos() - ImVec2(0, 2 * S);
         const float W = bw * 2 + ts.x + 12 * S;
         dl->AddRectFilled(p0, p0 + ImVec2(W, bh), col(tc, 0.13f), bh / 2);
         dl->AddRect(p0, p0 + ImVec2(W, bh), col(tc, 0.25f), bh / 2);
         auto stepBtn = [&](const char* id, float x, unsigned cp, int fb, int delta, const char* tipT) {
-            const ImVec2 a(x, p0.y + 1 * S), b(x + bw, p0.y + 1 * S + 26 * S);
+            const ImVec2 a(x, p0.y + 1 * S), b(x + bw, p0.y + 1 * S + 32 * S);
             ImGui::SetCursorScreenPos(a);
             if (ImGui::InvisibleButton(id, b - a)) setT(t + delta);
             const bool hv = ImGui::IsItemHovered();
             const float h = anim(ImGui::GetItemID(), hv || ImGui::IsItemActive());
-            if (h > 0.01f) dl->AddCircleFilled((a + b) * 0.5f, 12 * S, col(tc, 0.20f * h), 24);
-            focusRing(a, b, 13 * S);
+            if (h > 0.01f) dl->AddCircleFilled((a + b) * 0.5f, 14 * S, col(tc, 0.20f * h), 24);
+            focusRing(a, b, 16 * S);
             icon(dl, cp, fb, (a + b) * 0.5f, mix(lighten(tc, 0.1f), ImVec4(1, 1, 1, 1), h * 0.5f), false, true);
             if (hv) ImGui::SetTooltip("%s", tipT);
         };
@@ -2420,7 +2440,7 @@ void TesterApp::drawTimeline(Entry& e) {
         text(dl, lf, ImVec2(p0.x + bw + 6 * S, p0.y + (bh - ts.y) / 2 - 1 * S), lighten(tc, 0.15f), tag);
         stepBtn("tup", p0.x + bw + ts.x + 12 * S - 1 * S, kIcoPlusS, IconPlus, +1, "Subir meio tom");
         ImGui::SetCursorScreenPos(ImVec2(p0.x + W, p0.y + 2 * S));
-        ImGui::Dummy(ImVec2(0, 22 * S));
+        ImGui::Dummy(ImVec2(0, 26 * S));
     }
     ImGui::SameLine(0, 8 * S);
     std::snprintf(tag, sizeof tag, "%g BPM", s.bpm);
@@ -2444,7 +2464,7 @@ void TesterApp::drawTimeline(Entry& e) {
 
     ImGui::Dummy(ImVec2(0, 2 * S));
     const float w = ImGui::GetContentRegionAvail().x;
-    const float chipH = 24 * S, rulerH = 16 * S;
+    const float chipH = 28 * S, rulerH = 16 * S;
     const float h = std::max(70.0f * S, ImGui::GetContentRegionAvail().y - 2 * S);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("tl", ImVec2(w, h));
@@ -2983,7 +3003,7 @@ void TesterApp::drawMixer(Entry& e) {
                 if (x + stripW <= viewR + 0.5f) ++stripsVisible_;
             }
             // curso do fader (para o relatório): o mesmo cálculo da tira
-            stripCourse_ = std::max(stripCourse_, sh - 72 * S);
+            stripCourse_ = std::max(stripCourse_, sh - 76 * S);
         }
         // linha fina na cor do grupo embaixo das tiras
         dl->AddRectFilled(ImVec2(cp.x, cp.y + cardH - lineH), ImVec2(cp.x + cw, cp.y + cardH), col(gi.color, 0.55f), 1 * S);
