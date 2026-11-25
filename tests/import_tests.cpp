@@ -467,7 +467,16 @@ static void test_section_names() {
     CHECK(sectionNameFromText("Bridge 2") == "Ponte 2");
     CHECK(sectionNameFromText("Drums in") == "");
     CHECK(sectionNameFromText("All in") == "");
-    CHECK(sectionNameFromText("Slowly build") == "");    CHECK(sectionNameFromText("") == "");
+    CHECK(sectionNameFromText("Slowly build") == "");
+    CHECK(sectionNameFromText("Corris,") == "Refrão");
+    CHECK(sectionNameFromText("Corus.") == "Refrão");
+    CHECK(sectionNameFromText("Brige 2") == "Ponte 2");
+    CHECK(sectionNameFromText("Versus 1") == "Verso 1");
+    CHECK(sectionNameFromText("Troms in") == "");
+    CHECK(sectionNameFromText("Door") == "");
+    CHECK(sectionNameFromText("Beld") == "");
+    CHECK(sectionNameFromText("Hits") == "");
+    CHECK(sectionNameFromText("") == "");
 }
 
 // "Fala" sintética: tom de 300 Hz com variação de volume.
