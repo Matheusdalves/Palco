@@ -278,6 +278,13 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
     // (a guia fala "Interlude" e o reconhecimento pega só o começo).
     for (size_t i = 1; i < starts.size(); ++i)
         if (starts[i].second == "Intro" && starts[i].first > 9) starts[i].second = "Interlúdio";
+    // Versos reconhecidos por voz: o número falado é pouco confiável ("Verso 2"
+    // logo no primeiro); numera pela ordem em que aparecem. Marcadores ficam como estão.
+    if (report.sectionSource.find("reconhecidas por voz") != std::string::npos) {
+        int verse = 0;
+        for (auto& st : starts)
+            if (st.second == "Verso" || st.second.rfind("Verso ", 0) == 0) st.second = "Verso " + std::to_string(++verse);
+    }
     song.sections.clear();
     int unnamed = 0;
     for (size_t i = 0; i < starts.size(); ++i) {
