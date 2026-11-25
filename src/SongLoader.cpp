@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -236,7 +237,15 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
             // Com o modelo de voz: só os avisos que dizem um nome de seção viram seção.
             std::vector<std::string> said;
             if (!groups.empty()) {
-                if (auto speech = speechRecognizer()) said = speech->transcribe(*guide->audio, fileCues);
+                if (auto speech = speechRecognizer()) {
+                    said = speech->transcribe(*guide->audio, fileCues);
+                    for (size_t k = 0; k < said.size() && k < cues.size(); ++k) {
+                        const int64_t t = std::max<int64_t>(0, cues[k].start) / int64_t(song.sampleRate);
+                        char buf[32];
+                        std::snprintf(buf, sizeof buf, "%d:%02d  ", int(t / 60), int(t % 60));
+                        report.guideWords.push_back(buf + said[k]);
+                    }
+                }
                 else {
                     std::lock_guard<std::mutex> lock(g_speechMutex);
                     if (!g_speechError.empty()) report.warnings.push_back(g_speechError);

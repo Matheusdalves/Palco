@@ -375,8 +375,15 @@ static void test_pad_continuous_between_songs() {
     for (size_t w = 0; w + 4800 <= 96000; w += 4800) minWindow = std::min(minWindow, energy(rig.out[0], w, w + 4800));
     CHECK(minWindow > 0.05);
     rig.engine.setPadEnabled(false);
-    rig.run(96000);  // fade de 1,5 s
-    CHECK(energy(rig.out[0], 80000, 96000) == 0.0);
+    rig.run(48000 * 9);  // saída de 2,5 s + cauda do reverb: depois disso, silêncio total
+    CHECK(energy(rig.out[0], 48000 * 8, 48000 * 9) == 0.0);
+    // Knobs: valores fora da faixa são limitados.
+    rig.engine.setPadParam(PadBrightness, 3.0f);
+    CHECK(rig.engine.padParam(PadBrightness) == 1.0f);
+    rig.engine.setPadParam(PadAttack, 0.0f);
+    CHECK(rig.engine.padParam(PadAttack) == 0.2f);
+    rig.engine.setPadParam(PadOctave, -0.7f);
+    CHECK(rig.engine.padParam(PadOctave) == -1.0f);
 }
 
 static void test_midi_default_map() {

@@ -32,6 +32,7 @@ struct ImportReport {
     std::vector<StemInfo> stems;
     std::string keySource, bpmSource;  // de onde veio o tom e o BPM
     std::string sectionSource;         // marcadores do WAV, falas da guia ou nenhuma
+    std::vector<std::string> guideWords;  // "1:18  Chorus" — o que a guia falou (com reconhecimento de voz)
     std::vector<std::string> warnings;
     bool fromPalcoFile = false;        // a pasta já tinha um .palco
 };

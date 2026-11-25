@@ -32,7 +32,13 @@ struct SpeechRecognizer::Impl {
     }
     std::string run(const std::vector<float>& pcm16k, const char* language) {
         whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-        p.n_threads = int(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
+        p.n_threads = int(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+        // Falas curtas: poucas palavras, sem novas tentativas com temperatura maior
+        // (cada tentativa repete a decodificação e era o que deixava tudo lento).
+        p.max_tokens = 8;
+        p.temperature = 0.0f;
+        p.temperature_inc = 0.0f;
+        p.greedy.best_of = 1;
         p.language = language;
         p.translate = false;
         p.no_context = true;
@@ -46,7 +52,7 @@ struct SpeechRecognizer::Impl {
         p.initial_prompt = kPrompt;
         // Trechos curtos: contexto de áudio menor deixa o codificador muito mais rápido.
         const double seconds = double(pcm16k.size()) / 16000.0;
-        p.audio_ctx = std::min(1500, int(std::ceil(seconds / 30.0 * 1500.0)) + 64);
+        p.audio_ctx = std::min(1500, int(std::ceil(seconds / 30.0 * 1500.0)) + 32);
         if (whisper_full(ctx, p, pcm16k.data(), int(pcm16k.size())) != 0) return "";
         std::string text;
         for (int i = 0; i < whisper_full_n_segments(ctx); ++i) text += whisper_full_get_segment_text(ctx, i);
@@ -89,7 +95,8 @@ std::vector<std::string> SpeechRecognizer::transcribe(const StemAudio& a, const 
     for (const GuideCue& c : cues) {
         // Um pouco de folga antes e depois, em 16 kHz mono (interpolação linear).
         const int64_t from = std::max<int64_t>(0, c.start - int64_t(a.sampleRate * 0.15));
-        const int64_t to = std::min<int64_t>(a.frames, c.end + int64_t(a.sampleRate * 0.25));
+        const int64_t to = std::min<int64_t>({a.frames, c.end + int64_t(a.sampleRate * 0.25),
+                                              from + int64_t(a.sampleRate * 3.0)});
         std::vector<float> pcm;
         const double step = a.sampleRate / 16000.0;
         for (double pos = double(from); pos < double(to - 1); pos += step) {
