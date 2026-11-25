@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <regex>
 
 #include "palco/Song.h"
@@ -299,6 +300,45 @@ std::string sectionNameFromText(const std::string& text) {
             if (std::isalpha(static_cast<unsigned char>(s[k]))) break;
         }
         return name;
+    }
+    // Aproximado: o reconhecimento às vezes erra a grafia ("Corris", "Corus",
+    // "Brige"). Compara o "esqueleto" de consoantes de cada palavra (sem vogais,
+    // sem h, sem letras repetidas) com o do vocabulário.
+    static const struct { const char* skel; const char* name; } fuzzy[] = {
+        {"crs", "Refrão"}, {"rfrn", "Refrão"}, {"rfr", "Refrão"}, {"vrs", "Verso"}, {"brdg", "Ponte"}, {"brg", "Ponte"},
+        {"ntrld", "Interlúdio"}, {"ntrldr", "Interlúdio"}, {"ndng", "Final"}, {"brkdwn", "Breakdown"},
+        {"nstrmntl", "Instrumental"}, {"prcrs", "Pré-refrão"},
+    };
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && !std::isalpha(static_cast<unsigned char>(s[i]))) ++i;
+        size_t e = i;
+        while (e < s.size() && (std::isalpha(static_cast<unsigned char>(s[e])) || s[e] == '-')) ++e;
+        if (e > i) {
+            std::string skel;
+            for (size_t k = i; k < e; ++k) {
+                const char c = s[k];
+                if (std::strchr("aeiouyh-", c)) continue;
+                if (!skel.empty() && skel.back() == c) continue;
+                skel += c;
+            }
+            if (skel.size() >= 3)
+                for (const auto& f : fuzzy)
+                    if (skel == f.skel) {
+                        std::string name = f.name;
+                        for (size_t k = e; k < s.size(); ++k) {
+                            if (std::isdigit(static_cast<unsigned char>(s[k]))) {
+                                size_t d = k;
+                                while (d < s.size() && std::isdigit(static_cast<unsigned char>(s[d]))) ++d;
+                                name += " " + s.substr(k, d - k);
+                                break;
+                            }
+                            if (std::isalpha(static_cast<unsigned char>(s[k]))) break;
+                        }
+                        return name;
+                    }
+        }
+        i = e;
     }
     return "";
 }

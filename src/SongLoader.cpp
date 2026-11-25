@@ -274,6 +274,10 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
         report.warnings.push_back("seções não encontradas: a música inteira é uma seção só");
         return;
     }
+    // "Intro" depois que a música já começou é quase sempre um interlúdio
+    // (a guia fala "Interlude" e o reconhecimento pega só o começo).
+    for (size_t i = 1; i < starts.size(); ++i)
+        if (starts[i].second == "Intro" && starts[i].first > 9) starts[i].second = "Interlúdio";
     song.sections.clear();
     int unnamed = 0;
     for (size_t i = 0; i < starts.size(); ++i) {
