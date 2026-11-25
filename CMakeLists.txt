@@ -28,6 +28,11 @@ endif()
 # Núcleo do motor: não depende de nenhum driver de áudio.
 add_library(palco_core STATIC src/Engine.cpp src/PadSynth.cpp src/MidiControl.cpp src/Import.cpp)
 target_include_directories(palco_core PUBLIC include)
+# Mudança de tom: signalsmith-stretch + signalsmith-linear (MIT, só headers).
+target_include_directories(palco_core PRIVATE third_party/signalsmith-stretch/include third_party/signalsmith-linear/include)
+if(MSVC)
+  target_compile_options(palco_core PRIVATE /bigobj)
+endif()
 
 add_library(palco_io STATIC src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp src/Speech.cpp)
 target_link_libraries(palco_io PUBLIC palco_core miniaudio)

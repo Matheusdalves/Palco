@@ -55,6 +55,7 @@ struct Song {
     double bpm = 120.0;          // andamento constante nesta prova técnica
     int beatsPerBar = 4;
     int key = -1;                // tom: 0=C, 1=C#, ... 11=B; -1 = não informado
+    int transpose = 0;           // semitons para cima/baixo ao tocar (-12..12), sem mudar o andamento
     int64_t gridOffset = 0;      // frame do tempo 1 do compasso 1 (silêncio antes do click)
     bool generateClick = true;   // false quando o VS já traz um stem de click
     std::vector<Stem> stems;

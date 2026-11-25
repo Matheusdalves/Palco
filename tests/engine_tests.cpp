@@ -22,6 +22,7 @@ static int g_failures = 0;
     } while (0)
 
 constexpr double kSr = 48000;  // 120 bpm => 24000 frames por tempo, 96000 por compasso
+constexpr double kPiTest = 3.14159265358979323846;
 
 // Stem mono cujo valor em cada frame é o próprio índice do frame.
 // Assim a saída mostra exatamente de que ponto da música o áudio veio.
@@ -173,6 +174,91 @@ static void test_guide_unchanged_when_target_is_next() {
     rig.engine.jumpToSection(1, Quantize::SectionEnd);  // B já é a seguinte
     rig.run(300000);
     CHECK(rig.out[3][300000 - 100000] == 300000.0f);
+}
+static std::unique_ptr<Song> toneSong(double hzA, double hzC) {
+    auto s = rampSong();
+    auto& v = s->stems[0].samples;
+    const int64_t cStart = s->sectionStart(2);
+    for (size_t i = 0; i < v.size(); ++i) {
+        const double hz = int64_t(i) >= cStart ? hzC : hzA;
+        v[i] = float(0.5 * std::sin(2.0 * kPiTest * hz * double(i) / kSr));
+    }
+    return s;
+}
+static double zeroCrossHz(const std::vector<float>& x, size_t from, size_t len) {
+    int z = 0;
+    for (size_t i = from + 1; i < from + len; ++i) z += (x[i - 1] < 0) != (x[i] < 0);
+    return z / 2.0 / (double(len) / kSr);
+}
+
+static void test_transpose_octave_keeps_tempo() {
+    Rig rig(4);
+    rig.engine.setSong(toneSong(220.0, 330.0));
+    rig.engine.setTranspose(12);
+    rig.engine.play();
+    rig.run(96000);
+    CHECK(rig.engine.transpose() == 12);
+    const double hz = zeroCrossHz(rig.out[0], 20000, 48000);
+    CHECK(std::fabs(hz - 440.0) < 5.0);
+    rig.engine.jumpToSection(2, Quantize::SectionEnd);  // A termina em 384000
+    rig.run(384000 - 96000 + 48000);                     // até 432000
+    const auto& o = rig.out[0];
+    const size_t jumpIdx = 384000 - 96000;
+    CHECK(std::fabs(zeroCrossHz(o, jumpIdx - 30000, 24000) - 440.0) < 5.0);
+    CHECK(std::fabs(zeroCrossHz(o, jumpIdx + 6000, 24000) - 660.0) < 5.0);
+    rig.engine.setTranspose(0);
+    rig.run(48000);
+    CHECK(std::fabs(zeroCrossHz(rig.out[0], 4000, 40000) - 330.0) < 5.0);
+}
+
+static void test_transpose_aligned_with_grid() {
+    for (int semis : {0, 3}) {
+        Rig rig(4);
+        auto song = rampSong();
+        auto& v = song->stems[0].samples;
+        std::fill(v.begin(), v.end(), 0.0f);
+        const int64_t hit = song->barToFrame(3);
+        for (int i = 0; i < 2400; ++i) v[size_t(hit + i)] = float(std::sin(2.0 * kPiTest * 500.0 * i / kSr));
+        rig.engine.setSong(std::move(song));
+        rig.engine.setTranspose(semis);
+        rig.engine.play();
+        rig.run(hit + 24000);
+        int64_t first = -1;
+        for (int64_t i = 0; i < hit + 24000; ++i)
+            if (std::fabs(rig.out[0][size_t(i)]) > 0.05f) { first = i; break; }
+        CHECK(first >= hit - 240 && first <= hit + 480);  // até 10 ms de diferença
+    }
+}
+
+static void test_fade_out_pauses_and_fade_in_resumes() {
+    Rig rig(4);
+    auto song = rampSong();
+    for (auto& v : song->stems[0].samples) v = 0.25f;
+    rig.engine.setSong(std::move(song));
+    rig.engine.play();
+    rig.run(48000);
+    rig.engine.fadeOut(0.5);
+    rig.run(12000);
+    CHECK(rig.engine.fadeState() == -1);
+    CHECK(rig.out[0][11999] < 0.25f && rig.out[0][11999] > 0.1f);
+    rig.run(20000);
+    CHECK(!rig.engine.isPlaying());
+    CHECK(rig.out[0][19999] == 0.0f);
+    const int64_t stopped = rig.engine.positionFrames();
+    CHECK(stopped > 48000 + 23000 && stopped < 48000 + 25000);
+    rig.engine.fadeIn(0.5);
+    rig.run(12000);
+    CHECK(rig.engine.isPlaying());
+    CHECK(rig.out[0][100] < 0.01f);
+    CHECK(rig.out[0][11999] > 0.1f && rig.out[0][11999] < 0.25f);
+    rig.run(24000);
+    CHECK(std::fabs(rig.out[0][23999] - 0.25f) < 1e-5f);
+    CHECK(rig.engine.fadeState() == 0);
+    rig.engine.fadeOut(0.2);
+    rig.run(20000);
+    rig.engine.play();
+    rig.run(1000);
+    CHECK(std::fabs(rig.out[0][999] - 0.25f) < 1e-5f);
 }
 static void test_loop_section() {
     Rig rig(2);
@@ -495,6 +581,9 @@ int main() {
         {"guia avisa a seção escolhida", test_guide_announces_jump_target},
         {"guia avisa a volta do loop", test_guide_announces_loop_restart},
         {"guia normal quando o destino é a seguinte", test_guide_unchanged_when_target_is_next},
+        {"mudar o tom: oitava acima, mesmo andamento, pulo", test_transpose_octave_keeps_tempo},
+        {"mudar o tom: alinhado com a grade", test_transpose_aligned_with_grid},
+        {"fade out pausa, fade in volta", test_fade_out_pauses_and_fade_in_resumes},
         {"loop de seção", test_loop_section},
         {"parar no fim da seção", test_stop_at_section_end},
         {"tamanho de buffer não altera o áudio", test_block_size_does_not_change_output},
