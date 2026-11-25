@@ -230,10 +230,15 @@ static void test_transpose_aligned_with_grid() {
     }
 }
 
-static void test_fade_out_pauses_and_fade_in_resumes() {
+static void test_fade_only_music_click_and_guide_continue() {
     Rig rig(4);
     auto song = rampSong();
-    for (auto& v : song->stems[0].samples) v = 0.25f;
+    for (auto& v : song->stems[0].samples) v = 0.25f;  // banda
+    Stem guide = song->stems[0];
+    guide.name = "guia";
+    guide.bus = BusGuide;
+    for (auto& v : guide.samples) v = 0.5f;
+    song->stems.push_back(std::move(guide));
     rig.engine.setSong(std::move(song));
     rig.engine.play();
     rig.run(48000);
@@ -241,26 +246,29 @@ static void test_fade_out_pauses_and_fade_in_resumes() {
     rig.run(12000);
     CHECK(rig.engine.fadeState() == -1);
     CHECK(rig.out[0][11999] < 0.25f && rig.out[0][11999] > 0.1f);
+    CHECK(std::fabs(rig.out[3][11999] - 0.5f) < 1e-6f);
     rig.run(20000);
-    CHECK(!rig.engine.isPlaying());
+    CHECK(rig.engine.isPlaying());
     CHECK(rig.out[0][19999] == 0.0f);
-    const int64_t stopped = rig.engine.positionFrames();
-    CHECK(stopped > 48000 + 23000 && stopped < 48000 + 25000);
+    CHECK(std::fabs(rig.out[3][19999] - 0.5f) < 1e-6f);
+    CHECK(rig.engine.fadeLevel() == 0.0f);
+    CHECK(rig.engine.positionFrames() == 48000 + 32000);
     rig.engine.fadeIn(0.5);
     rig.run(12000);
-    CHECK(rig.engine.isPlaying());
     CHECK(rig.out[0][100] < 0.01f);
     CHECK(rig.out[0][11999] > 0.1f && rig.out[0][11999] < 0.25f);
     rig.run(24000);
     CHECK(std::fabs(rig.out[0][23999] - 0.25f) < 1e-5f);
     CHECK(rig.engine.fadeState() == 0);
-    rig.engine.fadeOut(0.2);
-    rig.run(20000);
-    rig.engine.play();
-    rig.run(1000);
-    CHECK(std::fabs(rig.out[0][999] - 0.25f) < 1e-5f);
-}
-static void test_loop_section() {
+    CHECK(rig.engine.fadeLevel() == 1.0f);
+    rig.engine.pause();
+    rig.run(512);
+    rig.engine.fadeIn(0.5);
+    rig.run(6000);
+    CHECK(rig.engine.isPlaying());
+    CHECK(rig.out[0][100] < 0.01f);
+    CHECK(std::fabs(rig.out[3][100] - 0.5f) < 1e-6f);
+}static void test_loop_section() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
     rig.engine.play();
@@ -583,7 +591,7 @@ int main() {
         {"guia normal quando o destino é a seguinte", test_guide_unchanged_when_target_is_next},
         {"mudar o tom: oitava acima, mesmo andamento, pulo", test_transpose_octave_keeps_tempo},
         {"mudar o tom: alinhado com a grade", test_transpose_aligned_with_grid},
-        {"fade out pausa, fade in volta", test_fade_out_pauses_and_fade_in_resumes},
+        {"fade só da música; click e guia seguem", test_fade_only_music_click_and_guide_continue},
         {"loop de seção", test_loop_section},
         {"parar no fim da seção", test_stop_at_section_end},
         {"tamanho de buffer não altera o áudio", test_block_size_does_not_change_output},

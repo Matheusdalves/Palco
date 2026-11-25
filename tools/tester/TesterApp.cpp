@@ -533,7 +533,7 @@ void TesterApp::saveSettings() {
     std::ofstream f(fs::u8path(settingsPath_));
     if (!f) return;
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
-    f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\nfadesec " << fadeSeconds_ << "\n";
+    f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\n";
     for (int i = 0; i < palco::kPadParamCount; ++i) f << "padparam " << i << " " << padVals_[i] << "\n";
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
     for (const auto& e : songs_)
@@ -565,7 +565,6 @@ void TesterApp::loadSettings() {
         else if (key == "exclusive") ss >> exclusive_;
         else if (key == "padpreset") ss >> padPreset_;
         else if (key == "quantize") { ss >> quantize_; quantize_ = std::clamp(quantize_, 0, 3); }
-        else if (key == "fadesec") { ss >> fadeSeconds_; fadeSeconds_ = std::clamp(fadeSeconds_, 1.0f, 30.0f); }
         else if (key == "padparam") {
             int i = -1;
             float v = 0;
@@ -1676,6 +1675,7 @@ void TesterApp::runCapture() {
             pendingSong_ = song;
             pendingAt_ = now;
         }
+        if (part.size() > 3 && part[3] == "fadeout") engine_->fadeOut(4.0);  // 4ª parte opcional: tirar a música
         captureStage_ = 3;
     }
 }
@@ -1877,7 +1877,7 @@ void TesterApp::drawHeader() {
 
     const float rS = 22 * S, rP = 32 * S, gap = 14 * S;
     const float groupW = rS * 2 * 3 + rP * 2 + gap * 3;
-    const float rightW = 336 * S;
+    const float rightW = 4 * 32 * S + 3 * 6 * S;  // 4 botões de ícone
 
     // Seção atual: nome, um bloco por compasso e o cartão "a seguir"
     float leftEnd = x;
@@ -2020,89 +2020,76 @@ void TesterApp::drawHeader() {
     cx += rS * 2 + gap;
     if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música") && engine_) engine_->nextSong();
 
-    // Controles da música, alinhados à direita, em duas linhas (ícones de 14 px):
-    // Pad · Repetir · Parar no fim  /  Fade in · Fade out · duração do fade (2 | 4 | 8 s)
-    const float rowGap = 6 * S, pg = 8 * S;
-    const ImVec2 ps((rightW - 2 * pg) / 3, 28 * S);
-    const float y1 = cy - ps.y - rowGap / 2, y2 = cy + rowGap / 2;
-    const float rx0 = wp.x + ws.x - 20 * S - rightW;
-    float rx = rx0;
+    // Controles da música: botões quadrados só com ícone (32×32, raio 8, 6 px entre eles),
+    // alinhados à direita numa linha, no meio da altura do topo. O nome e o estado ficam na dica.
+    const float bsz = 32 * S, bgap = 6 * S;
+    float rx = wp.x + ws.x - 20 * S - rightW;
+    const float by = std::floor(cy - bsz / 2);
+    auto iconBtn = [&](const char* id, unsigned cp, int fb, bool on, const ImVec4& ac, const char* tip) {
+        const ImVec2 p(rx, by), q(rx + bsz, by + bsz);
+        ImGui::SetCursorScreenPos(p);
+        const bool pressed = ImGui::InvisibleButton(id, ImVec2(bsz, bsz));
+        const bool hovered = ImGui::IsItemHovered();
+        const float h = anim(ImGui::GetItemID(), hovered);
+        surface(dl, p, q, 8 * S, h, ImGui::IsItemActive(), on, ac);
+        focusRing(p, q, 8 * S);
+        icon(dl, cp, fb, (p + q) * 0.5f, on ? lighten(ac, 0.25f) : mix(lighten(kMuted, 0.3f), kText, h), false, cp == 0);
+        if (hovered) ImGui::SetTooltip("%s", tip);
+        rx += bsz + bgap;
+        return pressed;
+    };
     const bool pad = engine_ && engine_->isPadEnabled();
-    char padLab[32] = "Pad";
-    if (s && s->key >= 0) std::snprintf(padLab, sizeof padLab, "Pad em %s", kKeys[((s->key + s->transpose) % 12 + 12) % 12]);
-    if (pillToggle("pad", ImVec2(rx, y1), ps, 0, IconWave, padLab, pad, busColor(palco::BusPad), "Pad contínuo no tom da música (acompanha a mudança de tom)") &&
-        engine_)
-        engine_->setPadEnabled(!pad);
-    rx += ps.x + pg;
-    const bool loop = engine_ && engine_->isLoopEnabled();
-    if (pillToggle("loop", ImVec2(rx, y1), ps, kIcoRepeat, IconLoop, "Repetir", loop, kBlue, "Repetir a seção atual até desligar") && engine_)
-        engine_->setLoopSection(!loop);
-    rx += ps.x + pg;
-    if (pillToggle("stopend", ImVec2(rx, y1), ps, 0, IconStopEnd, "Parar no fim", false, kAccent, "Parar quando a seção atual acabar") && engine_)
-        engine_->setStopAtSectionEnd(true);
-
-    // Fade da música (o pad do Palco continua): mostra subindo/descendo enquanto acontece.
-    const int fade = engine_ ? engine_->fadeState() : 0;
-    const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 6.0f);
-    const ImVec2 fsz(94 * S, ps.y);
-    rx = rx0;
     char tip[128];
-    std::snprintf(tip, sizeof tip, "Sobe o volume da música em %g s (parado: começa a tocar do zero)", fadeSeconds_);
-    if (pillToggle("fadein", ImVec2(rx, y2), fsz, 0, IconFadeIn, fade > 0 ? "Subindo…" : "Fade in", fade > 0,
-                   fade > 0 ? alpha(kAccent, 0.6f + 0.4f * pulse) : kAccent, tip) &&
-        engine_)
-        engine_->fadeIn(fadeSeconds_);
-    rx += fsz.x + pg;
-    std::snprintf(tip, sizeof tip, "Desce o volume da música em %g s e pausa onde parar", fadeSeconds_);
-    if (pillToggle("fadeout", ImVec2(rx, y2), fsz, 0, IconFadeOut, fade < 0 ? "Descendo…" : "Fade out", fade < 0,
-                   fade < 0 ? alpha(kAmber, 0.6f + 0.4f * pulse) : kAmber, tip) &&
-        engine_)
-        engine_->fadeOut(fadeSeconds_);
-    rx += fsz.x + pg;
+    if (s && s->key >= 0)
+        std::snprintf(tip, sizeof tip, "Pad em %s: %s", kKeys[((s->key + s->transpose) % 12 + 12) % 12], pad ? "ligado" : "desligado");
+    else
+        std::snprintf(tip, sizeof tip, "Pad: %s", pad ? "ligado" : "desligado");
+    if (iconBtn("pad", 0, IconWave, pad, busColor(palco::BusPad), tip) && engine_) engine_->setPadEnabled(!pad);
+    const bool loop = engine_ && engine_->isLoopEnabled();
+    std::snprintf(tip, sizeof tip, "Repetir seção: %s", loop ? "ligado" : "desligado");
+    if (iconBtn("loop", kIcoRepeat, IconLoop, loop, kBlue, tip) && engine_) engine_->setLoopSection(!loop);
+    if (iconBtn("stopend", 0, IconStopEnd, false, kAccent, "Parar no fim da seção atual") && engine_) engine_->setStopAtSectionEnd(true);
+
+    // Fade: um botão só. Música cheia: ícone de fade out (4 s). Música sem som: fade in (6 s),
+    // com o botão âmbar cheio. Durante o fade pisca e o ícone enche conforme o volume.
     {
-        // Duração do fade: seletor "fade 2 | 4 | 8 s"; a rodinha passa por 2, 4, 6, 8, 10 e 15 s
-        // (um valor fora de 2/4/8 aparece no lugar do 8).
-        static const float steps[] = {2, 4, 6, 8, 10, 15};
-        const ImVec2 a(rx, y2), b(rx0 + rightW, y2 + ps.y);
-        dl->AddRectFilled(a, b, col(kSurf2), ps.y / 2);
-        dl->AddRect(a, b, col(kLine), ps.y / 2);
-        ImFont* lf = uiFonts().label;
-        const float ty = a.y + (ps.y - FS(lf)) / 2 - 1 * S;
-        const float fw = textSize(lf, "fade").x, sw = textSize(lf, "s").x;
-        text(dl, lf, ImVec2(a.x + 11 * S, ty), kMuted, "fade");
-        text(dl, lf, ImVec2(b.x - 11 * S - sw, ty), kMuted, "s");
-        const float s0 = a.x + 11 * S + fw + 5 * S, s1 = b.x - 11 * S - sw - 4 * S;
-        const float v = fadeSeconds_;
-        const float third = (std::fabs(v - 2) < 0.01f || std::fabs(v - 4) < 0.01f) ? 8.0f : v;
-        const float vals[3] = {2, 4, third};
-        const float segW = (s1 - s0) / 3;
-        for (int k = 0; k < 3; ++k) {
-            const ImVec2 qa(s0 + float(k) * segW, a.y + 3 * S), qb(qa.x + segW, b.y - 3 * S);
-            ImGui::SetCursorScreenPos(qa);
-            char sid[16];
-            std::snprintf(sid, sizeof sid, "fs%d", k);
-            if (ImGui::InvisibleButton(sid, qb - qa)) {
-                fadeSeconds_ = vals[k];
-                saveSettings();
-            }
-            const bool hv = ImGui::IsItemHovered();
-            const float h = anim(ImGui::GetItemID(), hv);
-            const bool on = std::fabs(v - vals[k]) < 0.01f;
-            if (on) dl->AddRectFilled(qa, qb, col(kSegOn), (qb.y - qa.y) / 2);
-            else if (h > 0.01f) dl->AddRectFilled(qa, qb, col(1, 1, 1, 0.05f * h), (qb.y - qa.y) / 2);
-            focusRing(qa, qb, (qb.y - qa.y) / 2);
-            char t[8];
-            std::snprintf(t, sizeof t, "%g", vals[k]);
-            textCentered(dl, lf, (qa + qb) * 0.5f - ImVec2(0, 1 * S), on ? kText : mix(kMuted, kText, h), t);
-            if (hv) ImGui::SetTooltip("Duração do fade: %g s\nRodinha do mouse: 2, 4, 6, 8, 10 ou 15 s", vals[k]);
+        const int fade = engine_ ? engine_->fadeState() : 0;
+        const float level = engine_ ? engine_->fadeLevel() : 1.0f;
+        const bool goingIn = fade > 0 || (fade == 0 && level < 0.5f);  // próximo clique/estado: fade in
+        const bool silent = fade == 0 && level < 0.5f;
+        const ImVec2 p(rx, by), q(rx + bsz, by + bsz);
+        ImGui::SetCursorScreenPos(p);
+        const bool pressed = ImGui::InvisibleButton("fade", ImVec2(bsz, bsz));
+        const bool hovered = ImGui::IsItemHovered();
+        const float h = anim(ImGui::GetItemID(), hovered);
+        const float blink = fade != 0 ? 0.75f + 0.25f * std::sin(float(ImGui::GetTime()) * 2.0f * 3.14159265f * 2.0f) : 1.0f;
+        if (silent) {
+            gradRect(dl, p, q, alpha(lighten(kAmber, 0.08f + 0.08f * h), 1.0f), kAmber, 8 * S);
+        } else {
+            surface(dl, p, q, 8 * S, h, ImGui::IsItemActive(), fade != 0, fade < 0 ? kAmber : kAccent);
         }
-        if (ImGui::IsMouseHoveringRect(a, b) && ImGui::GetIO().MouseWheel != 0) {
-            int k = 0;
-            for (int i = 0; i < 6; ++i)
-                if (std::fabs(steps[i] - fadeSeconds_) < std::fabs(steps[k] - fadeSeconds_)) k = i;
-            k = std::clamp(k + (ImGui::GetIO().MouseWheel > 0 ? 1 : -1), 0, 5);
-            fadeSeconds_ = steps[k];
-            saveSettings();
+        focusRing(p, q, 8 * S);
+        // triângulo: fade out = canto alto à esquerda descendo até a direita; fade in = espelhado
+        const float m = 8 * S;
+        const ImVec2 bl(p.x + m, q.y - m), br(q.x - m, q.y - m);
+        const ImVec2 top = goingIn ? ImVec2(q.x - m, p.y + m) : ImVec2(p.x + m, p.y + m);
+        const ImVec4 ink = silent ? kInk : alpha(fade < 0 ? lighten(kAmber, 0.2f) : fade > 0 ? lighten(kAccent, 0.2f) : kText, blink);
+        if (fade != 0) {  // enche de baixo para cima conforme o volume da música
+            const float fillY = bl.y - level * (bl.y - top.y);
+            dl->PushClipRect(ImVec2(p.x, fillY), q, true);
+            dl->AddTriangleFilled(top, bl, br, col(ink, 0.55f * blink));
+            dl->PopClipRect();
+        }
+        if (silent) dl->AddTriangleFilled(top, bl, br, col(ink));
+        else dl->AddTriangle(top, bl, br, col(ink), 2 * S);
+        // clicar durante o fade inverte o sentido a partir do volume atual
+        const bool clickIn = fade < 0 || silent;
+        if (hovered)
+            ImGui::SetTooltip("%s%s", fade > 0 ? "Fade in em andamento. " : fade < 0 ? "Fade out em andamento. " : "",
+                              clickIn ? "Fade in (6 s): volta a música" : "Fade out (4 s): tira a música; click e guia continuam");
+        if (pressed && engine_) {
+            if (clickIn) engine_->fadeIn(6.0);
+            else engine_->fadeOut(4.0);
         }
     }
     ImGui::EndChild();
@@ -3698,8 +3685,10 @@ void TesterApp::drawHelp() {
         {"Barra de cima",
          "Andamento e compasso, tempo da música e a seção atual (cada bloco é um compasso), com o cartão do que vem a "
          "seguir: tracejado é a próxima seção normal; verde-água é um pulo agendado. No meio: anterior, tocar/pausar (ou "
-         "barra de espaço), parar e próxima. À direita: Pad (pad contínuo no tom), Repetir (repete a seção atual), Parar "
-         "no fim, Fade in, Fade out e a duração do fade (2, 4 ou 8 s; a rodinha do mouse passa por 6, 10 e 15 s)."},
+         "barra de espaço), parar e próxima. À direita, botões de ícone (passe o mouse para ver o nome): Pad (pad "
+         "contínuo no tom), Repetir (repete a seção atual), Parar no fim e Fade. O Fade tira só a música em 4 s (click e "
+         "guia continuam e a música segue andando); com a música fora, o botão fica âmbar e outro clique a traz de volta "
+         "em 6 s."},
         {"Ao vivo",
          "Em cima, a setlist em cartões: clique duplo vai para a música, e o círculo entre os cartões mostra o que acontece "
          "depois de cada uma (quadrado = para, seta = segue sozinho, dois círculos = mistura). No meio, a linha do tempo: "
