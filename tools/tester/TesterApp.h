@@ -91,6 +91,15 @@ private:
     bool saveSections(Entry& e, std::string& err);
     bool saveTranspose(Entry& e, std::string& err);
     float fadeSeconds_ = 4.0f;  // duração do fade in/out (salva no config)
+    bool groupCollapsed_[8] = {};  // grupos do mixer recolhidos (Ao vivo)
+    std::string footerStatus_;     // "Fones (…) · modo exclusivo · 48 kHz · buffer 10 ms"
+    std::string audioNote_;        // aviso do modo exclusivo (quando caiu para o compartilhado)
+    // Captura de tela (PALCO_CAPTURA="música|seção|seção do pulo"): toca em silêncio e agenda o pulo.
+    std::string captureSpec_;
+    int captureStage_ = 0;
+    double captureAt_ = 0;
+    std::atomic<bool> silentOut_{false};
+    void runCapture();
     int pendingSec_ = -1, pendingSong_ = -1;  // pulo de seção agendado (pisca até acontecer)
     double pendingAt_ = 0;
     int secMenu_ = -1;     // seção do menu/renomear
