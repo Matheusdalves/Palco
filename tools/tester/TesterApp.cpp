@@ -59,6 +59,7 @@ float dbToGain(float db) { return db <= -40.0f ? 0.0f : std::pow(10.0f, db / 20.
 ImVec4 sectionColor(const std::string& name) {
     std::string n = name;
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (n.find("contagem") == 0) return ImVec4(0.42f, 0.45f, 0.50f, 1);
     if (n.find("intro") == 0) return ImVec4(0.23f, 0.49f, 0.55f, 1);
     if (n.find("verso") == 0 || n.find("verse") == 0) return ImVec4(0.18f, 0.44f, 0.84f, 1);
     if (n.find("pr") == 0) return ImVec4(0.55f, 0.36f, 0.96f, 1);

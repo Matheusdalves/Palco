@@ -338,22 +338,24 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
         const int end = i + 1 < starts.size() ? starts[i + 1].first : totalBars + 1;
         if (end <= starts[i].first) continue;
         std::string name = starts[i].second;
-        if (name.empty()) name = (i == 0 && starts.size() > 1 && starts[1].first <= 9) ? "Intro" : "Parte " + std::to_string(++unnamed);
-        // A contagem e o aviso da introdução falados várias vezes: uma Intro só.
-        if (name == "Intro" && !song.sections.empty() && song.sections.back().name == "Intro") {
-            song.sections.back().lengthBars += end - starts[i].first;
-            continue;
+        if (name.empty() && i == 0 && starts.size() > 1) {
+            // Antes do primeiro aviso: a contagem que prepara a Intro (ou um começo
+            // curto de até 2 compassos); mais longo que isso, até 8 compassos, é a Intro.
+            const int firstLen = starts[1].first - starts[0].first;
+            if (starts[1].second.rfind("Intro", 0) == 0 || firstLen <= 2) name = "Contagem";
+            else if (starts[1].first <= 9) name = "Intro";
         }
+        if (name.empty()) name = "Parte " + std::to_string(++unnamed);
         song.sections.push_back({name, starts[i].first, end - starts[i].first});
     }
-    // A guia avisa a mesma parte a cada volta ("Ponte", "Ponte", "Ponte"...): numera
-    // as voltas seguidas (Ponte 1, Ponte 2...) para dar para pular para cada uma.
+    // A guia avisa a mesma parte a cada volta ("Intro", "Intro", "Ponte", "Ponte"...):
+    // numera as voltas seguidas (Intro 1, Intro 2, Ponte 1...) para dar para pular para cada uma.
     for (size_t i = 0; i < song.sections.size();) {
         size_t j = i + 1;
         while (j < song.sections.size() && song.sections[j].name == song.sections[i].name) ++j;
         const std::string& n = song.sections[i].name;
         const bool numbered = !n.empty() && std::isdigit(static_cast<unsigned char>(n.back()));
-        if (j - i > 1 && !numbered && n != "Intro")
+        if (j - i > 1 && !numbered)
             for (size_t k = i; k < j; ++k) song.sections[k].name += " " + std::to_string(k - i + 1);
         i = j;
     }
@@ -361,8 +363,8 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
         report.warnings.push_back("seções criadas pelas falas da guia, com nomes provisórios: confira e renomeie");
 }
 
-std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate, std::string& error,
-                                   ImportReport* reportOut) {
+static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double sampleRate, std::string& error,
+                                               ImportReport* reportOut) {
     ImportReport report;
     fs::path dir = pathFromUtf8(resolvePath(folder));
     std::error_code ec;
@@ -519,6 +521,15 @@ bool writeSongFile(const Song& song, const ImportReport& report, const std::stri
     return bool(out);
 }
 
+std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate, std::string& error,
+                                   ImportReport* reportOut) {
+    try {
+        return importFolderImpl(folder, sampleRate, error, reportOut);
+    } catch (const std::exception& e) {
+        error = "caminho inválido (" + std::string(e.what()) + "): " + folder;
+        return nullptr;
+    }
+}
 // Caminho digitado com "ç" pode não bater com a pasta gravada com o acento
 // separado (zips do Mac/Telegram). Procura cada parte do caminho comparando sem acento.
 std::string resolvePath(const std::string& path) {
@@ -545,10 +556,17 @@ std::string resolvePath(const std::string& path) {
 }
 
 std::unique_ptr<Song> openSong(const std::string& rawPath, double sampleRate, std::string& error, ImportReport* report) {
-    std::error_code ec;
-    const std::string path = resolvePath(rawPath);
-    if (fs::is_directory(pathFromUtf8(path), ec)) return importFolder(path, sampleRate, error, report);
-    return loadSongFile(path, sampleRate, error);
+    // Caminho que não é UTF-8 válido (ex.: argumento em ANSI) faz o filesystem
+    // lançar exceção: vira mensagem de erro em vez de fechar o programa.
+    try {
+        std::error_code ec;
+        const std::string path = resolvePath(rawPath);
+        if (fs::is_directory(pathFromUtf8(path), ec)) return importFolder(path, sampleRate, error, report);
+        return loadSongFile(path, sampleRate, error);
+    } catch (const std::exception& e) {
+        error = "caminho inválido (" + std::string(e.what()) + "): " + rawPath;
+        return nullptr;
+    }
 }
 
 std::unique_ptr<Song> makeDemoSong(double sr, double bpm, int key, const std::string& title) {
