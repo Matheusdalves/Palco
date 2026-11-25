@@ -459,7 +459,15 @@ static void test_section_names() {
     CHECK(sectionNameFromText("Outro") == "Final");
     CHECK(sectionNameFromText("Instrumental 1") == "Instrumental 1");
     CHECK(sectionNameFromText("Montagem") == "");
-    CHECK(sectionNameFromText("") == "");
+    CHECK(sectionNameFromText(" Interlude.") == "Interlúdio");
+    CHECK(sectionNameFromText("Refrain") == "Refrão");
+    CHECK(sectionNameFromText("Intro, Lude, Entralude") == "Interlúdio");
+    CHECK(sectionNameFromText("Intro") == "Intro");
+    CHECK(sectionNameFromText("Verso 2, Verso 2, Vers") == "Verso 2");
+    CHECK(sectionNameFromText("Bridge 2") == "Ponte 2");
+    CHECK(sectionNameFromText("Drums in") == "");
+    CHECK(sectionNameFromText("All in") == "");
+    CHECK(sectionNameFromText("Slowly build") == "");    CHECK(sectionNameFromText("") == "");
 }
 
 // "Fala" sintética: tom de 300 Hz com variação de volume.
