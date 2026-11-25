@@ -50,6 +50,9 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
 // Escreve o .palco de uma música importada (para editar seções depois).
 bool writeSongFile(const Song& song, const ImportReport& report, const std::string& path, std::string& error);
 
+// Acha o caminho mesmo se os acentos estiverem gravados de outro jeito (NFC/NFD).
+std::string resolvePath(const std::string& pathUtf8);
+
 // Abre o que o usuário apontar: pasta de VS ou arquivo .palco.
 std::unique_ptr<Song> openSong(const std::string& path, double sampleRate, std::string& error,
                                ImportReport* report = nullptr);

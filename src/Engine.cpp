@@ -100,6 +100,7 @@ bool Engine::goToSong(int i) { Command c; c.type = CmdType::GoToSong; c.a = i; r
 bool Engine::nextSong() { Command c; c.type = CmdType::StepSong; c.a = 1; return send(c); }
 bool Engine::previousSong() { Command c; c.type = CmdType::StepSong; c.a = -1; return send(c); }
 bool Engine::jumpToSection(int s, Quantize q) { Command c; c.type = CmdType::Jump; c.a = s; c.quantize = q; return send(c); }
+bool Engine::cancelJump() { Command c; c.type = CmdType::Jump; c.a = -1; return send(c); }
 bool Engine::setLoopSection(bool e) { Command c; c.type = CmdType::Loop; c.a = e; return send(c); }
 bool Engine::setStopAtSectionEnd(bool e) { Command c; c.type = CmdType::StopAtEnd; c.a = e; return send(c); }
 bool Engine::setPadEnabled(bool e) { Command c; c.type = CmdType::Pad; c.a = e; return send(c); }
@@ -188,6 +189,7 @@ void Engine::applyCommand(const Command& c) {
             break;
         }
         case CmdType::Jump: {
+            if (c.a == -1) { jumpPending_ = false; break; }
             if (!song || c.a < 0 || c.a >= int(song->sections.size())) break;
             const int64_t pos = main_.pos;
             const int64_t target = song->sectionStart(c.a);
@@ -225,6 +227,7 @@ void Engine::applyCommand(const Command& c) {
                 jumpPending_ = true;
                 jumpAt_ = at;
                 jumpTarget_ = target;
+                jumpSection_ = c.a;
             }
             break;
         }
@@ -491,6 +494,7 @@ void Engine::processBlock(float* const* outputs, int n) {
     position_.store(main_.pos, std::memory_order_relaxed);
     playingPub_.store(playing_, std::memory_order_relaxed);
     sectionPub_.store(main_.song && main_.pos >= 0 ? main_.song->sectionAt(main_.pos) : -1, std::memory_order_relaxed);
+    pendingPub_.store(jumpPending_ ? jumpSection_ : -1, std::memory_order_relaxed);
     songPub_.store(main_.index, std::memory_order_relaxed);
     loopPub_.store(loopSection_, std::memory_order_relaxed);
     padPub_.store(padEnabled_, std::memory_order_relaxed);

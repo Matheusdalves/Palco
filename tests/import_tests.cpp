@@ -39,6 +39,8 @@ static void test_classify_names() {
         {"CLICK + GUIA.mp3", BusClick, "Click"},
         {"02 Voz Guia.wav", BusGuide, "Guia"},
         {"Guide.wav", BusGuide, "Guia"},
+        {"Voice.wav", BusBand, "Vozes"},
+        {"Voice Cue.wav", BusGuide, "Guia"},
         {"Cues.flac", BusGuide, "Guia"},
         {"Pad.wav", BusPad, "Pad"},
         {"Ambiente.wav", BusPad, "Pad"},
@@ -551,6 +553,54 @@ static void test_sections_from_guide_and_markers() {
     { std::error_code ec; fs::remove_all(base, ec); }
 }
 
+// Zip do Logic/Telegram: todo WAV com marcador "Tempo: 76.0" no início, nome da
+// pasta com acento separado (NFD), lixo __MACOSX e um .palco sem seções.
+static void test_logic_export_with_tempo_marker() {
+    const double sr = 48000;
+    const fs::path base = fs::temp_directory_path() / "palco_logic_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    // "Estações" com ç e õ decompostos (c + U+0327, o + U+0303).
+    const std::string nfd = "Esta\x63\xCC\xA7o\xCC\x83" "es - C - 120 BPM";
+    const fs::path dir = base / fs::u8path(nfd);
+    fs::create_directories(dir / "__MACOSX");
+    const std::vector<WavMarker> tempo = {{0, "Tempo: 120.0"}};
+    std::vector<float> click = makeClick(sr, 120, 4, 0.0, 30);
+    writeRawWav(dir / "Click.wav", click, 1, 48000, 16, false, tempo);
+    std::vector<float> guide(size_t(sr * 30), 0.0f);
+    for (size_t i = 0; i < guide.size(); ++i) guide[i] = float((i * 2654435761u) % 1000) / 1000.0f * 0.002f;
+    addSpeech(guide, sr, 6.5, 0.6);
+    addSpeech(guide, sr, 21.5, 0.6);
+    writeRawWav(dir / "Guide.wav", guide, 1, 48000, 16, false, tempo);
+    writeRawWav(dir / "Drums.wav", std::vector<float>(size_t(sr * 30), 0.1f), 1, 48000, 16, false, tempo);
+    writeRawWav(dir / "__MACOSX" / "._Drums.wav", std::vector<float>(16, 0.0f), 1, 48000, 16, false);
+    writeRawWav(dir / "._Drums.wav", std::vector<float>(16, 0.0f), 1, 48000, 16, false);
+
+    // Digitado com acentos compostos (como no Windows).
+    const std::string typed = (base / fs::u8path("Esta\xC3\xA7\xC3\xB5" "es - C - 120 BPM")).u8string();
+    std::string err;
+    ImportReport rep;
+    auto song = openSong(typed, sr, err, &rep);
+    CHECK(song != nullptr);
+    if (!song) { std::printf("  %s\n", err.c_str()); return; }
+    CHECK(song->stems.size() == 3);
+    CHECK(song->sections.size() == 3);
+    CHECK(rep.sectionSource.find("guia") != std::string::npos);
+
+    // .palco gravado antes, com a música inteira numa seção só: as seções são procuradas de novo.
+    {
+        std::ofstream f(dir / "Esta.palco");
+        f << "title Estacoes\nbpm 120\nbeats 4\nsection \"Música\" 1 15\n"
+          << "stem \"Click.wav\" click\nstem \"Guide.wav\" guide\nstem \"Drums.wav\" band\n";
+    }
+    ImportReport rep2;
+    auto s2 = openSong(typed, sr, err, &rep2);
+    CHECK(s2 != nullptr);
+    if (s2) {
+        CHECK(rep2.fromPalcoFile);
+        CHECK(s2->sections.size() == 3);
+    }
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"reconhece stems pelo nome", test_classify_names},
@@ -564,6 +614,7 @@ int main() {
         {"devolve ao sistema o trecho que já tocou", test_release_played_pages},
         {"nomes de seção (PT/EN)", test_section_names},
         {"seções pelas falas da guia e pelos marcadores do WAV", test_sections_from_guide_and_markers},
+        {"export do Logic: marcador de tempo, acentos NFD, __MACOSX, .palco sem seções", test_logic_export_with_tempo_marker},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

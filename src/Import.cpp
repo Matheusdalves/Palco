@@ -76,7 +76,7 @@ StemRole classifyStem(const std::string& fileName) {
     if (any({"guitarra", "guitar", "gtr", "violao", "acoustic", "eg", "ag", "electric"})) return {BusBand, "Guitarras"};
     if (any({"teclado", "keys", "piano", "synth", "sintetizador", "organ", "orgao", "rhodes", "wurli", "kb"}))
         return {BusBand, "Teclas"};
-    if (any({"voz", "vozes", "vocal", "vox", "bgv", "coro", "choir", "backing", "back"})) return {BusBand, "Vozes"};
+    if (any({"voz", "vozes", "voice", "voices", "vocal", "vox", "bgv", "coro", "choir", "backing", "back"})) return {BusBand, "Vozes"};
     if (any({"cordas", "strings", "violino", "cello", "orquestra", "orchestra"})) return {BusBand, "Cordas"};
     if (any({"metais", "brass", "sopro", "horns", "trompete", "sax"})) return {BusBand, "Metais"};
     return {BusBand, "Outros"};
@@ -341,6 +341,20 @@ std::string sectionNameFromText(const std::string& text) {
         i = e;
     }
     return "";
+}
+
+std::string foldForCompare(const std::string& in) {
+    // Tira os acentos "soltos" (U+0300..U+036F, em UTF-8: CC 80..CD AF) e depois normaliza.
+    std::string base;
+    for (size_t i = 0; i < in.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        if (i + 1 < in.size() && (c == 0xCC || (c == 0xCD && static_cast<unsigned char>(in[i + 1]) <= 0xAF))) {
+            ++i;
+            continue;
+        }
+        base += in[i];
+    }
+    return normalize(base);
 }
 
 }  // namespace palco
