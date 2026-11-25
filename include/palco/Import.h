@@ -55,6 +55,8 @@ std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t 
 // Texto para comparar nomes de arquivo: minúsculas, sem acentos, tanto faz se
 // o acento veio junto da letra (NFC, Windows) ou separado (NFD, Mac/Telegram).
 std::string foldForCompare(const std::string& utf8);
+// Junta letra + acento solto (NFD, como o Mac grava nomes) em letra acentuada (NFC).
+std::string composeAccents(const std::string& utf8);
 
 // Nome padronizado de seção a partir de um texto (marcador do WAV ou fala da
 // guia): "chorus 2" -> "Refrão 2", "VERSO" -> "Verso". Vazio se não reconhecer.

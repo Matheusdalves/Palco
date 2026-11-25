@@ -282,6 +282,9 @@ std::string sectionNameFromText(const std::string& text) {
         {"refrao", "Refrão"}, {"chorus", "Refrão"}, {"refrain", "Refrão"}, {"coro", "Refrão"},
         {"ponte", "Ponte"}, {"bridge", "Ponte"}, {"puente", "Ponte"},
         {"instrumental", "Instrumental"},
+        {"turnaround", "Turnaround"}, {"turn around", "Turnaround"},
+        {"a cappella", "A cappella"}, {"acappella", "A cappella"}, {"a capela", "A cappella"},
+        {"acapela", "A cappella"}, {"cappella", "A cappella"}, {"capela", "A cappella"},
         {"solo", "Solo"}, {"tag", "Tag"}, {"vamp", "Vamp"}, {"breakdown", "Breakdown"}, {"break", "Breakdown"},
         {"final", "Final"}, {"outro", "Final"}, {"ending", "Final"}, {"fim", "Final"},
     };
@@ -308,6 +311,9 @@ std::string sectionNameFromText(const std::string& text) {
         {"crs", "Refrão"}, {"rfrn", "Refrão"}, {"rfr", "Refrão"}, {"vrs", "Verso"}, {"brdg", "Ponte"}, {"brg", "Ponte"},
         {"ntrld", "Interlúdio"}, {"ntrldr", "Interlúdio"}, {"ndng", "Final"}, {"brkdwn", "Breakdown"},
         {"nstrmntl", "Instrumental"}, {"prcrs", "Pré-refrão"},
+        // "Pré-refrão" falado em português sai como "Repair", "Repo-te".
+        {"rpr", "Pré-refrão"}, {"rpt", "Pré-refrão"}, {"prfr", "Pré-refrão"}, {"prrfr", "Pré-refrão"},
+        {"trnrnd", "Turnaround"}, {"cpl", "A cappella"}, {"tnl", "Final"}, {"fnl", "Final"},
     };
     size_t i = 0;
     while (i < s.size()) {
@@ -341,6 +347,42 @@ std::string sectionNameFromText(const std::string& text) {
         i = e;
     }
     return "";
+}
+
+std::string composeAccents(const std::string& in) {
+    // Letra + acento solto (como o Mac grava nomes: NFD) -> letra acentuada (NFC).
+    static const struct { char base; unsigned mark; unsigned cp; } table[] = {
+        {'A',0x300,0xC0}, {'A',0x301,0xC1}, {'A',0x302,0xC2}, {'A',0x303,0xC3}, {'A',0x308,0xC4}, {'E',0x300,0xC8},
+        {'E',0x301,0xC9}, {'E',0x302,0xCA}, {'E',0x308,0xCB}, {'I',0x300,0xCC}, {'I',0x301,0xCD}, {'I',0x302,0xCE},
+        {'I',0x308,0xCF}, {'O',0x300,0xD2}, {'O',0x301,0xD3}, {'O',0x302,0xD4}, {'O',0x303,0xD5}, {'O',0x308,0xD6},
+        {'U',0x300,0xD9}, {'U',0x301,0xDA}, {'U',0x302,0xDB}, {'U',0x308,0xDC}, {'C',0x327,0xC7}, {'N',0x303,0xD1},
+        {'Y',0x301,0xDD}, {'a',0x300,0xE0}, {'a',0x301,0xE1}, {'a',0x302,0xE2}, {'a',0x303,0xE3}, {'a',0x308,0xE4},
+        {'e',0x300,0xE8}, {'e',0x301,0xE9}, {'e',0x302,0xEA}, {'e',0x308,0xEB}, {'i',0x300,0xEC}, {'i',0x301,0xED},
+        {'i',0x302,0xEE}, {'i',0x308,0xEF}, {'o',0x300,0xF2}, {'o',0x301,0xF3}, {'o',0x302,0xF4}, {'o',0x303,0xF5},
+        {'o',0x308,0xF6}, {'u',0x300,0xF9}, {'u',0x301,0xFA}, {'u',0x302,0xFB}, {'u',0x308,0xFC}, {'n',0x303,0xF1},
+        {'c',0x327,0xE7}, {'y',0x301,0xFD}, {'y',0x308,0xFF},
+    };
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (i + 2 < in.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(in[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(in[i + 2]);
+            if ((b1 == 0xCC || b1 == 0xCD) && (b2 & 0xC0) == 0x80) {
+                const unsigned mark = ((b1 & 0x1Fu) << 6) | (b2 & 0x3Fu);
+                const auto* hit = std::find_if(std::begin(table), std::end(table),
+                                               [&](const auto& t) { return t.base == in[i] && t.mark == mark; });
+                if (hit != std::end(table)) {
+                    out += char(0xC0 | (hit->cp >> 6));
+                    out += char(0x80 | (hit->cp & 0x3F));
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        out += in[i];
+    }
+    return out;
 }
 
 std::string foldForCompare(const std::string& in) {

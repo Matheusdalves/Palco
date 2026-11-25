@@ -295,13 +295,37 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
     // (a guia fala "Interlude" e o reconhecimento pega só o começo).
     for (size_t i = 1; i < starts.size(); ++i)
         if (starts[i].second == "Intro" && starts[i].first > 9) starts[i].second = "Interlúdio";
-    // Versos reconhecidos por voz: o número falado é pouco confiável ("Verso 2"
-    // logo no primeiro); numera pela ordem em que aparecem. Marcadores ficam como estão.
+    // Versos reconhecidos por voz: respeita o número falado quando faz sentido
+    // ("Verso", "Verso 2" e de novo "Verso", "Verso 2" na segunda volta). Um número
+    // que pula à frente ("Verso 2" logo no primeiro) vira o próximo da sequência; um
+    // "Verso" sem número logo antes de um "Verso N" vira N-1. Marcadores ficam como estão.
     if (report.sectionSource.find("reconhecidas por voz") != std::string::npos) {
-        int verse = 0;
-        for (auto& st : starts)
-            if (st.second == "Verso" || st.second.rfind("Verso ", 0) == 0) st.second = "Verso " + std::to_string(++verse);
+        auto verseNumber = [](const std::string& n) -> int {  // -1: não é verso; 0: sem número
+            if (n == "Verso") return 0;
+            if (n.rfind("Verso ", 0) != 0) return -1;
+            return std::atoi(n.c_str() + 6);
+        };
+        int last = 0;
+        for (size_t i = 0; i < starts.size(); ++i) {
+            int n = verseNumber(starts[i].second);
+            if (n < 0) continue;
+            if (n == 0) {
+                for (size_t j = i + 1; j < starts.size(); ++j) {
+                    const int next = verseNumber(starts[j].second);
+                    if (next < 0) continue;
+                    if (next > 1 && next - 1 <= last + 1) n = next - 1;
+                    break;
+                }
+            }
+            if (n <= 0 || n > last + 1) n = last + 1;
+            last = n;
+            starts[i].second = "Verso " + std::to_string(n);
+        }
     }
+    // A contagem e o aviso da introdução falados várias vezes: uma Intro só.
+    for (size_t i = 1; i < starts.size();)
+        if (starts[i].second == "Intro" && starts[i - 1].second == "Intro") starts.erase(starts.begin() + i);
+        else ++i;
     song.sections.clear();
     int unnamed = 0;
     for (size_t i = 0; i < starts.size(); ++i) {
@@ -365,7 +389,7 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
     auto song = std::make_unique<Song>();
     song->sampleRate = sampleRate;
     const std::string folderName = utf8(dir.filename());
-    song->title = cleanTitle(folderName);
+    song->title = composeAccents(cleanTitle(folderName));
 
     const Stem* clickStem = nullptr;
     for (const auto& file : audio) {
