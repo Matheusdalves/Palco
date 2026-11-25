@@ -196,7 +196,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;  // Tab/setas percorrem os controles (contorno verde-água)
     const float scale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
     // Latim + pontuação (…, –, ·) e setas (→), que a faixa padrão do ImGui não inclui.
-    static const ImWchar latin[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0};
+    static const ImWchar latin[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x221E, 0x221E, 0};
     // Fonte do Windows com acentos (a fonte padrão do ImGui não tem).
     if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f * scale, nullptr, latin))
         io.Fonts->AddFontDefault();
@@ -208,7 +208,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     f.mid = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 15.0f * scale, nullptr, latin);
     f.title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 18.0f * scale, nullptr, latin);
     f.section = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 22.0f * scale, nullptr, latin);
-    f.heavy = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 64.0f * scale, nullptr, latin);
+    f.heavy = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 44.0f * scale, nullptr, latin);
+    f.tiny = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 9.0f * scale, nullptr, latin);
     f.iconSmall = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 14.0f * scale, nullptr, iconRanges);
     if (!f.iconSmall) f.iconSmall = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 14.0f * scale, nullptr, iconRanges);
     f.icon = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 18.0f * scale, nullptr, iconRanges);

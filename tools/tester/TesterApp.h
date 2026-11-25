@@ -92,6 +92,8 @@ private:
     bool saveTranspose(Entry& e, std::string& err);
     float fadeSeconds_ = 4.0f;  // duração do fade in/out (salva no config)
     bool groupCollapsed_[8] = {};  // grupos do mixer recolhidos (Ao vivo)
+    float stripCourse_ = 0;        // curso do fader das faixas, em px (medido no último quadro)
+    int stripsVisible_ = 0;        // faixas que cabem sem rolar (último quadro)
     std::string footerStatus_;     // "Fones (…) · modo exclusivo · 48 kHz · buffer 10 ms"
     std::string audioNote_;        // aviso do modo exclusivo (quando caiu para o compartilhado)
     // Captura de tela (PALCO_CAPTURA="música|seção|seção do pulo"): toca em silêncio e agenda o pulo.
@@ -168,9 +170,9 @@ private:
     int quantize_ = 3;  // padrão: pula no fim da seção atual (salvo no config)
     float busDb_[palco::kNumBuses] = {0, 0, 0, -6};
     float masterDb_ = 0;
-    std::vector<LevelMeter> stemMeters_;
-    LevelMeter busMeters_[palco::kNumBuses];
-    LevelMeter masterMeter_;
+    std::vector<LevelMeter> stemMeters_, stemMetersR_;  // esquerdo / direito
+    LevelMeter busMeters_[palco::kNumBuses], busMetersR_[palco::kNumBuses];
+    LevelMeter masterMeter_, masterMeterR_;
     void updateMeters();
     Route routes_[palco::kNumBuses];
 
