@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #include "palco/AudioFile.h"
 
@@ -23,8 +24,9 @@ void Prefetcher::setSongs(const std::vector<const Song*>& songs) {
     for (const Song* s : songs) {
         SongRef r;
         r.sampleRate = s->sampleRate;
+        r.guideLead = std::llround(2.0 * s->framesPerBar());
         for (const auto& st : s->stems)
-            if (st.audio && st.audio->memoryMapped()) r.stems.push_back({st.audio, st.rate});
+            if (st.audio && st.audio->memoryMapped()) r.stems.push_back({st.audio, st.rate, st.bus == BusGuide});
         for (int i = 0; i < int(s->sections.size()); ++i) r.sectionStarts.push_back(s->sectionStart(i));
         list->push_back(std::move(r));
     }
@@ -51,21 +53,25 @@ void Prefetcher::touch(const StemAudio& a, int64_t from, int64_t to) {
 
 void Prefetcher::release(const SongRef& s, int64_t from, int64_t to) {
     // Trechos protegidos: começo da música e de cada seção, que a leitura
-    // antecipada mantém prontos para pulos.
+    // antecipada mantém prontos para pulos (na guia, desde o aviso antes da seção).
     const int64_t back = int64_t(s.sampleRate * 0.25), secLen = int64_t(s.sampleRate * 2);
-    std::vector<std::pair<int64_t, int64_t>> keep{{0, int64_t(s.sampleRate * 4)}};
-    for (int64_t st : s.sectionStarts) keep.push_back({st - back, st + secLen});
-    std::sort(keep.begin(), keep.end());
-    int64_t cur = from;
-    for (const auto& k : keep) {
-        if (k.second <= cur) continue;
-        if (k.first >= to) break;
-        if (k.first > cur)
-            for (const auto& st : s.stems) releasePages(*st.audio, int64_t(double(cur) * st.rate), int64_t(double(k.first) * st.rate));
-        cur = std::max(cur, k.second);
+    for (const bool guide : {false, true}) {
+        std::vector<std::pair<int64_t, int64_t>> keep{{0, int64_t(s.sampleRate * 4)}};
+        for (int64_t st : s.sectionStarts) keep.push_back({st - back - (guide ? s.guideLead : 0), st + secLen});
+        std::sort(keep.begin(), keep.end());
+        auto drop = [&](int64_t a, int64_t b) {
+            for (const auto& st : s.stems)
+                if (st.guide == guide) releasePages(*st.audio, int64_t(double(a) * st.rate), int64_t(double(b) * st.rate));
+        };
+        int64_t cur = from;
+        for (const auto& k : keep) {
+            if (k.second <= cur) continue;
+            if (k.first >= to) break;
+            if (k.first > cur) drop(cur, k.first);
+            cur = std::max(cur, k.second);
+        }
+        if (cur < to) drop(cur, to);
     }
-    if (cur < to)
-        for (const auto& st : s.stems) releasePages(*st.audio, int64_t(double(cur) * st.rate), int64_t(double(to) * st.rate));
 }
 
 void Prefetcher::run() {
@@ -121,7 +127,8 @@ void Prefetcher::run() {
             const int64_t secLen = int64_t(s.sampleRate * 2);
             for (int64_t start : s.sectionStarts)
                 for (const auto& st : s.stems)
-                    touch(*st.audio, int64_t(double(start - back) * st.rate), int64_t(double(start + secLen) * st.rate));
+                    touch(*st.audio, int64_t(double(start - back - (st.guide ? s.guideLead : 0)) * st.rate),
+                          int64_t(double(start + secLen) * st.rate));
             if (cur + 1 < int(songs->size())) {
                 const SongRef& n = (*songs)[size_t(cur + 1)];
                 for (const auto& st : n.stems) touch(*st.audio, 0, int64_t(n.sampleRate * 4 * st.rate));

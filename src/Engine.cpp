@@ -225,13 +225,17 @@ void Engine::applyCommand(const Command& c) {
                 jumpPending_ = false;
             } else {
                 jumpPending_ = true;
+                jumpScheduledAt_ = pos;
                 jumpAt_ = at;
                 jumpTarget_ = target;
                 jumpSection_ = c.a;
             }
             break;
         }
-        case CmdType::Loop: loopSection_ = c.a != 0; break;
+        case CmdType::Loop:
+            if (c.a != 0 && !loopSection_) loopSetAt_ = main_.pos;
+            loopSection_ = c.a != 0;
+            break;
         case CmdType::StopAtEnd: stopAtSectionEnd_ = c.a != 0; break;
         case CmdType::Pad: {
             padEnabled_ = c.a != 0;
@@ -292,6 +296,7 @@ void Engine::handleEvent(Event e) {
             stopAtSectionEnd_ = false;
             break;
         case Event::Loop: {
+            loopSetAt_ = INT64_MIN;
             const int s = main_.song->sectionAt(main_.pos - 1);
             if (s >= 0) main_.pos = main_.song->sectionStart(s);
             break;
@@ -320,8 +325,40 @@ void Engine::handleEvent(Event e) {
     }
 }
 
+Engine::GuideRedirect Engine::guideRedirect() const {
+    GuideRedirect r;
+    const Song* song = main_.song;
+    if (!song || !playing_ || main_.pos < 0) return r;
+    int64_t at = 0, target = 0, since = INT64_MIN;
+    if (jumpPending_) {
+        at = jumpAt_;
+        target = jumpTarget_;
+        since = jumpScheduledAt_;
+    } else if (loopSection_) {
+        const int s = song->sectionAt(main_.pos);
+        if (s < 0) return r;
+        at = song->sectionEnd(s);
+        target = song->sectionStart(s);
+        since = loopSetAt_;
+    } else {
+        return r;
+    }
+    if (target == at) return r;  // o destino já é a seção seguinte: a guia certa toca sozinha
+    // O aviso fica nos 2 compassos antes da seção; não volta além do começo da seção atual.
+    int64_t winStart = at - std::llround(2.0 * song->framesPerBar());
+    const int cur = song->sectionAt(at - 1);
+    if (cur >= 0) winStart = std::max(winStart, song->sectionStart(cur));
+    r.on = true;
+    r.entry = std::max(winStart, since);
+    r.at = at;
+    r.delta = target - at;
+    return r;
+}
+
 void Engine::renderDeck(Deck& d, int offset, int n) {
     const bool meter = &d == &main_;
+    const GuideRedirect redirect = meter ? guideRedirect() : GuideRedirect{};
+    const int64_t xfadeLen = std::max<int64_t>(1, int64_t(config_.sampleRate * 0.005));  // 5 ms
     int index = -1;
     for (auto& stem : d.song->stems) {
         ++index;
@@ -334,54 +371,62 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
         float* R = bus(b, 1) + offset;
         const int64_t len = stem.numFrames();
         const float step = (target - start) / float(n);
-        if (stem.audio) {
-            // Áudio do arquivo: lê na taxa do arquivo com interpolação linear.
-            const StemAudio& a = *stem.audio;
-            const bool stereo = a.channels >= 2;
-            const int64_t last = a.frames - 1;
-            float peak = 0.0f;
-            for (int i = 0; i < n; ++i) {
-                const int64_t f = d.pos + i;
-                if (f < 0) continue;
-                if (f >= len) break;
-                const float fade = std::clamp(d.fade + d.fadeStep * float(i + 1), 0.0f, 1.0f);
-                const float g = (start + step * float(i + 1)) * fade;
+        const bool redirected = redirect.on && stem.bus == BusGuide;
+        const StemAudio* a = stem.audio.get();
+        const float* data = stem.samples.data();
+        const int64_t last = a ? a->frames - 1 : 0;
+        // Lê o quadro f (em quadros do motor) do stem; silêncio fora do áudio.
+        auto read = [&](int64_t f, float& l, float& r) -> bool {
+            if (f < 0 || f >= len) return false;
+            if (a) {
                 const double p = double(f) * stem.rate;
                 const int64_t i0 = int64_t(p);
                 const float fr = float(p - double(i0));
                 const int64_t i1 = std::min(i0 + 1, last);
-                float l = a.sample(i0, 0);
-                if (fr != 0.0f) l += (a.sample(i1, 0) - l) * fr;
-                float r = l;
-                if (stereo) {
-                    r = a.sample(i0, 1);
-                    if (fr != 0.0f) r += (a.sample(i1, 1) - r) * fr;
+                l = a->sample(i0, 0);
+                if (fr != 0.0f) l += (a->sample(i1, 0) - l) * fr;
+                r = l;
+                if (a->channels >= 2) {
+                    r = a->sample(i0, 1);
+                    if (fr != 0.0f) r += (a->sample(i1, 1) - r) * fr;
                 }
-                L[i] += l * g;
-                R[i] += r * g;
-                peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)) * g);
+            } else if (stem.numChannels == 1) {
+                l = r = data[f];
+            } else {
+                l = data[f * 2];
+                r = data[f * 2 + 1];
             }
-            if (meter && index < kMaxMeteredStems) raisePeak(stemPeak_[index], peak);
-            continue;
-        }
-        const float* data = stem.samples.data();
+            return true;
+        };
         float peak = 0.0f;
         for (int i = 0; i < n; ++i) {
             const int64_t f = d.pos + i;
-            if (f < 0) continue;
-            if (f >= len) break;
+            if (!redirected && f < 0) continue;
+            if (!redirected && f >= len) break;
+            float l = 0.0f, r = 0.0f;
+            if (redirected && f >= redirect.entry && f < redirect.at) {
+                // Dentro da janela: o aviso da seção de destino, com 5 ms de fade cruzado na entrada.
+                float rl = 0.0f, rr = 0.0f;
+                read(f + redirect.delta, rl, rr);
+                const int64_t into = f - redirect.entry;
+                if (into < xfadeLen) {
+                    const float x = float(into + 1) / float(xfadeLen);
+                    float ol = 0.0f, orr = 0.0f;
+                    read(f, ol, orr);
+                    l = ol + (rl - ol) * x;
+                    r = orr + (rr - orr) * x;
+                } else {
+                    l = rl;
+                    r = rr;
+                }
+            } else if (!read(f, l, r)) {
+                continue;
+            }
             const float fade = std::clamp(d.fade + d.fadeStep * float(i + 1), 0.0f, 1.0f);
             const float g = (start + step * float(i + 1)) * fade;
-            if (stem.numChannels == 1) {
-                const float v = data[f] * g;
-                L[i] += v;
-                R[i] += v;
-                peak = std::max(peak, std::fabs(v));
-            } else {
-                L[i] += data[f * 2] * g;
-                R[i] += data[f * 2 + 1] * g;
-                peak = std::max(peak, std::max(std::fabs(data[f * 2]), std::fabs(data[f * 2 + 1])) * g);
-            }
+            L[i] += l * g;
+            R[i] += r * g;
+            peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)) * g);
         }
         if (meter && index < kMaxMeteredStems) raisePeak(stemPeak_[index], peak);
     }
