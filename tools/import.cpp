@@ -35,6 +35,10 @@ static bool importOne(const std::string& folder, bool dry) {
                 song->bpm, rep.bpmSource.c_str(), song->beatsPerBar, int(song->lengthFrames / 48000 / 60),
                 int(song->lengthFrames / 48000 % 60));
     for (const auto& s : rep.stems) std::printf("  %-10s %s\n", s.role.c_str(), s.file.c_str());
+    if (!rep.guideWords.empty()) {
+        std::printf("  Falas da guia:\n");
+        for (const auto& w : rep.guideWords) std::printf("    %s\n", w.c_str());
+    }
     std::printf("  Seções (%s):\n", rep.sectionSource.c_str());
     for (int i = 0; i < int(song->sections.size()); ++i) {
         const auto& sec = song->sections[size_t(i)];

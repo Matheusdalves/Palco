@@ -10,6 +10,8 @@ endif()
 if(MSVC)
   add_compile_options(/utf-8)  # fontes e textos em UTF-8 (acentos)
 endif()
+# Runtime do C++ embutido nos .exe: roda em qualquer Windows sem instalar o VC++ Redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(PALCO_SANITIZE "Compilar com AddressSanitizer/UBSan" OFF)
 
@@ -24,7 +26,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # Núcleo do motor: não depende de nenhum driver de áudio.
-add_library(palco_core STATIC src/Engine.cpp src/MidiControl.cpp src/Import.cpp)
+add_library(palco_core STATIC src/Engine.cpp src/PadSynth.cpp src/MidiControl.cpp src/Import.cpp)
 target_include_directories(palco_core PUBLIC include)
 
 add_library(palco_io STATIC src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp src/Speech.cpp)

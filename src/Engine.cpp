@@ -10,10 +10,11 @@ namespace palco {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr int64_t kNever = std::numeric_limits<int64_t>::max();
-constexpr double kPadFadeSeconds = 1.5;
 }  // namespace
 
-Engine::Engine(const EngineConfig& config) : config_(config) {
+Engine::Engine(const EngineConfig& config) : config_(config), pad_(config.sampleRate) {
+    const PadParams defaults;
+    for (int i = 0; i < kPadParamCount; ++i) padParams_[i].store(defaults[i]);
     config_.numOutputs = std::clamp(config_.numOutputs, 1, 64);
     config_.maxBlockSize = std::max(16, config_.maxBlockSize);
     matrix_.assign(size_t(kNumBuses) * 2 * size_t(config_.numOutputs), 0.0f);
@@ -132,21 +133,7 @@ void Engine::loadIntoMain(int index, int64_t startPos) {
     loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
 
     // Pad acompanha o tom da nova música.
-    const int key = main_.song->key >= 0 ? main_.song->key : 0;
-    PadVoice& cur = padVoices_[padCurrent_];
-    if (cur.key != key) {
-        if (cur.gain == 0.0f && cur.target == 0.0f) {
-            cur.key = key;
-            cur.target = padEnabled_ ? 1.0f : 0.0f;
-        } else {
-            cur.target = 0.0f;
-            padCurrent_ = 1 - padCurrent_;
-            PadVoice& nv = padVoices_[padCurrent_];
-            nv = PadVoice{};
-            nv.key = key;
-            nv.target = padEnabled_ ? 1.0f : 0.0f;
-        }
-    }
+    pad_.setKey(main_.song->key >= 0 ? main_.song->key : 0);
 }
 
 void Engine::startCrossfade(int index, double seconds) {
@@ -245,9 +232,8 @@ void Engine::applyCommand(const Command& c) {
         case CmdType::StopAtEnd: stopAtSectionEnd_ = c.a != 0; break;
         case CmdType::Pad: {
             padEnabled_ = c.a != 0;
-            PadVoice& v = padVoices_[padCurrent_];
-            if (v.key < 0) v.key = (song && song->key >= 0) ? song->key : 0;
-            v.target = padEnabled_ ? 1.0f : 0.0f;
+            if (song) pad_.setKey(song->key >= 0 ? song->key : 0);
+            pad_.setEnabled(padEnabled_);
             break;
         }
         case CmdType::StemGain:
@@ -426,34 +412,12 @@ void Engine::renderClick(int offset, int n) {
     }
 }
 
-// Pad contínuo: acorde aberto (tônica, quinta, oitavas) com leve desafinação
-// entre L e R. Toca mesmo com o transporte parado, entre as músicas.
-void Engine::renderPad(int n) {
-    static const double ratio[6] = {1.0, 1.5, 2.0, 2.006, 3.0, 4.0};
-    static const float amp[6] = {0.05f, 0.03f, 0.035f, 0.02f, 0.012f, 0.008f};
-    const double sr = config_.sampleRate;
-    const float rate = float(1.0 / (kPadFadeSeconds * sr));
-    float* L = bus(BusPad, 0);
-    float* R = bus(BusPad, 1);
-    for (auto& v : padVoices_) {
-        if (v.gain == 0.0f && v.target == 0.0f) continue;
-        const double root = 65.406 * std::pow(2.0, v.key / 12.0);  // C2
-        double inc[6];
-        for (int p = 0; p < 6; ++p) inc[p] = 2.0 * kPi * root * ratio[p] / sr;
-        for (int i = 0; i < n; ++i) {
-            if (v.gain < v.target) v.gain = std::min(v.target, v.gain + rate);
-            else if (v.gain > v.target) v.gain = std::max(v.target, v.gain - rate);
-            float l = 0.0f, r = 0.0f;
-            for (int p = 0; p < 6; ++p) {
-                const float s = float(std::sin(v.phase[p])) * amp[p];
-                v.phase[p] += inc[p];
-                if (v.phase[p] > 2.0 * kPi) v.phase[p] -= 2.0 * kPi;
-                if (p == 3) r += s; else if (p == 2) l += s; else { l += s; r += s; }
-            }
-            L[i] += l * v.gain;
-            R[i] += r * v.gain;
-        }
-    }
+void Engine::setPadParam(int param, float value) {
+    if (param >= 0 && param < kPadParamCount) padParams_[param].store(PadParams::clampValue(param, value), std::memory_order_relaxed);
+}
+
+float Engine::padParam(int param) const {
+    return param >= 0 && param < kPadParamCount ? padParams_[param].load(std::memory_order_relaxed) : 0.0f;
 }
 
 void Engine::processBlock(float* const* outputs, int n) {
@@ -490,7 +454,12 @@ void Engine::processBlock(float* const* outputs, int n) {
         done += seg;
         if (main_.pos == b.frame) handleEvent(b.event);
     }
-    renderPad(n);
+    {
+        PadParams pp;
+        for (int i = 0; i < kPadParamCount; ++i) pp.v[i] = padParams_[i].load(std::memory_order_relaxed);
+        pad_.setParams(pp);
+        pad_.render(bus(BusPad, 0), bus(BusPad, 1), n);
+    }
 
     // Ganho dos barramentos com rampa (sem estalos) e mixagem pela matriz.
     for (int o = 0; o < config_.numOutputs; ++o) std::memset(outputs[o], 0, sizeof(float) * size_t(n));

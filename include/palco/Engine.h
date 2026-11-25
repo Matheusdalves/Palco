@@ -13,6 +13,8 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+
+#include "palco/PadSynth.h"
 #include <mutex>
 #include <vector>
 
@@ -53,6 +55,9 @@ public:
     bool setLoopSection(bool enabled);       // repete a seção atual até desligar
     bool setStopAtSectionEnd(bool enabled);  // para no fim da seção atual
     bool setPadEnabled(bool enabled);        // pad contínuo no tom da música atual
+    // Knobs do pad (qualquer thread; vale no próximo bloco). Ver PadSynth.h.
+    void setPadParam(int param, float value);
+    float padParam(int param) const;
     bool setStemGain(int stem, float gain);
     bool setStemMute(int stem, bool muted);
     bool setBusGain(int bus, float gain);
@@ -128,7 +133,6 @@ private:
     void startCrossfade(int index, double seconds);
     void renderDeck(Deck& d, int offset, int numFrames);
     void renderClick(int offset, int numFrames);
-    void renderPad(int numFrames);
     void applyDefaultRouting();
     float* bus(int b, int ch) { return busBuffers_.data() + (size_t(b) * 2 + size_t(ch)) * size_t(config_.maxBlockSize); }
     float& route(int b, int ch, int out) { return matrix_[(size_t(b) * 2 + size_t(ch)) * size_t(config_.numOutputs) + size_t(out)]; }
@@ -154,11 +158,10 @@ private:
     std::vector<float> scratch_;     // para processInterleaved
     std::vector<float*> scratchPtrs_;
 
-    // Pad: duas vozes para fazer fade quando o tom muda.
-    struct PadVoice { int key = -1; double phase[6] = {}; float gain = 0.0f; float target = 0.0f; };
-    PadVoice padVoices_[2];
-    int padCurrent_ = 0;
+    // Pad sintetizado (troca de tom com fade cruzado dentro dele).
+    PadSynth pad_;
     bool padEnabled_ = false;
+    std::atomic<float> padParams_[kPadParamCount];
 
     std::atomic<int64_t> position_{0};
     std::atomic<bool> playingPub_{false};
