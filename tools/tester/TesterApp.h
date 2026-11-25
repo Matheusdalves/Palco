@@ -90,7 +90,6 @@ private:
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
     bool saveTranspose(Entry& e, std::string& err);
-    float fadeSeconds_ = 4.0f;  // duração do fade in/out (salva no config)
     bool groupCollapsed_[8] = {};  // grupos do mixer recolhidos (Ao vivo)
     float stripCourse_ = 0;        // curso do fader das faixas, em px (medido no último quadro)
     int stripsVisible_ = 0;        // faixas que cabem sem rolar (último quadro)

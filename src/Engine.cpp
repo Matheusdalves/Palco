@@ -164,7 +164,9 @@ void Engine::loadIntoMain(int index, int64_t startPos) {
     main_.active = true;
     loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
 
-    // Tom da nova música (e o pad acompanha).
+    // A música nova começa cheia (sem fade). Tom da nova música (e o pad acompanha).
+    master_ = 1.0f;
+    masterStep_ = 0.0f;
     applyTranspose(main_.song->transpose);
     stretchSeek_ = true;
 }
@@ -219,18 +221,8 @@ void Engine::applyCommand(const Command& c) {
             playing_ = loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
             if (!setlist_->songs.empty()) loadIntoMain(0, 0);
             break;
-        case CmdType::Play:
-            playing_ = song != nullptr;
-            master_ = 1.0f;
-            masterStep_ = 0.0f;
-            stopAfterFade_ = false;
-            break;
-        case CmdType::Pause:
-            playing_ = false;
-            master_ = 1.0f;
-            masterStep_ = 0.0f;
-            stopAfterFade_ = false;
-            break;
+        case CmdType::Play: playing_ = song != nullptr; break;
+        case CmdType::Pause: playing_ = false; break;
         case CmdType::Transpose:
             if (!song) break;
             song->transpose = c.a;
@@ -239,17 +231,16 @@ void Engine::applyCommand(const Command& c) {
         case CmdType::Fade: {
             if (!song) break;
             const float frames = std::max(1.0f, c.value * float(config_.sampleRate));
+            // Só a música (banda e pads do VS) entra e sai; click e guia seguem,
+            // e o transporte continua andando. Tempo fixo do começo ao fim do fade.
             if (c.a > 0) {
                 if (!playing_) {
                     playing_ = true;
                     master_ = 0.0f;
                 }
-                masterStep_ = (1.0f - master_) / frames;
-                stopAfterFade_ = false;
-            } else if (playing_) {
-                masterStep_ = -master_ / frames;
-                stopAfterFade_ = true;
-                if (master_ <= 0.0f) { playing_ = false; master_ = 1.0f; masterStep_ = 0.0f; stopAfterFade_ = false; }
+                masterStep_ = 1.0f / frames;
+            } else {
+                masterStep_ = -1.0f / frames;
             }
             break;
         }
@@ -643,27 +634,19 @@ void Engine::processBlock(float* const* outputs, int n) {
             }
         }
     }
-    // Fade da música: tudo que veio da música (banda, pads do VS, click, guia),
-    // antes do pad do Palco entrar, que segue tocando.
+    // Fade da música: banda e pads do VS (antes do pad do Palco entrar). Click e
+    // guia continuam, e a música segue andando por baixo, só sem som.
     if (masterStep_ != 0.0f || master_ != 1.0f) {
         float m = master_;
         for (int i = 0; i < n; ++i) {
             m = std::clamp(m + masterStep_, 0.0f, 1.0f);
-            for (int b = 0; b < kNumBuses; ++b) {
+            for (int b : {int(BusBand), int(BusPad)}) {
                 bus(b, 0)[i] *= m;
                 bus(b, 1)[i] *= m;
             }
         }
         master_ = m;
-        if (masterStep_ > 0.0f && master_ >= 1.0f) masterStep_ = 0.0f;
-        if (masterStep_ < 0.0f && master_ <= 0.0f) {
-            masterStep_ = 0.0f;
-            if (stopAfterFade_) {
-                playing_ = false;  // pausa onde o fade terminou; o próximo play volta com volume cheio
-                master_ = 1.0f;
-                stopAfterFade_ = false;
-            }
-        }
+        if ((masterStep_ > 0.0f && master_ >= 1.0f) || (masterStep_ < 0.0f && master_ <= 0.0f)) masterStep_ = 0.0f;
     }
     {
         PadParams pp;
@@ -709,6 +692,7 @@ void Engine::processBlock(float* const* outputs, int n) {
     xfadePub_.store(out_.active, std::memory_order_relaxed);
     transposePub_.store(transpose_, std::memory_order_relaxed);
     fadePub_.store(masterStep_ > 0.0f ? 1 : masterStep_ < 0.0f ? -1 : 0, std::memory_order_relaxed);
+    fadeLevelPub_.store(master_, std::memory_order_relaxed);
 }
 
 void Engine::process(float* const* outputs, int numFrames) {

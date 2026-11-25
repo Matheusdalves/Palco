@@ -61,9 +61,11 @@ public:
     // Muda a banda e os pads do VS; click e guia ficam como estão; o pad do Palco
     // acompanha o tom novo. Fica guardado na música (Song::transpose).
     bool setTranspose(int semitones);
-    // Fade da música (o pad do Palco não entra: ele continua entre as músicas).
-    // fadeIn: parado, começa a tocar do zero; tocando, sobe até o volume cheio.
-    // fadeOut: desce até o silêncio e pausa no ponto em que parou.
+    // Fade só da música (banda e pads do VS). Click e guia continuam, o transporte
+    // segue andando e o pad do Palco não entra. `seconds` é o tempo do fade inteiro
+    // (de cheio a mudo ou o contrário); chamado no meio de um fade, inverte dali.
+    // fadeIn: parado, começa a tocar com a música em silêncio e sobe; tocando, sobe até cheio.
+    // fadeOut: desce até o silêncio e a música continua tocando por baixo, sem som.
     bool fadeIn(double seconds);
     bool fadeOut(double seconds);
     // Knobs do pad (qualquer thread; vale no próximo bloco). Ver PadSynth.h.
@@ -89,6 +91,7 @@ public:
     bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
     int transpose() const { return transposePub_.load(std::memory_order_relaxed); }  // da música atual
     int fadeState() const { return fadePub_.load(std::memory_order_relaxed); }       // 1 subindo, -1 descendo, 0 nada
+    float fadeLevel() const { return fadeLevelPub_.load(std::memory_order_relaxed); }  // 0 = música sem som, 1 = cheia
     const EngineConfig& config() const { return config_; }
 
     // ---- Medidores (thread da interface) ----
@@ -213,10 +216,9 @@ private:
     int stretchLatency_ = 0;
     bool stretchSeek_ = true;  // precisa preparar o stretcher antes do próximo bloco tocado
 
-    // Fade da música (volume geral, menos o pad do Palco).
+    // Fade da música (banda e pads do VS; click, guia e o pad do Palco não entram).
     float master_ = 1.0f;
     float masterStep_ = 0.0f;  // por quadro
-    bool stopAfterFade_ = false;
 
     // Pad sintetizado (troca de tom com fade cruzado dentro dele).
     PadSynth pad_;
@@ -233,6 +235,7 @@ private:
     std::atomic<bool> xfadePub_{false};
     std::atomic<int> transposePub_{0};
     std::atomic<int> fadePub_{0};
+    std::atomic<float> fadeLevelPub_{1.0f};
     std::atomic<float> stemPeak_[kMaxMeteredStems] = {};   // canal esquerdo
     std::atomic<float> stemPeakR_[kMaxMeteredStems] = {};  // canal direito
     std::atomic<float> busPeak_[kNumBuses] = {};
