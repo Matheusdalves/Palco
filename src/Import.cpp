@@ -269,6 +269,31 @@ std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t 
     return bars;
 }
 
+// Número logo depois do nome: "Verso 2", "chorus 3", "Refrão, um" -> " 2", " 3", " 1".
+static std::string numberAfter(const std::string& s, size_t p) {
+    for (size_t k = p; k < s.size(); ++k) {
+        const unsigned char c = static_cast<unsigned char>(s[k]);
+        if (std::isdigit(c)) {
+            size_t e = k;
+            while (e < s.size() && std::isdigit(static_cast<unsigned char>(s[e]))) ++e;
+            return " " + s.substr(k, e - k);
+        }
+        if (std::isalpha(c)) {
+            size_t e = k;
+            while (e < s.size() && std::isalpha(static_cast<unsigned char>(s[e]))) ++e;
+            const std::string w = s.substr(k, e - k);
+            static const struct { const char* w; const char* n; } words[] = {
+                {"um", "1"}, {"uma", "1"}, {"one", "1"}, {"dois", "2"}, {"duas", "2"}, {"two", "2"},
+                {"tres", "3"}, {"three", "3"}, {"quatro", "4"}, {"four", "4"},
+            };
+            for (const auto& x : words)
+                if (w == x.w) return std::string(" ") + x.n;
+            return "";
+        }
+    }
+    return "";
+}
+
 std::string sectionNameFromText(const std::string& text) {
     const std::string s = normalize(text);
     static const struct { const char* word; const char* name; } names[] = {
@@ -292,17 +317,7 @@ std::string sectionNameFromText(const std::string& text) {
         if (!hasWord(s, n.word)) continue;
         std::string name = n.name;
         // Número logo depois: "Verso 2", "chorus 3".
-        const size_t p = s.find(n.word) + std::char_traits<char>::length(n.word);
-        for (size_t k = p; k < s.size(); ++k) {
-            if (std::isdigit(static_cast<unsigned char>(s[k]))) {
-                size_t e = k;
-                while (e < s.size() && std::isdigit(static_cast<unsigned char>(s[e]))) ++e;
-                name += " " + s.substr(k, e - k);
-                break;
-            }
-            if (std::isalpha(static_cast<unsigned char>(s[k]))) break;
-        }
-        return name;
+        return name + numberAfter(s, s.find(n.word) + std::char_traits<char>::length(n.word));
     }
     // Aproximado: o reconhecimento às vezes erra a grafia ("Corris", "Corus",
     // "Brige"). Compara o "esqueleto" de consoantes de cada palavra (sem vogais,
@@ -311,8 +326,9 @@ std::string sectionNameFromText(const std::string& text) {
         {"crs", "Refrão"}, {"rfrn", "Refrão"}, {"rfr", "Refrão"}, {"vrs", "Verso"}, {"brdg", "Ponte"}, {"brg", "Ponte"},
         {"ntrld", "Interlúdio"}, {"ntrldr", "Interlúdio"}, {"ndng", "Final"}, {"brkdwn", "Breakdown"},
         {"nstrmntl", "Instrumental"}, {"prcrs", "Pré-refrão"},
-        // "Pré-refrão" falado em português sai como "Repair", "Repo-te".
-        {"rpr", "Pré-refrão"}, {"rpt", "Pré-refrão"}, {"prfr", "Pré-refrão"}, {"prrfr", "Pré-refrão"},
+        // "Pré-refrão" falado em português sai como "Repair", "Repo-te" ("rpt" não entra: casaria com "Repeat").
+        {"rpr", "Pré-refrão"}, {"prfr", "Pré-refrão"}, {"prrfr", "Pré-refrão"},
+        {"pnt", "Ponte"}, {"pngt", "Ponte"}, {"pngc", "Ponte"}, {"pnc", "Ponte"}, {"pntc", "Ponte"},
         {"trnrnd", "Turnaround"}, {"cpl", "A cappella"}, {"tnl", "Final"}, {"fnl", "Final"},
     };
     size_t i = 0;
@@ -331,17 +347,7 @@ std::string sectionNameFromText(const std::string& text) {
             if (skel.size() >= 3)
                 for (const auto& f : fuzzy)
                     if (skel == f.skel) {
-                        std::string name = f.name;
-                        for (size_t k = e; k < s.size(); ++k) {
-                            if (std::isdigit(static_cast<unsigned char>(s[k]))) {
-                                size_t d = k;
-                                while (d < s.size() && std::isdigit(static_cast<unsigned char>(s[d]))) ++d;
-                                name += " " + s.substr(k, d - k);
-                                break;
-                            }
-                            if (std::isalpha(static_cast<unsigned char>(s[k]))) break;
-                        }
-                        return name;
+                        return std::string(f.name) + numberAfter(s, e);
                     }
         }
         i = e;

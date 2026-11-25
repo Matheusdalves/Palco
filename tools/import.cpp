@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Utf8Args.h"
+#include "palco/Import.h"
 #include "palco/SongLoader.h"
 
 namespace fs = std::filesystem;
@@ -50,7 +51,19 @@ static bool importOne(const std::string& folder, bool dry) {
     for (const auto& w : rep.warnings) std::printf("  aviso: %s\n", w.c_str());
     if (dry) return true;
     fs::path out = fs::u8path(rep.folder) / fs::u8path(song->title + ".palco");
-    const auto u = out.u8string();
+    // Já existe um .palco com o mesmo nome escrito de outro jeito (acento NFD do Mac):
+    // grava por cima dele em vez de criar um segundo.
+    {
+        std::error_code ec;
+        const std::string want = palco::foldForCompare(song->title + ".palco");
+        for (const auto& e : fs::directory_iterator(out.parent_path(), ec)) {
+            const auto n = e.path().filename().u8string();
+            if (palco::foldForCompare(std::string(n.begin(), n.end())) == want) {
+                out = e.path();
+                break;
+            }
+        }
+    }    const auto u = out.u8string();
     if (!palco::writeSongFile(*song, rep, std::string(u.begin(), u.end()), err)) {
         std::printf("  ERRO: %s\n", err.c_str());
         return false;
