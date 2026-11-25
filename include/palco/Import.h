@@ -52,6 +52,10 @@ std::vector<CueGroup> groupGuideCues(const std::vector<GuideCue>& cues, int64_t 
 std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
                                      int totalBars);
 
+// Texto para comparar nomes de arquivo: minúsculas, sem acentos, tanto faz se
+// o acento veio junto da letra (NFC, Windows) ou separado (NFD, Mac/Telegram).
+std::string foldForCompare(const std::string& utf8);
+
 // Nome padronizado de seção a partir de um texto (marcador do WAV ou fala da
 // guia): "chorus 2" -> "Refrão 2", "VERSO" -> "Verso". Vazio se não reconhecer.
 std::string sectionNameFromText(const std::string& text);

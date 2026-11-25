@@ -117,9 +117,16 @@ static void test_jump_at_section_end_and_immediate() {
     rig.engine.play();
     rig.run(100000);
     rig.engine.jumpToSection(3, Quantize::SectionEnd);  // fim de A = frame 384000
-    rig.run(300000);
-    CHECK(rig.out[0][283999] == float(383999));
-    CHECK(rig.out[0][284000] == float(1152000));
+    rig.run(512);
+    CHECK(rig.engine.pendingSection() == 3);
+    rig.engine.cancelJump();
+    rig.run(512);
+    CHECK(rig.engine.pendingSection() == -1);
+    rig.engine.jumpToSection(3, Quantize::SectionEnd);
+    rig.run(300000 - 1024);
+    CHECK(rig.engine.pendingSection() == -1);
+    CHECK(rig.out[0][283999 - 1024] == float(383999));
+    CHECK(rig.out[0][284000 - 1024] == float(1152000));
     rig.engine.jumpToSection(0, Quantize::Immediate);
     rig.run(10);
     CHECK(rig.out[0][0] == 0.0f);

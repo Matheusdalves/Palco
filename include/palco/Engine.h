@@ -52,6 +52,7 @@ public:
     bool nextSong();
     bool previousSong();
     bool jumpToSection(int sectionIndex, Quantize q);
+    bool cancelJump();  // desfaz um pulo agendado que ainda não aconteceu
     bool setLoopSection(bool enabled);       // repete a seção atual até desligar
     bool setStopAtSectionEnd(bool enabled);  // para no fim da seção atual
     bool setPadEnabled(bool enabled);        // pad contínuo no tom da música atual
@@ -71,6 +72,7 @@ public:
     int64_t positionFrames() const { return position_.load(std::memory_order_relaxed); }
     bool isPlaying() const { return playingPub_.load(std::memory_order_relaxed); }
     int currentSection() const { return sectionPub_.load(std::memory_order_relaxed); }
+    int pendingSection() const { return pendingPub_.load(std::memory_order_relaxed); }  // -1 se nenhum pulo agendado
     int currentSong() const { return songPub_.load(std::memory_order_relaxed); }
     bool isLoopEnabled() const { return loopPub_.load(std::memory_order_relaxed); }
     bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
@@ -151,6 +153,7 @@ private:
     bool jumpPending_ = false;
     int64_t jumpAt_ = 0;
     int64_t jumpTarget_ = 0;
+    int jumpSection_ = -1;
     std::vector<float> matrix_;  // [bus][canal][saída]
     float busGain_[kNumBuses];
     float busGainCurrent_[kNumBuses];
@@ -166,6 +169,7 @@ private:
     std::atomic<int64_t> position_{0};
     std::atomic<bool> playingPub_{false};
     std::atomic<int> sectionPub_{-1};
+    std::atomic<int> pendingPub_{-1};
     std::atomic<int> songPub_{-1};
     std::atomic<bool> loopPub_{false};
     std::atomic<bool> padPub_{false};

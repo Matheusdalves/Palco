@@ -204,19 +204,36 @@ void setSpeechModel(const std::string& modelPath) {
 // 3) nenhuma: a música inteira vira uma seção só.
 static void detectSections(Song& song, int totalBars, ImportReport& report) {
     std::vector<std::pair<int, std::string>> starts;  // compasso, nome
+    // Marcadores úteis: os que têm nome de seção ou um rótulo próprio. Programas
+    // como o Logic gravam um marcador "Tempo: 76.0" no início de todo arquivo:
+    // esses não contam.
+    auto junkLabel = [](const std::string& label) {
+        std::string l;
+        for (char c : label) l += char(std::tolower(static_cast<unsigned char>(c)));
+        while (!l.empty() && l.front() == ' ') l.erase(l.begin());
+        if (l.empty()) return true;
+        for (const char* p : {"tempo", "marker", "marcador", "mark ", "cue ", "bpm", "signature", "compasso"})
+            if (l.rfind(p, 0) == 0) return true;
+        return l.find_first_not_of("0123456789:.,- ") == std::string::npos;  // só números/tempo
+    };
     const Stem* markerStem = nullptr;
     for (int pass = 0; pass < 3 && !markerStem; ++pass)
         for (const auto& st : song.stems) {
             const bool wanted = pass == 0 ? st.bus == BusGuide : pass == 1 ? st.bus == BusClick : true;
-            if (wanted && st.audio && !st.audio->markers.empty()) { markerStem = &st; break; }
+            if (!wanted || !st.audio) continue;
+            int useful = 0;
+            for (const auto& m : st.audio->markers)
+                if (!sectionNameFromText(m.label).empty() || !junkLabel(m.label)) ++useful;
+            if (useful >= 2) { markerStem = &st; break; }
         }
     if (markerStem) {
         for (const auto& m : markerStem->audio->markers) {
+            std::string name = sectionNameFromText(m.label);
+            if (name.empty() && junkLabel(m.label)) continue;
+            if (name.empty()) name = m.label;
             const double f = double(m.frame) / markerStem->rate;
             const int bar = int(std::lround((f - double(song.gridOffset)) / song.framesPerBar())) + 1;
             if (bar < 1 || bar > totalBars) continue;
-            std::string name = sectionNameFromText(m.label);
-            if (name.empty()) name = m.label;
             if (!starts.empty() && starts.back().first == bar) { starts.back().second = name; continue; }
             starts.push_back({bar, name});
         }
@@ -301,7 +318,7 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
 std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate, std::string& error,
                                    ImportReport* reportOut) {
     ImportReport report;
-    fs::path dir = pathFromUtf8(folder);
+    fs::path dir = pathFromUtf8(resolvePath(folder));
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) {
         error = "pasta não encontrada: " + folder;
@@ -312,7 +329,7 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
         std::vector<fs::path> subdirs;
         bool hasAudio = false;
         for (const auto& e : fs::directory_iterator(dir, ec)) {
-            if (e.is_directory()) subdirs.push_back(e.path());
+            if (e.is_directory() && utf8(e.path().filename()) != "__MACOSX") subdirs.push_back(e.path());
             else if (isAudioFile(e.path()) || e.path().extension() == ".palco") hasAudio = true;
         }
         if (hasAudio || subdirs.size() != 1) break;
@@ -326,9 +343,17 @@ std::unique_ptr<Song> importFolder(const std::string& folder, double sampleRate,
         if (e.path().extension() == ".palco") {
             report.fromPalcoFile = true;
             auto song = loadSongFile(utf8(e.path()), sampleRate, error);
+            // .palco sem seções marcadas (só "Música" inteira): tenta achar as seções agora.
+            if (song && song->sections.size() == 1 && song->sections[0].name == "Música") {
+                detectSections(*song, song->sections[0].lengthBars, report);
+                song->finalize();
+                if (song->sections.size() > 1) report.warnings.push_back("seções novas encontradas: grave o .palco para guardar");
+            }
             if (song && reportOut) *reportOut = report;
             return song;
         }
+        // Lixo de zip feito no Mac (__MACOSX, "._arquivo.wav").
+        if (utf8(e.path().filename()).rfind("._", 0) == 0) continue;
         if (isAudioFile(e.path())) audio.push_back(e.path());
     }
     if (audio.empty()) {
@@ -434,8 +459,34 @@ bool writeSongFile(const Song& song, const ImportReport& report, const std::stri
     return bool(out);
 }
 
-std::unique_ptr<Song> openSong(const std::string& path, double sampleRate, std::string& error, ImportReport* report) {
+// Caminho digitado com "ç" pode não bater com a pasta gravada com o acento
+// separado (zips do Mac/Telegram). Procura cada parte do caminho comparando sem acento.
+std::string resolvePath(const std::string& path) {
     std::error_code ec;
+    const fs::path p = pathFromUtf8(path);
+    if (fs::exists(p, ec)) return path;
+    fs::path cur = p.root_path();
+    for (const auto& part : p.relative_path()) {
+        fs::path next = cur / part;
+        if (!fs::exists(next, ec)) {
+            const std::string want = foldForCompare(utf8(part));
+            bool found = false;
+            for (const auto& e : fs::directory_iterator(cur.empty() ? fs::path(".") : cur, ec))
+                if (foldForCompare(utf8(e.path().filename())) == want) {
+                    next = e.path();
+                    found = true;
+                    break;
+                }
+            if (!found) return path;
+        }
+        cur = next;
+    }
+    return utf8(cur);
+}
+
+std::unique_ptr<Song> openSong(const std::string& rawPath, double sampleRate, std::string& error, ImportReport* report) {
+    std::error_code ec;
+    const std::string path = resolvePath(rawPath);
     if (fs::is_directory(pathFromUtf8(path), ec)) return importFolder(path, sampleRate, error, report);
     return loadSongFile(path, sampleRate, error);
 }
