@@ -96,6 +96,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
             speechModel_ = true;
         }
     }
+    if (const char* v = std::getenv("PALCO_TELA")) view_ = std::clamp(std::atoi(v), 0, 5);  // abrir direto numa tela (testes)
     ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
     refreshDevices();
     loadSettings();
@@ -161,6 +162,7 @@ void TesterApp::openAudio() {
     }
     defaultRoutes();
     applyBusGains();
+    for (int i = 0; i < palco::kPadParamCount; ++i) engine_->setPadParam(i, padVals_[i]);
     pushSetlist();
     if (!ctxOk_) {
         audioStatus_ = "Não consegui iniciar o sistema de áudio.";
@@ -193,8 +195,8 @@ void TesterApp::openAudio() {
         return true;
     };
     exclusiveActive_ = false;
-    std::string fallbackNote;
-    if (exclusive_ && ctx_.backend == ma_backend_wasapi) {
+    std::string fallbackNote = exclusiveStalled_ && exclusive_ ? "Modo exclusivo travou nesta placa; usando o compartilhado. " : "";
+    if (exclusive_ && !exclusiveStalled_ && ctx_.backend == ma_backend_wasapi) {
         exclusiveActive_ = tryOpen(true);
         if (!exclusiveActive_) fallbackNote = "Modo exclusivo indisponível (placa ocupada ou formato não aceito). ";
     }
@@ -463,6 +465,8 @@ void TesterApp::saveSettings() {
     std::ofstream f(fs::u8path(settingsPath_));
     if (!f) return;
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
+    f << "padpreset " << padPreset_ << "\n";
+    for (int i = 0; i < palco::kPadParamCount; ++i) f << "padparam " << i << " " << padVals_[i] << "\n";
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
     for (const auto& e : songs_)
         f << "song\t" << e.source << "\t" << int(e.transition.mode) << "\t" << e.transition.gapSeconds << "\t"
@@ -491,6 +495,12 @@ void TesterApp::loadSettings() {
         else if (key == "split") ss >> split_;
         else if (key == "buffer") ss >> bufferIdx_;
         else if (key == "exclusive") ss >> exclusive_;
+        else if (key == "padpreset") ss >> padPreset_;
+        else if (key == "padparam") {
+            int i = -1;
+            float v = 0;
+            if ((ss >> i >> v) && i >= 0 && i < palco::kPadParamCount) padVals_[i] = palco::PadParams::clampValue(i, v);
+        }
         else if (key == "device") {
             std::string name;
             std::getline(ss >> std::ws, name);
@@ -588,7 +598,7 @@ const char* kBusShort[] = {"Banda", "Click", "Guia", "Pad"};
 // Ícones Segoe Fluent / MDL2
 const unsigned kIcoPlay = 0xE768, kIcoPause = 0xE769, kIcoStop = 0xE71A, kIcoPrev = 0xE892, kIcoNext = 0xE893,
                kIcoRepeat = 0xE8EE, kIcoAdd = 0xE710, kIcoFolder = 0xE838, kIcoList = 0xE8FD, kIcoSpeakers = 0xE7F5,
-               kIcoHelp = 0xE897, kIcoMusic = 0xE8D6, kIcoMidi = 0xE765;
+               kIcoHelp = 0xE897, kIcoMusic = 0xE8D6, kIcoMidi = 0xE765, kIcoPad = 0xE706;
 
 float ui() { return ImGui::GetFontSize() / 18.0f; }
 ImFont* F(ImFont* f) { return f ? f : ImGui::GetFont(); }
@@ -998,7 +1008,16 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
     const float vy = fy1 + 10 * S;
     const ImVec2 vs = textSize(lf, val);
     const ImVec2 va(p0.x + (w - vs.x) / 2 - 8 * S, vy), vb(p0.x + (w + vs.x) / 2 + 8 * S, vy + 18 * S);
-    dl->AddRectFilled(va, vb, col(0, 0, 0, 0.28f), 9 * S);
+    // clique duplo no número volta para 0 dB
+    ImGui::SetCursorScreenPos(ImVec2(p0.x + 4 * S, vy - 2 * S));
+    ImGui::InvisibleButton("val", ImVec2(w - 8 * S, 22 * S));
+    const bool valHov = ImGui::IsItemHovered();
+    if (valHov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        *db = 0;
+        changed = true;
+    }
+    if (valHov) ImGui::SetTooltip("Clique duplo: volta para 0 dB");
+    dl->AddRectFilled(va, vb, col(valHov ? ImVec4(1, 1, 1, 0.10f) : ImVec4(0, 0, 0, 0.28f)), 9 * S);
     text(dl, lf, ImVec2(va.x + 8 * S, vy + (18 * S - vs.y) / 2), *db > 0.05f ? kAmber : kText, val);
     textWrapCentered(dl, lf, p0.x + 4 * S, w - 8 * S, vy + 23 * S, dimmed ? kMuted : kText, name, 2);
 
@@ -1021,6 +1040,19 @@ void TesterApp::draw() {
         }
     }
     updateMeters();
+    // Vigia: se a placa parar de pedir áudio por 1,5 s no modo exclusivo, reabre no compartilhado.
+    if (deviceOpen_) {
+        const int64_t tf = totalFrames_.load(std::memory_order_relaxed);
+        const double now = ImGui::GetTime();
+        if (tf != watchFrames_) {
+            watchFrames_ = tf;
+            watchAt_ = now;
+        } else if (exclusiveActive_ && now - watchAt_ > 1.5) {
+            exclusiveStalled_ = true;
+            openAudio();
+            watchAt_ = now;
+        }
+    }
     if (sectionsDirty_ && engine_ && !engine_->isPlaying()) {  // seções editadas enquanto tocava
         sectionsDirty_ = false;
         const int cur = engine_->currentSong();
@@ -1061,11 +1093,16 @@ void TesterApp::draw() {
         case 0: drawLive(); break;
         case 1: drawSetlistView(); break;
         case 2:
+            ImGui::BeginChild("pad", ImVec2(0, 0), ImGuiChildFlags_Borders);
+            drawPad();
+            ImGui::EndChild();
+            break;
+        case 3:
             ImGui::BeginChild("outs", ImVec2(0, 0), ImGuiChildFlags_Borders);
             drawOutputs();
             ImGui::EndChild();
             break;
-        case 3:
+        case 4:
             ImGui::BeginChild("midi", ImVec2(0, 0), ImGuiChildFlags_Borders);
             drawMidi();
             ImGui::EndChild();
@@ -1110,9 +1147,10 @@ void TesterApp::drawRail() {
     textCentered(dl, uiFonts().label, ImVec2(lc.x, lc.y + 34 * S), kText, "PALCO");
 
     struct Item { const char* label; unsigned cp; };
-    const Item items[] = {{"Ao vivo", kIcoMusic}, {"Setlist", kIcoList}, {"Saídas", kIcoSpeakers}, {"MIDI", kIcoMidi}, {"Ajuda", kIcoHelp}};
+    const Item items[] = {{"Ao vivo", kIcoMusic}, {"Setlist", kIcoList},  {"Pad", kIcoPad},
+                          {"Saídas", kIcoSpeakers}, {"MIDI", kIcoMidi}, {"Ajuda", kIcoHelp}};
     float y = wp.y + 104 * S;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         const ImVec2 a(wp.x + 8 * S, y), b(wp.x + W - 8 * S, y + 62 * S);
         ImGui::SetCursorScreenPos(a);
         char id[16];
@@ -2166,6 +2204,197 @@ void TesterApp::drawSongDetails() {
 
 // ---------- Saídas, MIDI e Ajuda ----------
 
+// ---------- Pad ----------
+
+namespace {
+
+// Knob desenhado: arrastar na vertical (Shift = fino), rodinha do mouse, clique duplo volta ao padrão.
+bool knob(const char* id, const char* label, float* v, float mn, float mx, float def, bool stepped, const ImVec4& c,
+          const char* valueText, float diameter) {
+    const float S = ui();
+    ImGui::PushID(id);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float lh = FS(uiFonts().label) + 6 * S;
+    ImGui::InvisibleButton("k", ImVec2(diameter, diameter + lh * 2));
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    const float h = anim(ImGui::GetItemID(), hovered || active);
+    bool changed = false;
+    ImGuiIO& io = ImGui::GetIO();
+    float* acc = ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("acc"), 0.0f);
+    if (ImGui::IsItemActivated()) *acc = *v;
+    if (active && io.MouseDelta.y != 0) {
+        *acc = std::clamp(*acc - io.MouseDelta.y * (mx - mn) / (io.KeyShift ? 800.0f : 180.0f), mn, mx);
+        const float nv = stepped ? std::round(*acc) : *acc;
+        if (nv != *v) {
+            *v = nv;
+            changed = true;
+        }
+    }
+    if (hovered && io.MouseWheel != 0) {
+        *v = std::clamp(*v + io.MouseWheel * (stepped ? 1.0f : (mx - mn) / 50.0f), mn, mx);
+        changed = true;
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        *v = def;
+        changed = true;
+    }
+    if (hovered && !active) ImGui::SetTooltip("%s: %s\nArraste para cima/baixo (Shift = fino), rodinha do mouse\nClique duplo: volta ao padrão", label, valueText);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = diameter * 0.5f;
+    const ImVec2 ctr(p.x + r, p.y + r);
+    const float a0 = 0.75f * 3.14159265f, a1 = 2.25f * 3.14159265f;
+    const float t = (mx > mn) ? (*v - mn) / (mx - mn) : 0.0f;
+    // corpo
+    dl->AddCircleFilled(ctr + ImVec2(0, 3 * S), r * 0.72f, col(0, 0, 0, 0.45f), 48);
+    gradCircle(dl, ctr, r * 0.72f, mix(ImVec4(0.20f, 0.23f, 0.28f, 1), ImVec4(0.26f, 0.30f, 0.36f, 1), h), ImVec4(0.09f, 0.11f, 0.14f, 1));
+    dl->AddCircle(ctr, r * 0.72f, col(1, 1, 1, 0.08f), 48, 1.0f);
+    // trilho e valor
+    dl->PathArcTo(ctr, r * 0.92f, a0, a1, 48);
+    dl->PathStroke(col(0.03f, 0.04f, 0.05f), 0, 5 * S);
+    if (stepped && mn < 0 && mx > 0) {  // registro: acende a partir do centro
+        const float tc = (0 - mn) / (mx - mn);
+        const float aa = a0 + (a1 - a0) * std::min(tc, t), ab = a0 + (a1 - a0) * std::max(tc, t);
+        if (ab - aa > 0.01f) {
+            dl->PathArcTo(ctr, r * 0.92f, aa, ab, 32);
+            dl->PathStroke(col(c), 0, 5 * S);
+        }
+    } else if (t > 0.002f) {
+        dl->PathArcTo(ctr, r * 0.92f, a0, a0 + (a1 - a0) * t, 48);
+        dl->PathStroke(col(c), 0, 5 * S);
+    }
+    // ponteiro
+    const float ang = a0 + (a1 - a0) * t;
+    const ImVec2 dir(std::cos(ang), std::sin(ang));
+    dl->AddLine(ctr + dir * (r * 0.25f), ctr + dir * (r * 0.62f), col(active ? c : kText), 3 * S);
+    dl->AddCircleFilled(ctr + dir * (r * 0.62f), 2.5f * S, col(active ? c : kText));
+    // valor e nome
+    textCentered(dl, uiFonts().label, ImVec2(ctr.x, p.y + diameter + lh * 0.5f - 2 * S), mix(kText, c, h * 0.6f), valueText);
+    textCentered(dl, uiFonts().label, ImVec2(ctr.x, p.y + diameter + lh * 1.5f - 2 * S), kMuted, label);
+    ImGui::PopID();
+    return changed;
+}
+
+}  // namespace
+
+void TesterApp::drawPad() {
+    const float S = ui();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const int cur = engine_ ? engine_->currentSong() : -1;
+    const int key = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master->key : -1;
+    const bool on = engine_ && engine_->isPadEnabled();
+    const ImVec4 pc = busColor(palco::BusPad);
+
+    // Cabeçalho: liga/desliga, tom, presets
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted("Pad contínuo");
+    ImGui::PopFont();
+    ImGui::PushFont(F(uiFonts().label));
+    ImGui::TextColored(kMuted, "Acorde aberto no tom da música, sintetizado pelo Palco. Toca entre as músicas e acompanha a troca de tom.");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (pillToggle("padon", p, ImVec2(160 * S, 44 * S), 0, -1, on ? "PAD LIGADO" : "PAD DESLIGADO", on, pc, "Liga ou desliga o pad") && engine_)
+            engine_->setPadEnabled(!on);
+        const ImVec2 kp(p.x + 176 * S, p.y);
+        dl->AddRectFilled(kp, kp + ImVec2(120 * S, 44 * S), col(kSurf2), 10 * S);
+        text(dl, uiFonts().label, kp + ImVec2(14 * S, 6 * S), kMuted, "TOM ATUAL");
+        text(dl, uiFonts().title, kp + ImVec2(14 * S, 20 * S), key >= 0 ? kText : kMuted, key >= 0 ? kKeys[key] : "C (sem tom)");
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + 44 * S));
+        ImGui::Dummy(ImVec2(0, 0));
+    }
+    ImGui::Dummy(ImVec2(0, 10 * S));
+
+    struct Preset { const char* name; float v[palco::kPadParamCount]; };
+    static const Preset presets[] = {
+        {"Suave", {0.35f, 0.25f, 0.30f, 0.55f, 0.55f, 0.10f, 0.35f, 3.0f, 0.0f}},
+        {"Brilhante", {0.80f, 0.60f, 0.40f, 0.80f, 0.45f, 0.45f, 0.20f, 1.5f, 0.0f}},
+        {"Etéreo", {0.60f, 0.40f, 0.70f, 1.00f, 0.90f, 0.80f, 0.10f, 6.0f, 1.0f}},
+        {"Escuro", {0.15f, 0.30f, 0.20f, 0.50f, 0.40f, 0.00f, 0.65f, 4.0f, -1.0f}},
+    };
+    caps("PRESETS");
+    for (int i = 0; i < 4; ++i) {
+        if (i) ImGui::SameLine(0, 8 * S);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        char id[16];
+        std::snprintf(id, sizeof id, "pre%d", i);
+        if (pillToggle(id, p, ImVec2(120 * S, 36 * S), 0, -1, presets[i].name, padPreset_ == i, pc, nullptr)) {
+            padPreset_ = i;
+            for (int k = 0; k < palco::kPadParamCount; ++k) {
+                padVals_[k] = presets[i].v[k];
+                if (engine_) engine_->setPadParam(k, padVals_[k]);
+            }
+            saveSettings();
+        }
+        ImGui::SetCursorScreenPos(p + ImVec2(120 * S, 0));
+        ImGui::Dummy(ImVec2(0, 36 * S));
+    }
+    ImGui::SameLine(0, 16 * S);
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (pillToggle("pdef", p, ImVec2(120 * S, 36 * S), 0, -1, "Padrão", false, pc, "Volta todos os knobs ao padrão")) {
+            const palco::PadParams d;
+            for (int k = 0; k < palco::kPadParamCount; ++k) {
+                padVals_[k] = d[k];
+                if (engine_) engine_->setPadParam(k, padVals_[k]);
+            }
+            padPreset_ = -1;
+            saveSettings();
+        }
+        ImGui::SetCursorScreenPos(p + ImVec2(0, 36 * S));
+        ImGui::Dummy(ImVec2(0, 0));
+    }
+    ImGui::Dummy(ImVec2(0, 12 * S));
+
+    // Knobs em três grupos
+    struct K { int param; const char* name; float mn, mx; bool stepped; };
+    const K groups[3][3] = {
+        {{palco::PadBrightness, "BRILHO", 0, 1, false}, {palco::PadTimbre, "TIMBRE", 0, 1, false}, {palco::PadMotion, "MOVIMENTO", 0, 1, false}},
+        {{palco::PadWidth, "LARGURA", 0, 1, false}, {palco::PadAmbience, "AMBIENTE", 0, 1, false}, {palco::PadShimmer, "SHIMMER", 0, 1, false}},
+        {{palco::PadSub, "GRAVE", 0, 1, false}, {palco::PadAttack, "ENTRADA", 0.2f, 12, false}, {palco::PadOctave, "REGISTRO", -1, 1, true}},
+    };
+    const char* groupNames[3] = {"SOM", "ESPAÇO", "CORPO"};
+    const ImVec4 groupCol[3] = {pc, kBlue, kAmber};
+    const palco::PadParams defs;
+    const float kd = 74 * S;
+    const float cardW = 3 * kd + 4 * 22 * S, cardH = kd + 2 * (FS(uiFonts().label) + 6 * S) + 46 * S;
+    bool changed = false;
+    for (int g = 0; g < 3; ++g) {
+        if (g) ImGui::SameLine(0, 12 * S);
+        const ImVec2 cp = ImGui::GetCursorScreenPos();
+        gradRect(dl, cp, cp + ImVec2(cardW, cardH), ImVec4(0.11f, 0.13f, 0.16f, 1), ImVec4(0.08f, 0.095f, 0.12f, 1), 12 * S);
+        dl->AddRect(cp, cp + ImVec2(cardW, cardH), col(kLine), 12 * S);
+        dl->AddRectFilled(cp + ImVec2(16 * S, 0), cp + ImVec2(cardW - 16 * S, 3 * S), col(groupCol[g]), 2 * S);
+        text(dl, uiFonts().label, cp + ImVec2(16 * S, 12 * S), kMuted, groupNames[g]);
+        for (int k = 0; k < 3; ++k) {
+            const K& kk = groups[g][k];
+            float& v = padVals_[kk.param];
+            char vt[32];
+            if (kk.param == palco::PadAttack) std::snprintf(vt, sizeof vt, "%.1f s", v);
+            else if (kk.param == palco::PadOctave) std::snprintf(vt, sizeof vt, "%s", v < -0.5f ? "-1 oitava" : v > 0.5f ? "+1 oitava" : "normal");
+            else std::snprintf(vt, sizeof vt, "%d%%", int(std::lround(v * 100)));
+            ImGui::SetCursorScreenPos(cp + ImVec2(22 * S + float(k) * (kd + 22 * S), 36 * S));
+            char id[16];
+            std::snprintf(id, sizeof id, "kn%d", kk.param);
+            if (knob(id, kk.name, &v, kk.mn, kk.mx, defs[kk.param], kk.stepped, groupCol[g], vt, kd)) {
+                v = palco::PadParams::clampValue(kk.param, v);
+                if (engine_) engine_->setPadParam(kk.param, v);
+                changed = true;
+            }
+        }
+        ImGui::SetCursorScreenPos(cp);
+        ImGui::Dummy(ImVec2(cardW, cardH));
+    }
+    if (changed) padPreset_ = -1;
+    if (changed && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) saveSettings();  // rodinha / clique duplo
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && padPreset_ == -1) saveSettings();
+    ImGui::Dummy(ImVec2(0, 10 * S));
+    ImGui::PushFont(F(uiFonts().label));
+    ImGui::TextColored(kMuted, "Volume do pad: fader \"Pad\" no mixer da tela Ao vivo. Os knobs ficam salvos para a próxima vez.");
+    ImGui::PopFont();
+}
+
 void TesterApp::drawOutputs() {
     const float S = ui();
     caps("PLACA DE SOM");
@@ -2202,6 +2431,7 @@ void TesterApp::drawOutputs() {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccent);
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.03f, 0.10f, 0.09f, 1));
     if (ImGui::Button("Aplicar e abrir a placa", ImVec2(260 * S, 40 * S))) {
+        exclusiveStalled_ = false;  // tenta o exclusivo de novo
         openAudio();
         saveSettings();
     }
