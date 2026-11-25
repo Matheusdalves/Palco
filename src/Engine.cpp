@@ -5,7 +5,33 @@
 #include <cstring>
 #include <limits>
 
+#include "signalsmith-stretch/signalsmith-stretch.h"
+
 namespace palco {
+
+// Banda (L, R) e pads do VS (L, R) passam juntos pelo mesmo stretcher.
+struct Engine::Stretcher {
+    static constexpr int kChannels = 4;
+    signalsmith::stretch::SignalsmithStretch<float> dsp{42};  // semente fixa: mesmo resultado sempre
+    std::vector<float> in, out, prime;                          // [canal][quadro]
+    float* inPtr[kChannels] = {};
+    float* outPtr[kChannels] = {};
+    float* primePtr[kChannels] = {};
+    int block = 0, latency = 0;
+    Stretcher(double sampleRate, int maxBlock) {
+        dsp.presetDefault(kChannels, float(sampleRate));
+        latency = dsp.inputLatency() + dsp.outputLatency();
+        block = maxBlock;
+        in.assign(size_t(kChannels) * size_t(maxBlock), 0.0f);
+        out.assign(size_t(kChannels) * size_t(maxBlock), 0.0f);
+        prime.assign(size_t(kChannels) * size_t(latency), 0.0f);
+        for (int c = 0; c < kChannels; ++c) {
+            inPtr[c] = in.data() + size_t(c) * size_t(maxBlock);
+            outPtr[c] = out.data() + size_t(c) * size_t(maxBlock);
+            primePtr[c] = prime.data() + size_t(c) * size_t(latency);
+        }
+    }
+};
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
@@ -25,6 +51,8 @@ Engine::Engine(const EngineConfig& config) : config_(config), pad_(config.sample
     scratchPtrs_.resize(size_t(config_.numOutputs));
     for (int o = 0; o < config_.numOutputs; ++o) scratchPtrs_[size_t(o)] = scratch_.data() + size_t(o) * size_t(config_.maxBlockSize);
     for (int b = 0; b < kNumBuses; ++b) busGain_[b] = busGainCurrent_[b] = 1.0f;
+    stretch_ = std::make_unique<Stretcher>(config_.sampleRate, config_.maxBlockSize);
+    stretchLatency_ = stretch_->latency;
     applyDefaultRouting();
 }
 
@@ -104,6 +132,9 @@ bool Engine::cancelJump() { Command c; c.type = CmdType::Jump; c.a = -1; return 
 bool Engine::setLoopSection(bool e) { Command c; c.type = CmdType::Loop; c.a = e; return send(c); }
 bool Engine::setStopAtSectionEnd(bool e) { Command c; c.type = CmdType::StopAtEnd; c.a = e; return send(c); }
 bool Engine::setPadEnabled(bool e) { Command c; c.type = CmdType::Pad; c.a = e; return send(c); }
+bool Engine::setTranspose(int st) { Command c; c.type = CmdType::Transpose; c.a = std::clamp(st, -12, 12); return send(c); }
+bool Engine::fadeIn(double sec) { Command c; c.type = CmdType::Fade; c.a = 1; c.value = float(std::max(0.0, sec)); return send(c); }
+bool Engine::fadeOut(double sec) { Command c; c.type = CmdType::Fade; c.a = -1; c.value = float(std::max(0.0, sec)); return send(c); }
 bool Engine::setStemGain(int s, float g) { Command c; c.type = CmdType::StemGain; c.a = s; c.value = g; return send(c); }
 bool Engine::setStemMute(int s, bool m) { Command c; c.type = CmdType::StemMute; c.a = s; c.b = m; return send(c); }
 bool Engine::setBusGain(int b, float g) { Command c; c.type = CmdType::BusGain; c.a = b; c.value = g; return send(c); }
@@ -133,8 +164,22 @@ void Engine::loadIntoMain(int index, int64_t startPos) {
     main_.active = true;
     loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
 
-    // Pad acompanha o tom da nova música.
-    pad_.setKey(main_.song->key >= 0 ? main_.song->key : 0);
+    // Tom da nova música (e o pad acompanha).
+    applyTranspose(main_.song->transpose);
+    stretchSeek_ = true;
+}
+
+int Engine::padKey() const {
+    const int key = main_.song && main_.song->key >= 0 ? main_.song->key : 0;
+    return ((key + transpose_) % 12 + 12) % 12;
+}
+
+void Engine::applyTranspose(int semitones) {
+    if (transpose_ == 0 && semitones != 0) stretchSeek_ = true;  // passa a ler adiantado: preparar
+    transpose_ = semitones;
+    // Limite de tonalidade em ~8 kHz: menos "metálico" nos agudos (sugestão do autor da biblioteca).
+    stretch_->dsp.setTransposeSemitones(float(semitones), float(8000.0 / config_.sampleRate));
+    if (main_.song) pad_.setKey(padKey());
 }
 
 void Engine::startCrossfade(int index, double seconds) {
@@ -174,11 +219,44 @@ void Engine::applyCommand(const Command& c) {
             playing_ = loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
             if (!setlist_->songs.empty()) loadIntoMain(0, 0);
             break;
-        case CmdType::Play: playing_ = song != nullptr; break;
-        case CmdType::Pause: playing_ = false; break;
+        case CmdType::Play:
+            playing_ = song != nullptr;
+            master_ = 1.0f;
+            masterStep_ = 0.0f;
+            stopAfterFade_ = false;
+            break;
+        case CmdType::Pause:
+            playing_ = false;
+            master_ = 1.0f;
+            masterStep_ = 0.0f;
+            stopAfterFade_ = false;
+            break;
+        case CmdType::Transpose:
+            if (!song) break;
+            song->transpose = c.a;
+            applyTranspose(c.a);
+            break;
+        case CmdType::Fade: {
+            if (!song) break;
+            const float frames = std::max(1.0f, c.value * float(config_.sampleRate));
+            if (c.a > 0) {
+                if (!playing_) {
+                    playing_ = true;
+                    master_ = 0.0f;
+                }
+                masterStep_ = (1.0f - master_) / frames;
+                stopAfterFade_ = false;
+            } else if (playing_) {
+                masterStep_ = -master_ / frames;
+                stopAfterFade_ = true;
+                if (master_ <= 0.0f) { playing_ = false; master_ = 1.0f; masterStep_ = 0.0f; stopAfterFade_ = false; }
+            }
+            break;
+        }
         case CmdType::Seek:
             main_.pos = std::max<int64_t>(0, c.frame);
             jumpPending_ = false;
+            stretchSeek_ = true;
             break;
         case CmdType::GoToSong:
         case CmdType::StepSong: {
@@ -223,6 +301,7 @@ void Engine::applyCommand(const Command& c) {
             if (!playing_ || at <= pos) {
                 main_.pos = target;
                 jumpPending_ = false;
+                stretchSeek_ = true;
             } else {
                 jumpPending_ = true;
                 jumpScheduledAt_ = pos;
@@ -239,7 +318,7 @@ void Engine::applyCommand(const Command& c) {
         case CmdType::StopAtEnd: stopAtSectionEnd_ = c.a != 0; break;
         case CmdType::Pad: {
             padEnabled_ = c.a != 0;
-            if (song) pad_.setKey(song->key >= 0 ? song->key : 0);
+            if (song) pad_.setKey(padKey());
             pad_.setEnabled(padEnabled_);
             break;
         }
@@ -325,25 +404,31 @@ void Engine::handleEvent(Event e) {
     }
 }
 
+bool Engine::upcomingJump(int64_t& at, int64_t& delta) const {
+    const Song* song = main_.song;
+    if (!song) return false;
+    if (jumpPending_) {
+        at = jumpAt_;
+        delta = jumpTarget_ - jumpAt_;
+        return true;
+    }
+    if (loopSection_ && main_.pos >= 0) {
+        const int s = song->sectionAt(main_.pos);
+        if (s < 0) return false;
+        at = song->sectionEnd(s);
+        delta = song->sectionStart(s) - at;
+        return true;
+    }
+    return false;
+}
+
 Engine::GuideRedirect Engine::guideRedirect() const {
     GuideRedirect r;
     const Song* song = main_.song;
     if (!song || !playing_ || main_.pos < 0) return r;
-    int64_t at = 0, target = 0, since = INT64_MIN;
-    if (jumpPending_) {
-        at = jumpAt_;
-        target = jumpTarget_;
-        since = jumpScheduledAt_;
-    } else if (loopSection_) {
-        const int s = song->sectionAt(main_.pos);
-        if (s < 0) return r;
-        at = song->sectionEnd(s);
-        target = song->sectionStart(s);
-        since = loopSetAt_;
-    } else {
-        return r;
-    }
-    if (target == at) return r;  // o destino já é a seção seguinte: a guia certa toca sozinha
+    int64_t at = 0, delta = 0;
+    if (!upcomingJump(at, delta) || delta == 0) return r;  // destino = seção seguinte: a guia certa toca sozinha
+    const int64_t since = jumpPending_ ? jumpScheduledAt_ : loopSetAt_;
     // O aviso fica nos 2 compassos antes da seção; não volta além do começo da seção atual.
     int64_t winStart = at - std::llround(2.0 * song->framesPerBar());
     const int cur = song->sectionAt(at - 1);
@@ -351,14 +436,67 @@ Engine::GuideRedirect Engine::guideRedirect() const {
     r.on = true;
     r.entry = std::max(winStart, since);
     r.at = at;
-    r.delta = target - at;
+    r.delta = delta;
     return r;
+}
+
+namespace {
+// Lê o quadro f (em quadros do motor) de um stem; false fora do áudio (silêncio).
+bool readStemFrame(const Stem& stem, int64_t f, float& l, float& r) {
+    if (f < 0 || f >= stem.numFrames()) return false;
+    if (const StemAudio* a = stem.audio.get()) {
+        const double p = double(f) * stem.rate;
+        const int64_t i0 = int64_t(p);
+        const float fr = float(p - double(i0));
+        const int64_t i1 = std::min(i0 + 1, a->frames - 1);
+        l = a->sample(i0, 0);
+        if (fr != 0.0f) l += (a->sample(i1, 0) - l) * fr;
+        r = l;
+        if (a->channels >= 2) {
+            r = a->sample(i0, 1);
+            if (fr != 0.0f) r += (a->sample(i1, 1) - r) * fr;
+        }
+    } else if (stem.numChannels == 1) {
+        l = r = stem.samples[size_t(f)];
+    } else {
+        l = stem.samples[size_t(f) * 2];
+        r = stem.samples[size_t(f) * 2 + 1];
+    }
+    return true;
+}
+bool pitched(int bus) { return bus == BusBand || bus == BusPad; }
+}  // namespace
+
+// Antes de tocar com o tom mudado (ou depois de um salto): o stretcher recebe os
+// próximos `latency` quadros a partir da posição atual, para a saída já sair alinhada.
+void Engine::primeStretcher() {
+    Stretcher& st = *stretch_;
+    std::fill(st.prime.begin(), st.prime.end(), 0.0f);
+    int64_t at = 0, delta = 0;
+    const bool jump = upcomingJump(at, delta);
+    for (const auto& stem : main_.song->stems) {
+        if (!pitched(stem.bus) || stem.muted || stem.gain == 0.0f) continue;
+        const int ch = stem.bus == BusPad ? 2 : 0;
+        for (int i = 0; i < st.latency; ++i) {
+            int64_t src = main_.pos + i;
+            if (jump && src >= at) src += delta;
+            float l, r;
+            if (!readStemFrame(stem, src, l, r)) continue;
+            st.primePtr[ch][i] += l * stem.gain;
+            st.primePtr[ch + 1][i] += r * stem.gain;
+        }
+    }
+    st.dsp.outputSeek(st.primePtr, st.latency);
 }
 
 void Engine::renderDeck(Deck& d, int offset, int n) {
     const bool meter = &d == &main_;
     const GuideRedirect redirect = meter ? guideRedirect() : GuideRedirect{};
     const int64_t xfadeLen = std::max<int64_t>(1, int64_t(config_.sampleRate * 0.005));  // 5 ms
+    // Tom mudado: banda/pad da música atual vão para o stretcher, lidos adiantados.
+    const bool shifted = meter && transpose_ != 0;
+    int64_t jumpAt = 0, jumpDelta = 0;
+    const bool jump = shifted && upcomingJump(jumpAt, jumpDelta);
     int index = -1;
     for (auto& stem : d.song->stems) {
         ++index;
@@ -367,60 +505,38 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
         stem.currentGain = target;
         if (start == 0.0f && target == 0.0f) continue;
         const int b = (stem.bus >= 0 && stem.bus < kNumBuses) ? stem.bus : BusBand;
-        float* L = bus(b, 0) + offset;
-        float* R = bus(b, 1) + offset;
+        const bool toStretch = shifted && pitched(b);
+        float* L = toStretch ? stretch_->inPtr[b == BusPad ? 2 : 0] + offset : bus(b, 0) + offset;
+        float* R = toStretch ? stretch_->inPtr[b == BusPad ? 3 : 1] + offset : bus(b, 1) + offset;
         const int64_t len = stem.numFrames();
         const float step = (target - start) / float(n);
         const bool redirected = redirect.on && stem.bus == BusGuide;
-        const StemAudio* a = stem.audio.get();
-        const float* data = stem.samples.data();
-        const int64_t last = a ? a->frames - 1 : 0;
-        // Lê o quadro f (em quadros do motor) do stem; silêncio fora do áudio.
-        auto read = [&](int64_t f, float& l, float& r) -> bool {
-            if (f < 0 || f >= len) return false;
-            if (a) {
-                const double p = double(f) * stem.rate;
-                const int64_t i0 = int64_t(p);
-                const float fr = float(p - double(i0));
-                const int64_t i1 = std::min(i0 + 1, last);
-                l = a->sample(i0, 0);
-                if (fr != 0.0f) l += (a->sample(i1, 0) - l) * fr;
-                r = l;
-                if (a->channels >= 2) {
-                    r = a->sample(i0, 1);
-                    if (fr != 0.0f) r += (a->sample(i1, 1) - r) * fr;
-                }
-            } else if (stem.numChannels == 1) {
-                l = r = data[f];
-            } else {
-                l = data[f * 2];
-                r = data[f * 2 + 1];
-            }
-            return true;
-        };
         float peak = 0.0f;
         for (int i = 0; i < n; ++i) {
             const int64_t f = d.pos + i;
-            if (!redirected && f < 0) continue;
-            if (!redirected && f >= len) break;
             float l = 0.0f, r = 0.0f;
-            if (redirected && f >= redirect.entry && f < redirect.at) {
+            if (toStretch) {
+                int64_t src = f + stretchLatency_;
+                if (jump && src >= jumpAt) src += jumpDelta;
+                if (!readStemFrame(stem, src, l, r)) continue;
+            } else if (redirected && f >= redirect.entry && f < redirect.at) {
                 // Dentro da janela: o aviso da seção de destino, com 5 ms de fade cruzado na entrada.
                 float rl = 0.0f, rr = 0.0f;
-                read(f + redirect.delta, rl, rr);
+                readStemFrame(stem, f + redirect.delta, rl, rr);
                 const int64_t into = f - redirect.entry;
                 if (into < xfadeLen) {
                     const float x = float(into + 1) / float(xfadeLen);
                     float ol = 0.0f, orr = 0.0f;
-                    read(f, ol, orr);
+                    readStemFrame(stem, f, ol, orr);
                     l = ol + (rl - ol) * x;
                     r = orr + (rr - orr) * x;
                 } else {
                     l = rl;
                     r = rr;
                 }
-            } else if (!read(f, l, r)) {
-                continue;
+            } else {
+                if (f >= len) break;
+                if (!readStemFrame(stem, f, l, r)) continue;
             }
             const float fade = std::clamp(d.fade + d.fadeStep * float(i + 1), 0.0f, 1.0f);
             const float g = (start + step * float(i + 1)) * fade;
@@ -473,6 +589,14 @@ void Engine::processBlock(float* const* outputs, int n) {
     while (commands_.pop(c)) applyCommand(c);
 
     std::fill(busBuffers_.begin(), busBuffers_.end(), 0.0f);
+    const bool shifting = playing_ && main_.song && transpose_ != 0;
+    if (shifting) {
+        for (int ch = 0; ch < Stretcher::kChannels; ++ch) std::fill(stretch_->inPtr[ch], stretch_->inPtr[ch] + n, 0.0f);
+        if (stretchSeek_) primeStretcher();
+        stretchSeek_ = false;
+    } else if (!playing_) {
+        stretchSeek_ = true;  // ao voltar a tocar, prepara de novo a partir da posição
+    }
 
     auto advance = [](Deck& d, int seg) {
         d.pos += seg;
@@ -501,6 +625,41 @@ void Engine::processBlock(float* const* outputs, int n) {
         if (out_.active) advance(out_, seg);
         done += seg;
         if (main_.pos == b.frame) handleEvent(b.event);
+    }
+    if (shifting) {
+        // Banda e pads do VS no tom novo (o stretcher devolve alinhado com o click).
+        Stretcher& st = *stretch_;
+        st.dsp.process(st.inPtr, n, st.outPtr, n);
+        for (int ch = 0; ch < 2; ++ch) {
+            float* band = bus(BusBand, ch);
+            float* pads = bus(BusPad, ch);
+            for (int i = 0; i < n; ++i) {
+                band[i] += st.outPtr[ch][i];
+                pads[i] += st.outPtr[ch + 2][i];
+            }
+        }
+    }
+    // Fade da música: tudo que veio da música (banda, pads do VS, click, guia),
+    // antes do pad do Palco entrar, que segue tocando.
+    if (masterStep_ != 0.0f || master_ != 1.0f) {
+        float m = master_;
+        for (int i = 0; i < n; ++i) {
+            m = std::clamp(m + masterStep_, 0.0f, 1.0f);
+            for (int b = 0; b < kNumBuses; ++b) {
+                bus(b, 0)[i] *= m;
+                bus(b, 1)[i] *= m;
+            }
+        }
+        master_ = m;
+        if (masterStep_ > 0.0f && master_ >= 1.0f) masterStep_ = 0.0f;
+        if (masterStep_ < 0.0f && master_ <= 0.0f) {
+            masterStep_ = 0.0f;
+            if (stopAfterFade_) {
+                playing_ = false;  // pausa onde o fade terminou; o próximo play volta com volume cheio
+                master_ = 1.0f;
+                stopAfterFade_ = false;
+            }
+        }
     }
     {
         PadParams pp;
@@ -544,6 +703,8 @@ void Engine::processBlock(float* const* outputs, int n) {
     loopPub_.store(loopSection_, std::memory_order_relaxed);
     padPub_.store(padEnabled_, std::memory_order_relaxed);
     xfadePub_.store(out_.active, std::memory_order_relaxed);
+    transposePub_.store(transpose_, std::memory_order_relaxed);
+    fadePub_.store(masterStep_ > 0.0f ? 1 : masterStep_ < 0.0f ? -1 : 0, std::memory_order_relaxed);
 }
 
 void Engine::process(float* const* outputs, int numFrames) {

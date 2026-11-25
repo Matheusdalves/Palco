@@ -57,6 +57,15 @@ public:
     bool setLoopSection(bool enabled);       // repete a seção atual até desligar
     bool setStopAtSectionEnd(bool enabled);  // para no fim da seção atual
     bool setPadEnabled(bool enabled);        // pad contínuo no tom da música atual
+    // Toca a música atual em outro tom (-12..12 semitons), sem mudar o andamento.
+    // Muda a banda e os pads do VS; click e guia ficam como estão; o pad do Palco
+    // acompanha o tom novo. Fica guardado na música (Song::transpose).
+    bool setTranspose(int semitones);
+    // Fade da música (o pad do Palco não entra: ele continua entre as músicas).
+    // fadeIn: parado, começa a tocar do zero; tocando, sobe até o volume cheio.
+    // fadeOut: desce até o silêncio e pausa no ponto em que parou.
+    bool fadeIn(double seconds);
+    bool fadeOut(double seconds);
     // Knobs do pad (qualquer thread; vale no próximo bloco). Ver PadSynth.h.
     void setPadParam(int param, float value);
     float padParam(int param) const;
@@ -78,6 +87,8 @@ public:
     bool isLoopEnabled() const { return loopPub_.load(std::memory_order_relaxed); }
     bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
     bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
+    int transpose() const { return transposePub_.load(std::memory_order_relaxed); }  // da música atual
+    int fadeState() const { return fadePub_.load(std::memory_order_relaxed); }       // 1 subindo, -1 descendo, 0 nada
     const EngineConfig& config() const { return config_; }
 
     // ---- Medidores (thread da interface) ----
@@ -112,7 +123,7 @@ private:
         bool active = false;
     };
     enum class CmdType {
-        SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad,
+        SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad, Transpose, Fade,
         StemGain, StemMute, BusGain, Route, ClearRoutes
     };
     struct Command {
@@ -139,6 +150,14 @@ private:
     // stems de guia tocam o aviso da seção de destino, e não o da seção seguinte.
     struct GuideRedirect { bool on = false; int64_t entry = 0, at = 0, delta = 0; };
     GuideRedirect guideRedirect() const;
+    // Próximo ponto onde a posição salta (pulo agendado ou volta do loop): em `at`
+    // a música passa a tocar de `at + delta`. false se não há salto agendado.
+    bool upcomingJump(int64_t& at, int64_t& delta) const;
+    // Mudança de tom: os stems de banda/pad da música atual passam por aqui.
+    struct Stretcher;
+    void applyTranspose(int semitones);
+    void primeStretcher();
+    int padKey() const;
     void renderClick(int offset, int numFrames);
     void applyDefaultRouting();
     float* bus(int b, int ch) { return busBuffers_.data() + (size_t(b) * 2 + size_t(ch)) * size_t(config_.maxBlockSize); }
@@ -168,6 +187,18 @@ private:
     std::vector<float> scratch_;     // para processInterleaved
     std::vector<float*> scratchPtrs_;
 
+    // Mudança de tom (signalsmith-stretch). Os stems de banda/pad da música atual
+    // são lidos `stretchLatency_` quadros adiantados, para sair alinhados com o click.
+    std::unique_ptr<Stretcher> stretch_;
+    int transpose_ = 0;
+    int stretchLatency_ = 0;
+    bool stretchSeek_ = true;  // precisa preparar o stretcher antes do próximo bloco tocado
+
+    // Fade da música (volume geral, menos o pad do Palco).
+    float master_ = 1.0f;
+    float masterStep_ = 0.0f;  // por quadro
+    bool stopAfterFade_ = false;
+
     // Pad sintetizado (troca de tom com fade cruzado dentro dele).
     PadSynth pad_;
     bool padEnabled_ = false;
@@ -181,6 +212,8 @@ private:
     std::atomic<bool> loopPub_{false};
     std::atomic<bool> padPub_{false};
     std::atomic<bool> xfadePub_{false};
+    std::atomic<int> transposePub_{0};
+    std::atomic<int> fadePub_{0};
     std::atomic<float> stemPeak_[kMaxMeteredStems] = {};
     std::atomic<float> busPeak_[kNumBuses] = {};
     std::unique_ptr<std::atomic<float>[]> outPeak_;
