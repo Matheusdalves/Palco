@@ -11,6 +11,7 @@
 //    alocam memória, não usam mutex e não fazem I/O.
 //  - collectGarbage() libera setlists antigas; chame da thread de interface.
 #include <atomic>
+#include <climits>
 #include <cstdint>
 #include <memory>
 
@@ -134,6 +135,10 @@ private:
     void changeSong(int index, bool keepPlaying);
     void startCrossfade(int index, double seconds);
     void renderDeck(Deck& d, int offset, int numFrames);
+    // Guia redirecionada: antes de um pulo agendado (ou da volta do loop), os
+    // stems de guia tocam o aviso da seção de destino, e não o da seção seguinte.
+    struct GuideRedirect { bool on = false; int64_t entry = 0, at = 0, delta = 0; };
+    GuideRedirect guideRedirect() const;
     void renderClick(int offset, int numFrames);
     void applyDefaultRouting();
     float* bus(int b, int ch) { return busBuffers_.data() + (size_t(b) * 2 + size_t(ch)) * size_t(config_.maxBlockSize); }
@@ -154,6 +159,8 @@ private:
     int64_t jumpAt_ = 0;
     int64_t jumpTarget_ = 0;
     int jumpSection_ = -1;
+    int64_t jumpScheduledAt_ = 0;               // posição quando o pulo foi agendado
+    int64_t loopSetAt_ = INT64_MIN;             // posição quando o loop foi ligado (até a 1ª volta)
     std::vector<float> matrix_;  // [bus][canal][saída]
     float busGain_[kNumBuses];
     float busGainCurrent_[kNumBuses];

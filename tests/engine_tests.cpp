@@ -132,6 +132,48 @@ static void test_jump_at_section_end_and_immediate() {
     CHECK(rig.out[0][0] == 0.0f);
 }
 
+// Antes de um pulo agendado, a guia toca o aviso da seção de destino (os 2
+// compassos antes dela), e não o aviso da seção que viria a seguir.
+static void test_guide_announces_jump_target() {
+    Rig rig(4);
+    rig.engine.setSong(rampSong(16, BusGuide));
+    rig.engine.play();
+    rig.run(100000);
+    rig.engine.jumpToSection(2, Quantize::SectionEnd);  // fim de A = 384000; C começa em 768000
+    rig.run(300000);                                     // frames 100000..399999
+    const auto& g = rig.out[3];
+    CHECK(g[150000 - 100000] == 150000.0f);              // antes da janela de 2 compassos: guia normal
+    CHECK(g[300000 - 100000] == float(300000 + 384000)); // na janela: o trecho antes da seção C
+    CHECK(g[383999 - 100000] == float(767999));
+    CHECK(g[384000 - 100000] == 768000.0f);              // depois do pulo segue sem emenda
+    CHECK(g[399999 - 100000] == 783999.0f);
+    // Fade cruzado curto na entrada da janela (192000): sem degrau de uma vez.
+    CHECK(g[192000 - 100000] < float(192000 + 384000));
+    CHECK(g[192000 - 100000 + 240] == float(192000 + 240 + 384000));
+}
+
+static void test_guide_announces_loop_restart() {
+    Rig rig(4);
+    rig.engine.setSong(rampSong(16, BusGuide));
+    rig.engine.play();
+    rig.run(400000);                    // dentro de B (384000..767999)
+    rig.engine.setLoopSection(true);
+    rig.run(400000);                    // frames 400000..799999
+    const auto& g = rig.out[3];
+    CHECK(g[500000 - 400000] == 500000.0f);              // antes da janela
+    CHECK(g[700000 - 400000] == float(700000 - 384000)); // na janela: o aviso do começo de B
+    CHECK(g[768000 - 400000] == 384000.0f);              // voltou ao começo de B
+}
+
+static void test_guide_unchanged_when_target_is_next() {
+    Rig rig(4);
+    rig.engine.setSong(rampSong(16, BusGuide));
+    rig.engine.play();
+    rig.run(100000);
+    rig.engine.jumpToSection(1, Quantize::SectionEnd);  // B já é a seguinte
+    rig.run(300000);
+    CHECK(rig.out[3][300000 - 100000] == 300000.0f);
+}
 static void test_loop_section() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
@@ -450,6 +492,9 @@ int main() {
         {"click nos tempos com acento", test_click_on_beats_with_accent},
         {"salto quantizado no próximo compasso", test_jump_next_bar_lands_on_bar_line},
         {"salto no fim da seção e imediato", test_jump_at_section_end_and_immediate},
+        {"guia avisa a seção escolhida", test_guide_announces_jump_target},
+        {"guia avisa a volta do loop", test_guide_announces_loop_restart},
+        {"guia normal quando o destino é a seguinte", test_guide_unchanged_when_target_is_next},
         {"loop de seção", test_loop_section},
         {"parar no fim da seção", test_stop_at_section_end},
         {"tamanho de buffer não altera o áudio", test_block_size_does_not_change_output},

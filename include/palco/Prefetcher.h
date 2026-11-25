@@ -4,7 +4,8 @@
 // Os WAV são lidos direto do disco (memória mapeada). Se a thread de áudio
 // tocar um pedaço que ainda não foi lido, ela teria de esperar o disco e o som
 // falharia. Esta thread lê antes: os próximos segundos da música atual, o
-// começo da próxima música e o começo de cada seção (para pulos sem falha).
+// começo da próxima música e o começo de cada seção (para pulos sem falha);
+// na guia, também os 2 compassos antes de cada seção (o aviso tocado antes do pulo).
 // Também devolve ao sistema o que já tocou (mais de 10 s atrás) e a música
 // anterior depois da transição, para a memória não crescer durante o culto.
 #include <atomic>
@@ -26,8 +27,13 @@ public:
     void setSongs(const std::vector<const Song*>& songs);
 
 private:
-    struct StemRef { std::shared_ptr<const StemAudio> audio; double rate; };
-    struct SongRef { std::vector<StemRef> stems; std::vector<int64_t> sectionStarts; double sampleRate; };
+    struct StemRef { std::shared_ptr<const StemAudio> audio; double rate; bool guide; };
+    struct SongRef {
+        std::vector<StemRef> stems;
+        std::vector<int64_t> sectionStarts;
+        double sampleRate;
+        int64_t guideLead;  // guia: os 2 compassos antes de cada seção (o aviso, tocado antes de um pulo)
+    };
     void run();
     static void touch(const StemAudio& a, int64_t fromFrame, int64_t toFrame);
     // Libera [from, to) em quadros do motor, sem mexer no começo das seções.
