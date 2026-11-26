@@ -2236,7 +2236,7 @@ void TesterApp::drawLive() {
         return;
     }
     Entry& e = songs_[size_t(cur)];
-    ImGui::BeginChild("timeline", ImVec2(0, 152 * S), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild("timeline", ImVec2(0, 186 * S), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     drawTimeline(e);
     ImGui::EndChild();
     drawMixer(e);
@@ -2470,7 +2470,7 @@ void TesterApp::drawTimeline(Entry& e) {
 
     ImGui::Dummy(ImVec2(0, 2 * S));
     const float w = ImGui::GetContentRegionAvail().x;
-    const float chipH = 28 * S, rulerH = 16 * S;
+    const float chipH = 0.0f, rulerH = 16 * S;  // sem a fileira de chips: a onda usa a altura toda
     const float h = std::max(70.0f * S, ImGui::GetContentRegionAvail().y - 2 * S);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("tl", ImVec2(w, h));
@@ -2478,7 +2478,7 @@ void TesterApp::drawTimeline(Entry& e) {
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
     const double len = double(std::max<int64_t>(1, s.lengthFrames));
     auto X = [&](double f) { return p.x + float(std::clamp(f / len, 0.0, 1.0)) * w; };
-    const ImVec2 b0(p.x, p.y + chipH + 6 * S), b1(p.x + w, p.y + h - rulerH);
+    const ImVec2 b0(p.x, p.y + chipH), b1(p.x + w, p.y + h - rulerH);
     dl->AddRectFilled(b0, b1, col(0.06f, 0.072f, 0.09f), 8 * S);
 
     // seções: já tocadas a 45%, a atual com contorno branco a 80%, a agendada com contorno verde-água piscando
@@ -2507,27 +2507,6 @@ void TesterApp::drawTimeline(Entry& e) {
             dl->AddRectFilled(ImVec2(x0, b0.y), ImVec2(x1, b1.y), col(mix(kBg, c, on ? 0.30f : 0.20f)), 6 * S, fl);
             if (i > 0) dl->AddLine(ImVec2(x0, b0.y), ImVec2(x0, b1.y), col(1, 1, 1, 0.10f), 1.0f);  // separador fino
         }
-        // chip cheio na cor da seção; já tocada a 35%; a atual com contorno interno branco
-        const ImVec2 ka(x0 + 1, p.y), kb(x1 - 1, p.y + chipH);
-        dl->AddRectFilled(ka, kb, col(c, fade), 6 * S);
-        if (on) dl->AddRect(ka + ImVec2(1.5f * S, 1.5f * S), kb - ImVec2(1.5f * S, 1.5f * S), col(1, 1, 1, 0.95f), 5 * S, 0, 2.5f * S);
-        if (i == pendingSec_ || i == engine_->pendingSection()) {  // pulo agendado: contorno verde-água afastado 2 px, piscando
-            const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
-            dl->AddRect(ka - ImVec2(3 * S, 3 * S), kb + ImVec2(3 * S, 3 * S), col(kAccent, 0.45f + 0.55f * pulse), 8 * S, 0, 2 * S);
-        }
-        // nome inteiro, abreviado ou só as primeiras letras (nunca cortado no meio)
-        const float room = (x1 - x0) - 14 * S;
-        const std::string shown = room > 4 * S ? fitSectionName(sec.name, room, lf) : std::string();
-        if (!shown.empty()) {
-            const float ty = p.y + (chipH - FS(lf)) / 2 - 1 * S;
-            const float tw = textSize(lf, shown.c_str()).x;
-            const float tx = room < 40 * S ? std::floor((x0 + x1 - tw) / 2) : x0 + 8 * S;
-            text(dl, lf, ImVec2(tx, ty), alpha(kDarkText, done ? 0.75f : 1.0f), shown.c_str());  // texto escuro sobre a cor
-            std::snprintf(tag, sizeof tag, "%d comp.", sec.lengthBars);
-            const ImVec2 ls = textSize(lf, tag);
-            if (x1 - x0 > tw + ls.x + 40 * S)
-                text(dl, lf, ImVec2(x1 - ls.x - 10 * S, ty), alpha(kDarkText, 0.55f), tag);
-        }
     }
 
     // forma de onda espelhada em cinza-claro (#D9DEE4 a 85%), na altura toda; o trecho tocado a 55%
@@ -2548,21 +2527,33 @@ void TesterApp::drawTimeline(Entry& e) {
     int badgeHover = -1;
     {
         const int pend = engine_->pendingSection();
-        const float r = 7.5f * S;  // selo de 15 px: a faixa da onda é baixa, então ele fica discreto
-        ImFont* bf = uiFonts().tinyBold ? uiFonts().tinyBold : uiFonts().label;
+        const float r = 10 * S;  // selo de ~20 px
+        ImFont* bf = uiFonts().label;
         const ImVec2 m = ImGui::GetMousePos();
         for (int i = 0; i < nSec; ++i) {
             const float x0 = secX0[size_t(i)], x1 = secX1[size_t(i)];
-            if (x1 - x0 < 30 * S) continue;  // seção estreita demais: só o chip de cima
             const ImVec4 c = lighten(secCol[size_t(i)], 0.15f);
             const bool sched = i == pendingSec_ || i == pend;
+            const bool on = i == curSec;
             const std::string code = sectionCode(s.sections[size_t(i)].name);
             const float tw = textSize(bf, code.c_str()).x;
-            const float bwid = std::max(2 * r, tw + 8 * S);  // vira pílula se a sigla for comprida
-            const ImVec2 ba(x0 + 4 * S, b0.y + 3 * S), bb(ba.x + bwid, ba.y + 2 * r);
-            dl->AddRectFilled(ba, bb, col(sched ? kAccent : ImVec4(0.043f, 0.055f, 0.071f, 0.92f)), r);
-            if (!sched) dl->AddRect(ba, bb, col(c), r, 0, 1.5f * S);
-            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 0.5f * S), sched ? kDarkText : c, code.c_str());
+            const float bwid = std::max(2 * r, tw + 10 * S);  // vira pílula se a sigla for comprida
+            const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
+            if (x1 - x0 < bwid + 6 * S) {
+                // não cabe o selo: só um ponto na cor da seção (o nome aparece na dica)
+                const ImVec2 dc((x0 + x1) / 2, b0.y + 4 * S + r);
+                dl->AddCircleFilled(dc, 3.5f * S, col(sched ? kAccent : c), 12);
+                if (sched) dl->AddCircle(dc, 6 * S, col(kAccent, 0.4f + 0.6f * pulse), 16, 1.5f * S);
+                if (m.x >= x0 && m.x < x1 && m.y >= b0.y && m.y <= b0.y + 2 * r + 8 * S) badgeHover = i;
+                continue;
+            }
+            const ImVec2 ba(x0 + 4 * S, b0.y + 4 * S), bb(ba.x + bwid, ba.y + 2 * r);
+            // atual: selo cheio na cor da seção; agendada: verde-água (contorno piscando); demais: contorno na cor
+            const ImVec4 fill = sched ? kAccent : on ? c : ImVec4(0.043f, 0.055f, 0.071f, 0.92f);
+            dl->AddRectFilled(ba, bb, col(fill), r);
+            if (sched) dl->AddRect(ba - ImVec2(2 * S, 2 * S), bb + ImVec2(2 * S, 2 * S), col(kAccent, 0.4f + 0.6f * pulse), r + 2 * S, 0, 1.5f * S);
+            else if (!on) dl->AddRect(ba, bb, col(c), r, 0, 1.5f * S);
+            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 1 * S), sched || on ? kDarkText : c, code.c_str());
             if (m.x >= ba.x && m.x <= bb.x && m.y >= ba.y && m.y <= bb.y) badgeHover = i;
             if (i == curSec && engine_->isLoopEnabled() && x1 - x0 > bwid + 2 * r + 16 * S) {
                 const ImVec2 lc(x1 - 5 * S - r, ba.y + r);
@@ -2600,11 +2591,13 @@ void TesterApp::drawTimeline(Entry& e) {
     const std::string now = fmtTime(pos / s.sampleRate);
     const ImVec2 ns = textSize(uiFonts().label, now.c_str());
     const float nx = std::clamp(xp + 10 * S, b0.x + 4 * S, b1.x - ns.x - 18 * S);
-    dl->AddRectFilled(ImVec2(nx, b0.y + 6 * S), ImVec2(nx + ns.x + 12 * S, b0.y + 6 * S + ns.y + 6 * S), col(0, 0, 0, 0.55f), 6 * S);
-    text(dl, uiFonts().label, ImVec2(nx + 6 * S, b0.y + 9 * S), kText, now.c_str());
+    // tempo do cursor e duração embaixo da faixa (o topo fica para os selos)
+    const float ty = b1.y - ns.y - 9 * S;
+    dl->AddRectFilled(ImVec2(nx, ty - 3 * S), ImVec2(nx + ns.x + 12 * S, ty + ns.y + 3 * S), col(0, 0, 0, 0.55f), 6 * S);
+    text(dl, uiFonts().label, ImVec2(nx + 6 * S, ty), kText, now.c_str());
     const std::string total = fmtTime(len / s.sampleRate);
     const ImVec2 tsz = textSize(uiFonts().label, total.c_str());
-    text(dl, uiFonts().label, ImVec2(b1.x - tsz.x - 8 * S, b0.y + 9 * S), kMuted, total.c_str());
+    text(dl, uiFonts().label, ImVec2(b1.x - tsz.x - 8 * S, ty), kMuted, total.c_str());
 
     // Interação:
     //  - clique na etiqueta: pula para a seção (no momento escolhido) e ela pisca até o pulo acontecer;
@@ -2620,7 +2613,7 @@ void TesterApp::drawTimeline(Entry& e) {
     int border = -1;  // índice da seção cuja borda esquerda está sob o mouse
     for (int i = 1; i < int(s.sections.size()); ++i)
         if (std::fabs(m.x - X(double(s.barToFrame(s.sections[size_t(i)].startBar)))) < 5 * S) border = i;
-    const bool inChips = m.y < p.y + chipH + 6 * S;
+    const bool inChips = m.y < b0.y + 2 * 10 * S + 8 * S;  // faixa dos selos, no topo da onda
     const int cur = engine_->currentSong();
     const int cursorBar = fpb > 0 ? int(std::floor((pos - double(s.gridOffset)) / fpb)) + 1 : 1;
 
@@ -2672,7 +2665,7 @@ void TesterApp::drawTimeline(Entry& e) {
             engine_->seek(int64_t(fAt));
         }
     }
-    if (hov && inChips && secAt >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    if (hov && (inChips || badgeHover >= 0) && secAt >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         secMenu_ = secAt;
         std::snprintf(secName_, sizeof secName_, "%s", s.sections[size_t(secAt)].name.c_str());
         ImGui::OpenPopup("rename");
@@ -2925,8 +2918,8 @@ void TesterApp::drawMixer(Entry& e) {
     const bool anySolo = std::find(e.stemSolo.begin(), e.stemSolo.end(), true) != e.stemSolo.end();
     char head[64];
     std::snprintf(head, sizeof head, "Faixas  ·  %d", n);
-    caps(head);
-    if (anySolo) {
+    if (anySolo) {  // a linha de título só aparece com solo ligado (sobra altura para os faders)
+        caps(head);
         ImGui::SameLine(0, 16 * S);
         ImGui::PushFont(F(uiFonts().label));
         ImGui::TextColored(kBlue, "solo ligado");
@@ -3049,7 +3042,6 @@ void TesterApp::drawMixer(Entry& e) {
     ImGui::SameLine(0, gap);
 
     ImGui::BeginChild("buses", ImVec2(0, h), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
-    caps("Mixer");
     {
         // título "Gerais" no mesmo estilo dos grupos, para as tiras ficarem alinhadas com as faixas
         const ImVec2 tp = ImGui::GetCursorScreenPos();
