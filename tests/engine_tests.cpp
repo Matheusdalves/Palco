@@ -393,6 +393,59 @@ static void test_device_with_fewer_channels_never_leaks_click() {
     Engine::mapToDevice(src.data(), 4, wide.data(), 6, 512);
     CHECK(wide[4] == 0.0f && wide[5] == 0.0f);
 }
+static void test_stop_returns_to_start_and_seek_while_stopped() {
+    Rig rig(2);
+    rig.engine.setSong(rampSong());
+    rig.engine.play();
+    rig.run(100000);
+    rig.engine.pause();  // parar
+    rig.run(512);
+    CHECK(!rig.engine.isPlaying());
+    CHECK(rig.engine.positionFrames() == 0);  // voltou ao início
+    rig.engine.seek(200000);                  // parado, escolhe outro ponto
+    rig.engine.play();
+    rig.run(10);
+    CHECK(rig.out[0][0] == 200000.0f);        // e o Play começa dali
+}
+
+static void test_cancel_jump_plays_linear() {
+    Rig rig(2);
+    rig.engine.setSong(rampSong());
+    rig.engine.play();
+    rig.run(100000);
+    rig.engine.jumpToSection(2, Quantize::SectionEnd);  // agenda C (768000) no fim de A (384000)
+    rig.run(1000);
+    rig.engine.cancelJump();
+    rig.run(300000);  // passa pelo fim de A
+    CHECK(rig.engine.positionFrames() == 401000);  // seguiu linear, sem pular
+    CHECK(rig.out[0][282999] == 383999.0f && rig.out[0][283000] == 384000.0f);  // (o trecho começa em 101000)
+}
+
+static void test_cancel_inside_guide_preroll_is_smooth() {
+    // Guia com senoide: o aviso redirecionado (lido do destino) e o normal têm fases diferentes.
+    Rig rig(4);
+    auto song = rampSong(16, BusGuide);
+    for (size_t i = 0; i < song->stems[0].samples.size(); ++i)
+        song->stems[0].samples[i] = 0.5f * float(std::sin(2 * kPiTest * 440.0 * double(i) / kSr));
+    std::vector<float> ref = song->stems[0].samples;
+    rig.engine.setSong(std::move(song));
+    rig.engine.play();
+    rig.run(100000);
+    rig.engine.jumpToSection(2, Quantize::SectionEnd);  // janela do aviso: 192000..384000
+    rig.run(150000);                                    // agora em 250000, dentro da janela
+    rig.engine.cancelJump();
+    rig.run(2000);
+    float maxStep = 0.0f;
+    float prev = rig.out[3][0];
+    for (size_t i = 1; i < 2000; ++i) {
+        maxStep = std::max(maxStep, std::fabs(rig.out[3][i] - prev));
+        prev = rig.out[3][i];
+    }
+    CHECK(maxStep < 0.06f);  // sem estalo (a senoide sozinha varia até ~0,03 por amostra)
+    // depois dos 5 ms, a guia é o áudio normal da posição
+    CHECK(std::fabs(rig.out[3][1000] - ref[size_t(250000 + 1000)]) < 1e-5f);
+}
+
 static void test_loop_section() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
@@ -734,6 +787,9 @@ int main() {
         {"fade só da música; click e guia seguem", test_fade_only_music_click_and_guide_continue},
         {"tom do pad à mão ou seguindo a música", test_pad_key_override},
         {"saída por grupo sem vazamento", test_group_routing_no_leak},
+        {"cancelar o pulo: segue linear", test_cancel_jump_plays_linear},
+        {"parar volta ao início; parado, posiciona", test_stop_returns_to_start_and_seek_while_stopped},
+        {"cancelar dentro do aviso da guia: sem estalo", test_cancel_inside_guide_preroll_is_smooth},
         {"fim da última música volta ao início", test_end_of_last_song_returns_to_start},
         {"placa com menos canais: click não vaza", test_device_with_fewer_channels_never_leaks_click},
         {"grupo segue a Banda por padrão", test_group_follows_band_by_default},
