@@ -106,6 +106,26 @@ private:
     double captureAt_ = 0;
     std::atomic<bool> silentOut_{false};
     void runCapture();
+    // Arranjos: editor (no lugar do mixer), itens em edição, desfazer/refazer.
+    bool editArr_ = false;
+    int editSong_ = -1;
+    std::string editName_;  // arranjo em edição ("" = Original, somente leitura)
+    std::vector<palco::ArrangementItem> editItems_;
+    std::vector<std::vector<palco::ArrangementItem>> undo_, redo_;
+    bool editDirty_ = false;
+    int editSel_ = -1;
+    int dragItem_ = -1;
+    bool viewOriginal_ = false;  // Ao vivo: ver o áudio original em vez do arranjo ativo
+    char arrNameBuf_[96] = {};
+    std::string unsavedNew_;     // cópia do Original criada agora e ainda não salva
+    std::vector<int> timelineOrder(const Entry& e) const;
+    void drawArrangedLane(Entry& e, const std::vector<int>& order);
+    bool saveArrangements(Entry& e, std::string& err);
+    void openArrangementEditor(Entry& e);
+    void loadEditItems(const Entry& e);
+    void beginEdit(Entry& e);
+    void closeArrangementEditor(Entry& e);
+    void drawArrangementEditor(Entry& e);
     int pendingSec_ = -1, pendingSong_ = -1;  // pulo de seção agendado (pisca até acontecer)
     double pendingAt_ = 0;
     int secMenu_ = -1;     // seção do menu/renomear

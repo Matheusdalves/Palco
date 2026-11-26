@@ -1785,18 +1785,54 @@ void TesterApp::runCapture() {
         return -1;
     };
     const double now = ImGui::GetTime();
+    // 4ª parte "arranjo" ou "editor": usa o arranjo de exemplo "Teste" (criado e gravado se não existir)
+    const bool wantArr = part.size() > 3 && (part[3] == "arranjo" || part[3] == "editor");
     if (captureStage_ == 0) {
+        if (wantArr) {
+            Entry& ce = songs_[size_t(song)];
+            palco::Song& cs = *ce.master;
+            if (!cs.findArrangement("Teste")) {
+                std::vector<palco::ArrangementItem> items;
+                for (const char* key : {"intro", "verso 1", "verso 2", "pr", "refr", "refr", "ponte", "refr", "final"}) {
+                    int found = -1;
+                    for (int i = 0; i < int(cs.sections.size()); ++i)
+                        if (lower(cs.sections[size_t(i)].name).rfind(key, 0) == 0) {
+                            const bool used = std::any_of(items.begin(), items.end(), [&](const palco::ArrangementItem& it) { return it.section == i; });
+                            if (found < 0) found = i;
+                            if (!used) { found = i; break; }
+                        }
+                    if (found >= 0) items.push_back({found, ""});
+                }
+                cs.arrangements.push_back({"Teste", items, 0});
+                // só em memória, para a captura: o .palco dele não é alterado
+            }
+            if (part[3] == "arranjo") {  // só nesta captura: toca o "Teste" (não grava como ativo)
+                cs.activeArrangement = "Teste";
+                cs.applyArrangement();
+                pushSetlist();  // só em memória: nada disso é gravado no .palco
+            } else {
+                engine_->goToSong(song);
+                openArrangementEditor(ce);
+                editSong_ = song;
+                editName_ = "Teste";
+                loadEditItems(ce);
+                editSel_ = 3;
+                captureStage_ = 3;
+                return;
+            }
+        }
         engine_->goToSong(song);
         captureStage_ = 1;
         captureAt_ = now;
     } else if (captureStage_ == 1 && now - captureAt_ > 0.6) {
         const int sec = findSec(part[1]);
-        if (sec >= 0) engine_->seek(s.sectionStart(sec) + int64_t(s.framesPerBar() * 1.5));
+        if (wantArr) engine_->seekItem(4, s.sectionStart(s.findArrangement("Teste")->items[4].section) + int64_t(s.framesPerBar() * 1.5));
+        else if (sec >= 0) engine_->seek(s.sectionStart(sec) + int64_t(s.framesPerBar() * 1.5));
         engine_->play();
         captureStage_ = 2;
         captureAt_ = now;
     } else if (captureStage_ == 2 && now - captureAt_ > 0.8) {
-        const int target = findSec(part[2]);
+        const int target = wantArr ? 6 : findSec(part[2]);  // arranjo: pula para o 7º item
         if (target >= 0) {
             engine_->jumpToSection(target, Quantize(quantize_));
             pendingSec_ = target;
@@ -2078,6 +2114,9 @@ void TesterApp::drawHeader() {
         } else if (engine_->isLoopEnabled() && hasSec) {
             next = curSec;
             lab = "repete";
+        } else if (!s->order.empty()) {  // arranjo: o próximo item
+            const int k = engine_->currentItem() + 1;
+            if (k < int(s->order.size())) next = s->order[size_t(k)];
         } else if (hasSec && curSec + 1 < ns) {
             next = curSec + 1;
         } else if (!hasSec) {  // antes da primeira seção (ou num buraco): a próxima que começa depois do cursor
@@ -2438,10 +2477,12 @@ void TesterApp::drawLive() {
         return;
     }
     Entry& e = songs_[size_t(cur)];
+    if (editArr_ && editSong_ != cur) closeArrangementEditor(songs_[size_t(std::clamp(editSong_, 0, int(songs_.size()) - 1))]);
     ImGui::BeginChild("timeline", ImVec2(0, 186 * S), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     drawTimeline(e);
     ImGui::EndChild();
-    drawMixer(e);
+    if (editArr_) drawArrangementEditor(e);  // editor de arranjo no lugar do mixer
+    else drawMixer(e);
 }
 
 void TesterApp::drawSongStrip() {
@@ -2658,6 +2699,34 @@ void TesterApp::drawTimeline(Entry& e) {
     inlineChip(tag, kMuted);
     ImGui::SameLine(0, 6 * S);
     inlineChip(s.generateClick ? "Click do app" : "Click do VS", busColor(palco::BusClick));
+    // Arranjo: "Editar" (só parado) e, com um arranjo em uso, o nome dele e "ver original"
+    {
+        const bool playingNow = engine_ && engine_->isPlaying();
+        ImGui::SameLine(0, 14 * S);
+        const ImVec2 bp = ImGui::GetCursorScreenPos() - ImVec2(0, 3 * S);
+        ImGui::SetCursorScreenPos(bp);
+        ImGui::BeginDisabled(playingNow && !editArr_);
+        if (button(editArr_ ? "Fechar editor" : "Editar arranjo", editArr_ ? BtnPrimary : BtnSecondary, ImVec2(0, 28 * S),
+                   playingNow ? "Pare a música para editar" : "Mudar a ordem das seções, duplicar, excluir… (o Original não muda)")) {
+            if (editArr_) closeArrangementEditor(e);
+            else {
+                openArrangementEditor(e);
+                editSong_ = engine_ ? engine_->currentSong() : -1;
+            }
+        }
+        ImGui::EndDisabled();
+        if (!editArr_ && !s.activeArrangement.empty()) {
+            ImGui::SameLine(0, 8 * S);
+            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, bp.y + 3 * S));
+            std::snprintf(tag, sizeof tag, "Arranjo: %s", s.activeArrangement.c_str());
+            inlineChip(tag, kAccent);
+            ImGui::SameLine(0, 6 * S);
+            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, bp.y));
+            if (button(viewOriginal_ ? "Ver arranjo" : "Ver original", BtnSecondary, ImVec2(0, 28 * S),
+                       viewOriginal_ ? "Mostrar a ordem do arranjo" : "Mostrar o áudio na ordem original (só a visão; toca o arranjo)"))
+                viewOriginal_ = !viewOriginal_;
+        }
+    }
     const float comboW = 180 * S;
     const float labelW = textSize(uiFonts().label, "Ao pular de seção").x;
     ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - comboW - labelW - 10 * S);
@@ -2671,6 +2740,10 @@ void TesterApp::drawTimeline(Entry& e) {
     }
 
     ImGui::Dummy(ImVec2(0, 2 * S));
+    if (const std::vector<int> arrOrder = timelineOrder(e); !arrOrder.empty()) {  // arranjo: itens em sequência
+        drawArrangedLane(e, arrOrder);
+        return;
+    }
     const float w = ImGui::GetContentRegionAvail().x;
     const float chipH = 0.0f, rulerH = 16 * S;  // sem a fileira de chips: a onda usa a altura toda
     const float h = std::max(70.0f * S, ImGui::GetContentRegionAvail().y - 2 * S);
@@ -3334,6 +3407,681 @@ void TesterApp::drawMixer(Entry& e) {
     ImGui::SameLine(0, sg);
     if (faderStrip("master", "Master", kAccent, &masterDb_, nullptr, nullptr, masterStrip, bh, faderIsOff(masterDb_), &masterMeter_, &masterMeterR_))
         applyBusGains();
+    ImGui::EndChild();
+}
+
+// ---------- Arranjos ----------
+
+// Ordem mostrada na linha do tempo: a do editor (prévia), a do arranjo ativo, ou vazia
+// (Original/"ver original": a linha do tempo linear de sempre).
+std::vector<int> TesterApp::timelineOrder(const Entry& e) const {
+    std::vector<int> o;
+    if (editArr_) {
+        for (const auto& it : editItems_) o.push_back(it.section);
+        if (editName_.empty() && !editDirty_) o.clear();  // Original sem mudanças: linear
+        return o;
+    }
+    if (viewOriginal_) return o;
+    return e.master->order;
+}
+
+namespace {
+struct ArrSeg {
+    int item;        // índice no arranjo (-1 = contagem antes do 1º item)
+    int section;     // seção do original (-1 = trecho antes da 1ª seção)
+    int64_t a, b;    // trecho do áudio
+    int64_t v;       // início na linha do tempo do arranjo
+};
+// Segmentos do arranjo na ordem em que tocam (mesma regra da contagem do motor).
+std::vector<ArrSeg> arrangementSegs(const palco::Song& s, const std::vector<int>& order, int64_t& total) {
+    std::vector<ArrSeg> segs;
+    total = 0;
+    if (order.empty() || s.sections.empty()) return segs;
+    int64_t pre = s.sectionStart(0);
+    int preSec = -1;
+    std::string n0 = s.sections[0].name;
+    for (char& ch : n0) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    if (n0.rfind("contagem", 0) == 0 && order[0] != 0) {
+        pre = s.sectionEnd(0);
+        preSec = 0;
+    }
+    if (pre > 0) {
+        segs.push_back({-1, preSec, 0, pre, 0});
+        total = pre;
+    }
+    for (int k = 0; k < int(order.size()); ++k) {
+        const int sec = order[size_t(k)];
+        if (sec < 0 || sec >= int(s.sections.size())) continue;
+        segs.push_back({k, sec, s.sectionStart(sec), s.sectionEnd(sec), total});
+        total += s.sectionEnd(sec) - s.sectionStart(sec);
+    }
+    return segs;
+}
+}  // namespace
+
+// Linha do tempo de um arranjo: os itens em sequência (posição virtual), cada um com a
+// cor da sua seção e um selo. Tocando, só os selos pulam (para aquele item); parado, a onda
+// posiciona. No editor, clicar seleciona o item.
+void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
+    const float S = ui();
+    const palco::Song& s = *e.master;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float w = ImGui::GetContentRegionAvail().x;
+    const float rulerH = 16 * S;
+    const float h = std::max(70.0f * S, ImGui::GetContentRegionAvail().y - 2 * S);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("tlarr", ImVec2(w, h));
+    const bool hov = ImGui::IsItemHovered();
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    int64_t total = 0;
+    const std::vector<ArrSeg> segs = arrangementSegs(s, order, total);
+    if (total <= 0) return;
+    auto X = [&](double v) { return p.x + float(std::clamp(v / double(total), 0.0, 1.0)) * w; };
+    const ImVec2 b0(p.x, p.y), b1(p.x + w, p.y + h - rulerH);
+    dl->AddRectFilled(b0, b1, col(0.06f, 0.072f, 0.09f), 8 * S);
+    const bool playing = engine_->isPlaying();
+    const bool live = !editArr_;  // no editor, a faixa é só a prévia do que está sendo editado
+    // posição do cursor no arranjo
+    const int64_t pos = std::max<int64_t>(0, engine_->positionFrames());
+    const int itemNow = live ? engine_->currentItem() : -2;
+    double vpos = 0;
+    int curSeg = -1;
+    for (size_t i = 0; i < segs.size(); ++i)
+        if (segs[i].item == itemNow) {
+            curSeg = int(i);
+            vpos = double(segs[i].v) + double(std::clamp(pos, segs[i].a, segs[i].b) - segs[i].a);
+        }
+    if (curSeg < 0 && live && !segs.empty() && pos < segs[0].b) vpos = double(pos);  // contagem
+    const float xp = X(vpos);
+    const int pendItem = live ? engine_->pendingItem() : -1;
+    // fundos, separadores e onda
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const ArrSeg& g = segs[i];
+        const float x0 = X(double(g.v)), x1 = X(double(g.v + (g.b - g.a)));
+        const ImVec4 c = g.section >= 0 ? sectionColor(s.sections[size_t(g.section)].name) : kMuted;
+        const bool on = int(i) == curSeg || (!live && g.item == editSel_);
+        dl->AddRectFilled(ImVec2(x0, b0.y), ImVec2(x1, b1.y), col(mix(kBg, c, on ? 0.30f : 0.20f)), 0);
+        if (i > 0) dl->AddLine(ImVec2(x0, b0.y), ImVec2(x0, b1.y), col(1, 1, 1, 0.12f), 1.0f);
+    }
+    const float mid = (b0.y + b1.y) / 2, amp = (b1.y - b0.y) * 0.47f;
+    const ImVec4 waveCol(0.851f, 0.871f, 0.894f, 0.85f);
+    if (!e.overview.empty() && s.lengthFrames > 0) {
+        const int n = int(e.overview.size());
+        size_t si = 0;
+        for (float x = p.x + 1 * S; x < p.x + w - 1 * S; x += 2 * S) {
+            const double v = double(x - p.x) / w * double(total);
+            while (si + 1 < segs.size() && double(segs[si].v + (segs[si].b - segs[si].a)) <= v) ++si;
+            const int64_t real = segs[si].a + int64_t(v - double(segs[si].v));
+            const int k = std::clamp(int(double(real) / double(s.lengthFrames) * n), 0, n - 1);
+            const float a = std::max(0.75f * S, e.overview[size_t(k)] * amp);
+            dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + 1.4f * S, mid + a), col(waveCol, waveCol.w * (x <= xp && live ? 0.55f : 1.0f)));
+        }
+    }
+    // selos (um por item; ponto se não couber)
+    int badgeHover = -1;
+    {
+        const float r = 10 * S;
+        ImFont* bf = uiFonts().label;
+        const ImVec2 m = ImGui::GetMousePos();
+        for (size_t i = 0; i < segs.size(); ++i) {
+            const ArrSeg& g = segs[i];
+            if (g.item < 0) continue;
+            const float x0 = X(double(g.v)), x1 = X(double(g.v + (g.b - g.a)));
+            const ImVec4 c = lighten(sectionColor(s.sections[size_t(g.section)].name), 0.15f);
+            const bool sched = g.item == pendItem;
+            const bool on = int(i) == curSeg || (!live && g.item == editSel_);
+            const std::string code = sectionCode(s.sections[size_t(g.section)].name);
+            const float bwid = std::max(2 * r, textSize(bf, code.c_str()).x + 10 * S);
+            const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
+            if (x1 - x0 < bwid + 6 * S) {
+                const ImVec2 dc((x0 + x1) / 2, b0.y + 4 * S + r);
+                dl->AddCircleFilled(dc, 3.5f * S, col(sched ? kAccent : c), 12);
+                if (m.x >= x0 && m.x < x1 && m.y >= b0.y && m.y <= b0.y + 2 * r + 8 * S) badgeHover = int(i);
+                continue;
+            }
+            const ImVec2 ba(x0 + 4 * S, b0.y + 4 * S), bb(ba.x + bwid, ba.y + 2 * r);
+            dl->AddRectFilled(ba, bb, col(sched ? kAccent : on ? c : ImVec4(0.043f, 0.055f, 0.071f, 0.92f)), r);
+            if (sched) dl->AddRect(ba - ImVec2(2 * S, 2 * S), bb + ImVec2(2 * S, 2 * S), col(kAccent, 0.4f + 0.6f * pulse), r + 2 * S, 0, 1.5f * S);
+            else if (!on) dl->AddRect(ba, bb, col(c), r, 0, 1.5f * S);
+            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 1 * S), sched || on ? kDarkText : c, code.c_str());
+            if (m.x >= ba.x && m.x <= bb.x && m.y >= ba.y && m.y <= bb.y) badgeHover = int(i);
+        }
+    }
+    // régua: um traço por compasso do arranjo, número a cada 8
+    const double fpb = s.framesPerBar();
+    if (fpb > 0) {
+        const float ppb = float(double(w) * fpb / double(total));
+        int every = 8;
+        while (ppb * float(every) < 40 * S && every < 1024) every *= 2;
+        int barN = 1;
+        for (const ArrSeg& g : segs) {
+            if (g.item < 0) continue;
+            const int nb = int(std::lround(double(g.b - g.a) / fpb));
+            for (int k = 0; k < nb; ++k, ++barN) {
+                const float x = X(double(g.v) + double(k) * fpb);
+                const bool major = (barN - 1) % every == 0;
+                if (ppb >= 4 * S || major)
+                    dl->AddLine(ImVec2(x, b1.y + 2 * S), ImVec2(x, b1.y + (major ? 8 : 5) * S), col(1, 1, 1, major ? 0.35f : 0.12f), 1);
+                if (major && barN > 1) {
+                    char t[16];
+                    std::snprintf(t, sizeof t, "%d", barN);
+                    text(dl, uiFonts().label, ImVec2(x + 3 * S, b1.y + 1 * S), alpha(kMuted, 0.8f), t);
+                }
+            }
+        }
+    }
+    // agulha
+    if (live) {
+        for (int gg = 3; gg >= 1; --gg) dl->AddLine(ImVec2(xp, b0.y), ImVec2(xp, b1.y), col(1, 1, 1, 0.04f + 0.02f * float(3 - gg)), (2.0f + 3.0f * float(gg)) * S);
+        dl->AddLine(ImVec2(xp, b0.y), ImVec2(xp, b1.y), col(1, 1, 1, 1), 2 * S);
+        const std::string now = fmtTime(vpos / s.sampleRate);
+        const ImVec2 ns = textSize(uiFonts().label, now.c_str());
+        const float nx = std::clamp(xp + 10 * S, b0.x + 4 * S, b1.x - ns.x - 18 * S);
+        const float ty = b1.y - ns.y - 9 * S;
+        dl->AddRectFilled(ImVec2(nx, ty - 3 * S), ImVec2(nx + ns.x + 12 * S, ty + ns.y + 3 * S), col(0, 0, 0, 0.55f), 6 * S);
+        text(dl, uiFonts().label, ImVec2(nx + 6 * S, ty), kText, now.c_str());
+    }
+    {
+        const std::string tot = fmtTime(double(total) / s.sampleRate);
+        const ImVec2 tsz = textSize(uiFonts().label, tot.c_str());
+        text(dl, uiFonts().label, ImVec2(b1.x - tsz.x - 8 * S, b1.y - tsz.y - 9 * S), kMuted, tot.c_str());
+    }
+    // interação
+    const ImVec2 m = ImGui::GetMousePos();
+    const double vAt = std::clamp(double(m.x - p.x) / double(w), 0.0, 1.0) * double(total);
+    int segAt = -1;
+    for (size_t i = 0; i < segs.size(); ++i)
+        if (vAt >= double(segs[i].v) && vAt < double(segs[i].v + (segs[i].b - segs[i].a))) segAt = int(i);
+    const bool inBand = m.y < b0.y + 28 * S;
+    if (hov && segAt >= 0) {
+        const ArrSeg& g = segs[size_t(segAt)];
+        if (g.item < 0) ImGui::SetTooltip("Contagem (toca antes do 1º item do arranjo)");
+        else {
+            const auto& sec = s.sections[size_t(g.section)];
+            const std::string& lab = editArr_ ? editItems_[size_t(g.item)].label
+                                              : (s.findArrangement(s.activeArrangement) ? s.findArrangement(s.activeArrangement)->items[size_t(g.item)].label : std::string());
+            const char* act = !live ? "Clique: selecionar no editor"
+                              : playing ? (badgeHover >= 0 ? "Clique no selo: pular para este item" : "Pare para mover; tocando, só os selos pulam")
+                                        : "Clique: tocar daqui";
+            ImGui::SetTooltip("%d. %s%s%s  ·  %d compassos\n%s", g.item + 1, lab.empty() ? sec.name.c_str() : lab.c_str(),
+                              lab.empty() ? "" : "  (", lab.empty() ? "" : (sec.name + ")").c_str(), sec.lengthBars, act);
+        }
+    }
+    if (clicked && segAt >= 0) {
+        const ArrSeg& g = segs[size_t(segAt)];
+        if (!live) {
+            if (g.item >= 0) editSel_ = g.item;
+        } else if (playing) {
+            if (badgeHover >= 0 && g.item >= 0) {
+                if (g.item == pendItem) engine_->cancelJump();
+                else engine_->jumpToSection(g.item, Quantize(quantize_));
+            }
+        } else {
+            const bool onBadge = badgeHover >= 0 || inBand;
+            const int64_t real = onBadge ? g.a : g.a + int64_t(vAt - double(g.v));
+            engine_->seekItem(g.item, real);
+        }
+    }
+}
+
+// Arquivo: troca só as linhas dos arranjos no .palco (guarda uma cópia .palco.antes-v32 antes
+// da primeira mudança). Sem .palco, grava o arquivo completo.
+bool TesterApp::saveArrangements(Entry& e, std::string& err) {
+    if (e.source == "demo") return true;
+    const fs::path src = fs::u8path(palco::resolvePath(e.source));
+    std::error_code ec;
+    fs::path palcoFile;
+    if (src.extension() == ".palco") palcoFile = src;
+    const fs::path folder = e.report.folder.empty() ? src : fs::u8path(e.report.folder);
+    if (palcoFile.empty() && fs::is_directory(folder, ec))
+        for (const auto& it : fs::directory_iterator(folder, ec))
+            if (it.is_regular_file() && it.path().extension() == ".palco") {
+                palcoFile = it.path();
+                break;
+            }
+    if (palcoFile.empty()) {
+        const fs::path out = folder / fs::u8path(e.master->title + ".palco");
+        const auto u = out.u8string();
+        if (!palco::writeSongFile(*e.master, e.report, std::string(u.begin(), u.end()), err)) return false;
+        e.report.fromPalcoFile = true;
+        return true;
+    }
+    fs::path backup = palcoFile;
+    backup += ".antes-v32";
+    if (!fs::exists(backup, ec)) fs::copy_file(palcoFile, backup, ec);
+    std::ifstream in(palcoFile);
+    if (!in) {
+        err = "não consegui ler o .palco";
+        return false;
+    }
+    std::string out, line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t k = line.find_first_not_of(" \t");
+        const std::string t = k == std::string::npos ? std::string() : line.substr(k);
+        if (t.rfind("arrangement ", 0) == 0 || t.rfind("item ", 0) == 0 || t.rfind("active_arrangement ", 0) == 0 ||
+            t.rfind("# Arranjos:", 0) == 0 || t.rfind("#   item ", 0) == 0)
+            continue;
+        out += line + "\n";
+    }
+    in.close();
+    while (out.size() >= 2 && out[out.size() - 1] == '\n' && out[out.size() - 2] == '\n') out.pop_back();
+    const std::string arr = palco::arrangementLines(*e.master);
+    if (!arr.empty()) out += "\n" + arr;
+    std::ofstream o(palcoFile, std::ios::trunc);
+    if (!o) {
+        err = "não consegui gravar o .palco";
+        return false;
+    }
+    o << out;
+    return bool(o);
+}
+
+// Editor de arranjos: abre no lugar do mixer (só com a música parada).
+void TesterApp::openArrangementEditor(Entry& e) {
+    editArr_ = true;
+    editName_ = e.master->activeArrangement;
+    loadEditItems(e);
+    editSel_ = editItems_.empty() ? -1 : 0;
+    undo_.clear();
+    redo_.clear();
+    editDirty_ = false;
+}
+
+void TesterApp::loadEditItems(const Entry& e) {
+    editItems_.clear();
+    if (const palco::Arrangement* a = e.master->findArrangement(editName_)) editItems_ = a->items;
+    else
+        for (int i = 0; i < int(e.master->sections.size()); ++i) editItems_.push_back({i, ""});
+}
+
+// Antes de cada mudança: guarda para o Desfazer e, se for o Original, cria a cópia.
+void TesterApp::beginEdit(Entry& e) {
+    undo_.push_back(editItems_);
+    if (undo_.size() > 100) undo_.erase(undo_.begin());
+    redo_.clear();
+    if (editName_.empty()) {  // o Original nunca muda: vira "Original (editado)"
+        std::string n = "Original (editado)";
+        for (int k = 2; e.master->findArrangement(n); ++k) n = "Original (editado " + std::to_string(k) + ")";
+        e.master->arrangements.push_back({n, editItems_, 0});
+        editName_ = n;
+        unsavedNew_ = n;  // só fica se for salva
+    }
+    editDirty_ = true;
+}
+
+void TesterApp::closeArrangementEditor(Entry& e) {
+    editArr_ = false;
+    // volta o motor para o arranjo ativo (a prévia pode ter trocado a ordem)
+    e.master->applyArrangement();
+    if (engine_ && !engine_->isPlaying()) {
+        const int cur = engine_->currentSong();
+        pushSetlist();
+        if (cur >= 0) engine_->goToSong(cur);
+    }
+}
+
+void TesterApp::drawArrangementEditor(Entry& e) {
+    const float S = ui();
+    palco::Song& s = *e.master;
+    const int cur = engine_->currentSong();
+    ImGui::BeginChild("arred", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const bool playing = engine_->isPlaying();
+    std::string err;
+    auto saveFile = [&] {
+        if (!saveArrangements(e, err)) message_ = "Não consegui gravar o arranjo: " + err;
+        unsavedNew_.clear();
+    };
+    auto commitToSong = [&] {  // grava os itens editados no arranjo da música (memória)
+        for (auto& a : s.arrangements)
+            if (a.name == editName_) a.items = editItems_;
+    };
+    // Linha 1: seletor + ações do arranjo
+    {
+        std::vector<std::string> names = {"Original (somente leitura)"};
+        for (const auto& a : s.arrangements) names.push_back(a.name + (a.name == s.activeArrangement ? "  · em uso" : ""));
+        names.push_back("+ Novo arranjo");
+        int sel = 0;
+        for (int i = 0; i < int(s.arrangements.size()); ++i)
+            if (s.arrangements[size_t(i)].name == editName_) sel = i + 1;
+        ImGui::AlignTextToFramePadding();
+        sectionTitle("Arranjo");
+        ImGui::SameLine(0, 10 * S);
+        if (dropdown("arrsel", 260 * S, names, &sel, "Escolha o arranjo para editar") && !playing) {
+            if (editDirty_) {
+                commitToSong();
+                saveFile();
+            }
+            if (sel == int(names.size()) - 1) {  // novo: começa como cópia do Original
+                std::string n = "Novo arranjo";
+                for (int k = 2; s.findArrangement(n); ++k) n = "Novo arranjo " + std::to_string(k);
+                std::vector<palco::ArrangementItem> items;
+                for (int i = 0; i < int(s.sections.size()); ++i) items.push_back({i, ""});
+                s.arrangements.push_back({n, items, 0});
+                editName_ = n;
+                saveFile();
+            } else {
+                editName_ = sel == 0 ? std::string() : s.arrangements[size_t(sel - 1)].name;
+            }
+            loadEditItems(e);
+            editSel_ = editItems_.empty() ? -1 : 0;
+            undo_.clear();
+            redo_.clear();
+            editDirty_ = false;
+        }
+        ImGui::SameLine(0, 12 * S);
+        if (button("Desfazer", BtnSecondary, ImVec2(0, 30 * S), "Ctrl+Z") && !undo_.empty()) {
+            redo_.push_back(editItems_);
+            editItems_ = undo_.back();
+            undo_.pop_back();
+            editDirty_ = true;
+        }
+        ImGui::SameLine(0, 6 * S);
+        if (button("Refazer", BtnSecondary, ImVec2(0, 30 * S), "Ctrl+Y") && !redo_.empty()) {
+            undo_.push_back(editItems_);
+            editItems_ = redo_.back();
+            redo_.pop_back();
+            editDirty_ = true;
+        }
+        ImGui::SameLine(0, 18 * S);
+        if (!editName_.empty()) {
+            if (button(editDirty_ ? "Salvar *" : "Salvar", editDirty_ ? BtnPrimary : BtnSecondary, ImVec2(0, 30 * S), "Grava o arranjo no arquivo da música")) {
+                commitToSong();
+                saveFile();
+                editDirty_ = false;
+            }
+            ImGui::SameLine(0, 6 * S);
+        }
+        if (button("Salvar como…", BtnSecondary, ImVec2(0, 30 * S), "Grava como um arranjo novo")) {
+            std::snprintf(arrNameBuf_, sizeof arrNameBuf_, "%s", editName_.empty() ? "Meu arranjo" : (editName_ + " (cópia)").c_str());
+            ImGui::OpenPopup("arrsaveas");
+        }
+        if (!editName_.empty()) {
+            ImGui::SameLine(0, 6 * S);
+            if (button("Excluir arranjo", BtnDanger, ImVec2(0, 30 * S))) ImGui::OpenPopup("arrdel");
+            ImGui::SameLine(0, 18 * S);
+            const bool inUse = s.activeArrangement == editName_;
+            if (button(inUse ? "Em uso nesta música" : "Usar este arranjo", inUse ? BtnSecondary : BtnPrimary, ImVec2(0, 30 * S),
+                       "A música passa a tocar este arranjo") && !inUse) {
+                commitToSong();
+                s.activeArrangement = editName_;
+                saveFile();
+                editDirty_ = false;
+            }
+        } else {
+            ImGui::SameLine(0, 18 * S);
+            const bool inUse = s.activeArrangement.empty();
+            if (button(inUse ? "Original em uso" : "Usar o Original", inUse ? BtnSecondary : BtnPrimary, ImVec2(0, 30 * S)) && !inUse) {
+                s.activeArrangement.clear();
+                saveFile();
+            }
+        }
+        // fechar, à direita
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 90 * S);
+        if (button("Fechar", BtnSecondary, ImVec2(90 * S, 30 * S))) {
+            if (editDirty_) ImGui::OpenPopup("arrclose");
+            else closeArrangementEditor(e);
+        }
+        // popups
+        if (ImGui::BeginPopup("arrsaveas")) {
+            sectionTitle("Nome do arranjo");
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            const bool enter = textField("##arrname", "Nome", arrNameBuf_, sizeof arrNameBuf_, 300 * S, ImGuiInputTextFlags_EnterReturnsTrue);
+            const bool ok = button("Salvar", BtnPrimary, ImVec2(120 * S, 0)) || enter;
+            ImGui::SameLine(0, 8 * S);
+            if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
+            std::string n = arrNameBuf_;
+            while (!n.empty() && n.back() == ' ') n.pop_back();
+            if (ok && !n.empty()) {
+                if (palco::Arrangement* a = [&]() -> palco::Arrangement* {
+                        for (auto& x : s.arrangements)
+                            if (x.name == n) return &x;
+                        return nullptr;
+                    }())
+                    a->items = editItems_;  // mesmo nome: substitui
+                else
+                    s.arrangements.push_back({n, editItems_, 0});
+                editName_ = n;
+                saveFile();
+                editDirty_ = false;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        if (ImGui::BeginPopup("arrdel")) {
+            ImGui::Text("Excluir o arranjo \"%s\"?", editName_.c_str());
+            ImGui::TextColored(kMuted, "O áudio e o Original não mudam. Esta ação não tem desfazer.");
+            if (button("Excluir", BtnDanger, ImVec2(120 * S, 0))) {
+                for (size_t i = 0; i < s.arrangements.size(); ++i)
+                    if (s.arrangements[i].name == editName_) {
+                        s.arrangements.erase(s.arrangements.begin() + long(i));
+                        break;
+                    }
+                if (s.activeArrangement == editName_) s.activeArrangement.clear();
+                editName_.clear();
+                loadEditItems(e);
+                editSel_ = 0;
+                undo_.clear();
+                redo_.clear();
+                editDirty_ = false;
+                saveFile();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        if (ImGui::BeginPopup("arrclose")) {
+            ImGui::Text("Há mudanças não salvas em \"%s\".", editName_.c_str());
+            if (button("Salvar e fechar", BtnPrimary, ImVec2(150 * S, 0))) {
+                commitToSong();
+                saveFile();
+                editDirty_ = false;
+                ImGui::CloseCurrentPopup();
+                closeArrangementEditor(e);
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("Descartar", BtnDanger, ImVec2(120 * S, 0))) {
+                // descarta: a cópia do Original criada agora (nunca salva) sai da música
+                if (!unsavedNew_.empty())
+                    for (size_t i = 0; i < s.arrangements.size(); ++i)
+                        if (s.arrangements[i].name == unsavedNew_) {
+                            s.arrangements.erase(s.arrangements.begin() + long(i));
+                            break;
+                        }
+                unsavedNew_.clear();
+                editDirty_ = false;
+                ImGui::CloseCurrentPopup();
+                closeArrangementEditor(e);
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("Continuar editando", BtnSecondary, ImVec2(170 * S, 0))) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+    // Atalhos Ctrl+Z / Ctrl+Y
+    if (!ImGui::GetIO().WantTextInput && ImGui::GetIO().KeyCtrl) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Z, false) && !undo_.empty()) {
+            redo_.push_back(editItems_);
+            editItems_ = undo_.back();
+            undo_.pop_back();
+            editDirty_ = true;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Y, false) && !redo_.empty()) {
+            undo_.push_back(editItems_);
+            editItems_ = redo_.back();
+            redo_.pop_back();
+            editDirty_ = true;
+        }
+    }
+    // Linha 2: resumo
+    int64_t total = 0;
+    for (const auto& it : editItems_)
+        if (it.section >= 0 && it.section < int(s.sections.size())) total += s.sectionEnd(it.section) - s.sectionStart(it.section);
+    {
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "%s  ·  %d itens  ·  duração %s%s", editName_.empty() ? "Original (somente leitura: mudar cria uma cópia)" : editName_.c_str(),
+                           int(editItems_.size()), fmtTime(double(total) / s.sampleRate).c_str(),
+                           playing ? "  ·  pare a música para editar" : "");
+        if (const palco::Arrangement* a = s.findArrangement(editName_); a && a->missing > 0) {
+            ImGui::SameLine(0, 12 * S);
+            ImGui::TextColored(kAmber, "%d seção(ões) deste arranjo não existem mais e ficaram de fora", a->missing);
+        }
+        ImGui::PopFont();
+    }
+    // Linha 3: blocos (arrastar para reordenar)
+    const float blockH = 74 * S, gap = 6 * S;
+    std::vector<float> bw(editItems_.size());
+    float rowW = 0;
+    for (size_t i = 0; i < editItems_.size(); ++i) {
+        const auto& sec = s.sections[size_t(std::clamp(editItems_[i].section, 0, int(s.sections.size()) - 1))];
+        bw[i] = std::clamp(float(sec.lengthBars) * 11 * S, 96 * S, 200 * S);
+        rowW += bw[i] + gap;
+    }
+    ImGui::BeginChild("arrblocks", ImVec2(0, blockH + 22 * S), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    {
+        ImDrawList* bl = ImGui::GetWindowDrawList();
+        const ImVec2 o = ImGui::GetCursorScreenPos();
+        float x = o.x;
+        int dropAt = -1;
+        const ImVec2 m = ImGui::GetMousePos();
+        for (size_t i = 0; i < editItems_.size(); ++i) {
+            const auto& it = editItems_[i];
+            const auto& sec = s.sections[size_t(std::clamp(it.section, 0, int(s.sections.size()) - 1))];
+            const ImVec2 a(x, o.y), b(x + bw[i], o.y + blockH);
+            ImGui::SetCursorScreenPos(a);
+            ImGui::PushID(int(i));
+            ImGui::InvisibleButton("blk", b - a);
+            const bool hv = ImGui::IsItemHovered();
+            if (ImGui::IsItemActivated()) {
+                editSel_ = int(i);
+                dragItem_ = -1;
+            }
+            if (ImGui::IsItemActive() && !playing && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 6 * S)) dragItem_ = int(i);
+            const float hA = anim(ImGui::GetItemID(), hv);
+            const ImVec4 c = sectionColor(sec.name);
+            const bool selb = int(i) == editSel_;
+            const bool dragging = dragItem_ == int(i);
+            bl->AddRectFilled(a, b, col(mix(mix(kBtn, kBtnHover, hA), c, 0.16f), dragging ? 0.5f : 1.0f), 8 * S);
+            bl->AddRectFilled(a, ImVec2(b.x, a.y + 5 * S), col(c), 8 * S, ImDrawFlags_RoundCornersTop);
+            if (selb) bl->AddRect(a + ImVec2(1, 1), b - ImVec2(1, 1), col(kAccent), 7 * S, 0, 2 * S);
+            focusRing(a, b, 8 * S);
+            char num[8];
+            std::snprintf(num, sizeof num, "%d", int(i) + 1);
+            text(bl, uiFonts().label, ImVec2(a.x + 10 * S, a.y + 12 * S), kMuted, num);
+            const std::string nm = it.label.empty() ? sec.name : it.label;
+            text(bl, uiFonts().mid, ImVec2(a.x + 10 * S, a.y + 28 * S), kText, ellipsize(uiFonts().mid, nm, bw[i] - 20 * S).c_str());
+            char info[64];
+            std::snprintf(info, sizeof info, "%d comp. · %s", sec.lengthBars,
+                          fmtTime(double(s.sectionEnd(it.section) - s.sectionStart(it.section)) / s.sampleRate).c_str());
+            text(bl, uiFonts().label, ImVec2(a.x + 10 * S, a.y + 50 * S), kMuted, ellipsize(uiFonts().label, info, bw[i] - 20 * S).c_str());
+            if (hv && dragItem_ < 0)
+                ImGui::SetTooltip("%s%s\nArraste para mudar a posição", nm.c_str(), it.label.empty() ? "" : ("  (" + sec.name + ")").c_str());
+            if (dragItem_ >= 0 && m.x >= a.x && m.x < b.x) dropAt = m.x < (a.x + b.x) / 2 ? int(i) : int(i) + 1;
+            ImGui::PopID();
+            x += bw[i] + gap;
+        }
+        if (dragItem_ >= 0) {
+            if (dropAt < 0) dropAt = m.x >= x ? int(editItems_.size()) : 0;
+            float lx = o.x;
+            for (int i = 0; i < dropAt && i < int(bw.size()); ++i) lx += bw[size_t(i)] + gap;
+            bl->AddRectFilled(ImVec2(lx - gap / 2 - 1.5f * S, o.y - 2 * S), ImVec2(lx - gap / 2 + 1.5f * S, o.y + blockH + 2 * S), col(kAccent), 2 * S);
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {  // soltou: move
+                const int from = dragItem_;
+                int to = dropAt > from ? dropAt - 1 : dropAt;
+                if (to != from && from >= 0 && from < int(editItems_.size())) {
+                    beginEdit(e);
+                    const auto moved = editItems_[size_t(from)];
+                    editItems_.erase(editItems_.begin() + from);
+                    to = std::clamp(to, 0, int(editItems_.size()));
+                    editItems_.insert(editItems_.begin() + to, moved);
+                    editSel_ = to;
+                }
+                dragItem_ = -1;
+            }
+        }
+        ImGui::SetCursorScreenPos(o);
+        ImGui::Dummy(ImVec2(rowW, blockH));
+    }
+    ImGui::EndChild();
+    // Linha 4: ações no item selecionado
+    const bool hasSel = editSel_ >= 0 && editSel_ < int(editItems_.size());
+    ImGui::BeginDisabled(playing);
+    if (button("Duplicar", BtnSecondary, ImVec2(0, 32 * S), "Repete o item logo depois dele") && hasSel) {
+        beginEdit(e);
+        editItems_.insert(editItems_.begin() + editSel_ + 1, editItems_[size_t(editSel_)]);
+        ++editSel_;
+    }
+    ImGui::SameLine(0, 6 * S);
+    if (button("Excluir", BtnDanger, ImVec2(0, 32 * S), "Tira o item do arranjo (o áudio não muda)") && hasSel && editItems_.size() > 1) {
+        beginEdit(e);
+        editItems_.erase(editItems_.begin() + editSel_);
+        editSel_ = std::min(editSel_, int(editItems_.size()) - 1);
+    }
+    ImGui::SameLine(0, 6 * S);
+    if (button("Renomear", BtnSecondary, ImVec2(0, 32 * S), "Nome só neste arranjo") && hasSel) {
+        std::snprintf(arrNameBuf_, sizeof arrNameBuf_, "%s", editItems_[size_t(editSel_)].label.c_str());
+        ImGui::OpenPopup("arritemname");
+    }
+    ImGui::SameLine(0, 6 * S);
+    if (button("Para trás", BtnSecondary, ImVec2(0, 32 * S)) && hasSel && editSel_ > 0) {
+        beginEdit(e);
+        std::swap(editItems_[size_t(editSel_)], editItems_[size_t(editSel_ - 1)]);
+        --editSel_;
+    }
+    ImGui::SameLine(0, 6 * S);
+    if (button("Para frente", BtnSecondary, ImVec2(0, 32 * S)) && hasSel && editSel_ + 1 < int(editItems_.size())) {
+        beginEdit(e);
+        std::swap(editItems_[size_t(editSel_)], editItems_[size_t(editSel_ + 1)]);
+        ++editSel_;
+    }
+    ImGui::SameLine(0, 18 * S);
+    {
+        std::vector<std::string> secNames = {"+ Seção…"};
+        for (int i = 0; i < int(s.sections.size()); ++i) {
+            char b[160];
+            std::snprintf(b, sizeof b, "%s  (compasso %d, %d comp.)", s.sections[size_t(i)].name.c_str(), s.sections[size_t(i)].startBar,
+                          s.sections[size_t(i)].lengthBars);
+            secNames.push_back(b);
+        }
+        int pick = 0;
+        if (dropdown("addsec", 260 * S, secNames, &pick, "Insere qualquer seção do original depois do item selecionado", 32 * S) && pick > 0) {
+            beginEdit(e);
+            const int at = hasSel ? editSel_ + 1 : int(editItems_.size());
+            editItems_.insert(editItems_.begin() + at, palco::ArrangementItem{pick - 1, ""});
+            editSel_ = at;
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 18 * S);
+    if (!playing) {
+        if (button("Prévia daqui", BtnPrimary, ImVec2(0, 32 * S), "Toca o arranjo editado a partir do item selecionado") && hasSel) {
+            s.order.clear();
+            for (const auto& it : editItems_) s.order.push_back(it.section);
+            pushSetlist();
+            if (cur >= 0) engine_->goToSong(cur);
+            engine_->seekItem(editSel_, s.sectionStart(editItems_[size_t(editSel_)].section));
+            engine_->play();
+        }
+    } else if (button("Parar prévia", BtnSecondary, ImVec2(0, 32 * S))) {
+        engine_->pause();
+    }
+    if (ImGui::BeginPopup("arritemname")) {
+        sectionTitle("Nome do item neste arranjo");
+        ImGui::TextColored(kMuted, "Vazio = o nome da seção");
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        const bool enter = textField("##itemname", "Nome", arrNameBuf_, sizeof arrNameBuf_, 300 * S, ImGuiInputTextFlags_EnterReturnsTrue);
+        if ((button("Salvar", BtnPrimary, ImVec2(120 * S, 0)) || enter) && hasSel) {
+            beginEdit(e);
+            editItems_[size_t(editSel_)].label = arrNameBuf_;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    (void)dl;
     ImGui::EndChild();
 }
 
