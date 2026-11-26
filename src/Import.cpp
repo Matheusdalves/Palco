@@ -408,4 +408,48 @@ std::string foldForCompare(const std::string& in) {
     return normalize(base);
 }
 
+int stemGroupBus(const std::string& fileName, int bus, const std::string& role) {
+    if (bus == BusClick || bus == BusGuide) return -1;
+    if (bus == BusPad) return BusKeys;  // pad do VS fica junto das teclas
+    std::string n = fileName;
+    if (auto dot = n.find_last_of('.'); dot != std::string::npos && n.size() - dot <= 5) n.resize(dot);
+    std::vector<std::string> words;
+    std::string w;
+    for (char ch : foldForCompare(n)) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (std::isalpha(u)) w += char(std::tolower(u));
+        else if (!w.empty()) {
+            words.push_back(w);
+            w.clear();
+        }
+    }
+    if (!w.empty()) words.push_back(w);
+    auto starts = [&](std::initializer_list<const char*> keys) {
+        for (const auto& wd : words)
+            for (const char* k : keys)
+                if (wd.rfind(k, 0) == 0) return true;
+        return false;
+    };
+    auto equals = [&](std::initializer_list<const char*> keys) {
+        for (const auto& wd : words)
+            for (const char* k : keys)
+                if (wd == k) return true;
+        return false;
+    };
+    if (starts({"perc", "loop", "shaker", "conga", "cajon", "tamb", "clap", "bongo"})) return BusPerc;
+    if (equals({"oh", "tom", "toms"}) ||
+        starts({"kick", "snare", "hat", "hihat", "drum", "overhead", "bateria", "bumbo", "caixa", "prato", "cymbal", "ride", "crash"}))
+        return BusDrums;
+    if (role == "Baixo" || starts({"bass", "baixo"})) return BusBass;
+    if (role == "Guitarras" || starts({"gtr", "guitar", "guitarra", "viol", "acoustic"})) return BusGtr;
+    if (role == "Teclas" || starts({"key", "piano", "synth", "organ", "orgao", "rhodes", "wurli", "pad", "teclado"})) return BusKeys;
+    if (role == "Vozes" || starts({"vox", "vocal", "voz", "voice", "bgv", "choir", "coro"})) return BusVox;
+    if (role == "Bateria") return BusDrums;
+    return -1;
+}
+
+void assignStemGroups(Song& song) {
+    for (auto& st : song.stems) st.group = stemGroupBus(st.name, st.bus, classifyStem(st.name).role);
+}
+
 }  // namespace palco

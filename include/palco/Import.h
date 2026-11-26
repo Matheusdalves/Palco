@@ -17,6 +17,13 @@ struct StemRole {
 // sem diferenciar maiúsculas. Ex.: "03 Voz Guia.wav" -> Guia, "BATERIA.mp3" -> Bateria.
 StemRole classifyStem(const std::string& fileName);
 
+// Grupo do mixer/roteamento de um stem: BusDrums, BusPerc, BusBass, BusGtr, BusKeys,
+// BusVox, ou -1 (sem grupo: sai pela Banda). Click e guia não têm grupo; pads do VS
+// ficam em Teclas. Usa as palavras do nome e, por último, o papel do classifyStem.
+int stemGroupBus(const std::string& fileName, int bus, const std::string& role);
+// Preenche Stem::group de todos os stems da música (chamado ao abrir uma música).
+void assignStemGroups(struct Song& song);
+
 // Procura o tom em textos como "Luz da Manhã [E]", "Rio - Tom Ab - 72bpm", "(F#m)".
 // Retorna 0..11 ou -1. Tom menor vira a tônica (Am -> A).
 int keyFromText(const std::string& text);

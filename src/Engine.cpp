@@ -9,9 +9,9 @@
 
 namespace palco {
 
-// Banda (L, R) e pads do VS (L, R) passam juntos pelo mesmo stretcher.
+// Um stretcher estéreo (L, R) por destino de música.
 struct Engine::Stretcher {
-    static constexpr int kChannels = 4;
+    static constexpr int kChannels = 2;
     signalsmith::stretch::SignalsmithStretch<float> dsp{42};  // semente fixa: mesmo resultado sempre
     std::vector<float> in, out, prime;                          // [canal][quadro]
     float* inPtr[kChannels] = {};
@@ -51,9 +51,11 @@ Engine::Engine(const EngineConfig& config) : config_(config), pad_(config.sample
     scratchPtrs_.resize(size_t(config_.numOutputs));
     for (int o = 0; o < config_.numOutputs; ++o) scratchPtrs_[size_t(o)] = scratch_.data() + size_t(o) * size_t(config_.maxBlockSize);
     for (int b = 0; b < kNumBuses; ++b) busGain_[b] = busGainCurrent_[b] = 1.0f;
-    stretch_ = std::make_unique<Stretcher>(config_.sampleRate, config_.maxBlockSize);
-    stretchLatency_ = stretch_->latency;
+    for (int d = 0; d < kMaxDest; ++d) stretch_.push_back(std::make_unique<Stretcher>(config_.sampleRate, config_.maxBlockSize));
+    stretchLatency_ = stretch_[0]->latency;  // a mesma em todos (mesma configuração)
+    for (int b = 0; b < kNumBuses; ++b) destOf_[b] = -1;
     applyDefaultRouting();
+    updateDestinations();
 }
 
 Engine::~Engine() {
@@ -75,14 +77,16 @@ void Engine::applyDefaultRouting() {
     auto mono = [&](int b, int out) { route(b, 0, out) = 0.5f; route(b, 1, out) = 0.5f; };
     auto stereo = [&](int b, int l, int r) { route(b, 0, l) = 1.0f; route(b, 1, r) = 1.0f; };
     if (n >= 4) {
-        stereo(BusBand, 0, 1);
+        for (int b = 0; b < kNumBuses; ++b)
+            if (isMusicBus(b)) stereo(b, 0, 1);  // grupos saem por onde a Banda sai
         stereo(BusPad, 0, 1);
         mono(BusClick, 2);
         mono(BusGuide, 3);
     } else if (n >= 2 && config_.splitStereo) {
         mono(BusClick, 0);
         mono(BusGuide, 0);
-        mono(BusBand, 1);
+        for (int b = 0; b < kNumBuses; ++b)
+            if (isMusicBus(b)) mono(b, 1);
         mono(BusPad, 1);
     } else if (n >= 2) {
         for (int b = 0; b < kNumBuses; ++b) stereo(b, 0, 1);
@@ -182,7 +186,7 @@ void Engine::applyTranspose(int semitones) {
     if (transpose_ == 0 && semitones != 0) stretchSeek_ = true;  // passa a ler adiantado: preparar
     transpose_ = semitones;
     // Limite de tonalidade em ~8 kHz: menos "metálico" nos agudos (sugestão do autor da biblioteca).
-    stretch_->dsp.setTransposeSemitones(float(semitones), float(8000.0 / config_.sampleRate));
+    for (auto& st : stretch_) st->dsp.setTransposeSemitones(float(semitones), float(8000.0 / config_.sampleRate));
     if (main_.song) pad_.setKey(padKey());
 }
 
@@ -462,29 +466,64 @@ bool readStemFrame(const Stem& stem, int64_t f, float& l, float& r) {
     }
     return true;
 }
-bool pitched(int bus) { return bus == BusBand || bus == BusPad; }
 }  // namespace
 
-// Antes de tocar com o tom mudado (ou depois de um salto): o stretcher recebe os
-// próximos `latency` quadros a partir da posição atual, para a saída já sair alinhada.
+// Destinos da mudança de tom: barramentos de música com o mesmo roteamento e o mesmo
+// volume viram um destino só (somam antes do stretcher). Com tudo saindo pela Banda
+// (o padrão), é um destino só: o custo é o de um stretcher estéreo.
+void Engine::updateDestinations() {
+    const size_t row = 2 * size_t(config_.numOutputs);
+    int dest[kNumBuses];
+    int rep[kMaxDest];
+    int n = 0;
+    for (int b = 0; b < kNumBuses; ++b) {
+        dest[b] = -1;
+        if (!isMusicBus(b)) continue;
+        int found = -1;
+        for (int d = 0; d < n && found < 0; ++d) {
+            const int o = rep[d];
+            if (busGain_[o] != busGain_[b]) continue;
+            if (std::equal(matrix_.begin() + long(size_t(b) * row), matrix_.begin() + long(size_t(b + 1) * row),
+                           matrix_.begin() + long(size_t(o) * row)))
+                found = d;
+        }
+        if (found < 0 && n < kMaxDest) {
+            found = n;
+            rep[n++] = b;
+        }
+        dest[b] = found < 0 ? 0 : found;
+    }
+    bool changed = n != nDest_;
+    for (int b = 0; b < kNumBuses; ++b) {
+        if (dest[b] != destOf_[b]) changed = true;
+        destOf_[b] = dest[b];
+    }
+    for (int d = 0; d < n; ++d) destBus_[d] = rep[d];
+    nDest_ = n;
+    if (changed) stretchSeek_ = true;  // destinos mudaram: preparar os stretchers de novo
+}
+
+// Antes de tocar com o tom mudado (ou depois de um salto/mudança de destinos): cada
+// stretcher recebe os próximos `latency` quadros a partir da posição atual, para a
+// saída já sair alinhada com o click.
 void Engine::primeStretcher() {
-    Stretcher& st = *stretch_;
-    std::fill(st.prime.begin(), st.prime.end(), 0.0f);
     int64_t at = 0, delta = 0;
     const bool jump = upcomingJump(at, delta);
+    for (int d = 0; d < nDest_; ++d) std::fill(stretch_[size_t(d)]->prime.begin(), stretch_[size_t(d)]->prime.end(), 0.0f);
     for (const auto& stem : main_.song->stems) {
-        if (!pitched(stem.bus) || stem.muted || stem.gain == 0.0f) continue;
-        const int ch = stem.bus == BusPad ? 2 : 0;
+        const int b = stemOutBus(stem);
+        if (!isMusicBus(b) || stem.muted || stem.gain == 0.0f) continue;
+        Stretcher& st = *stretch_[size_t(std::max(0, destOf_[b]))];
         for (int i = 0; i < st.latency; ++i) {
             int64_t src = main_.pos + i;
             if (jump && src >= at) src += delta;
             float l, r;
             if (!readStemFrame(stem, src, l, r)) continue;
-            st.primePtr[ch][i] += l * stem.gain;
-            st.primePtr[ch + 1][i] += r * stem.gain;
+            st.primePtr[0][i] += l * stem.gain;
+            st.primePtr[1][i] += r * stem.gain;
         }
     }
-    st.dsp.outputSeek(st.primePtr, st.latency);
+    for (int d = 0; d < nDest_; ++d) stretch_[size_t(d)]->dsp.outputSeek(stretch_[size_t(d)]->primePtr, stretch_[size_t(d)]->latency);
 }
 
 void Engine::renderDeck(Deck& d, int offset, int n) {
@@ -502,10 +541,11 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
         const float start = stem.currentGain;
         stem.currentGain = target;
         if (start == 0.0f && target == 0.0f) continue;
-        const int b = (stem.bus >= 0 && stem.bus < kNumBuses) ? stem.bus : BusBand;
-        const bool toStretch = shifted && pitched(b);
-        float* L = toStretch ? stretch_->inPtr[b == BusPad ? 2 : 0] + offset : bus(b, 0) + offset;
-        float* R = toStretch ? stretch_->inPtr[b == BusPad ? 3 : 1] + offset : bus(b, 1) + offset;
+        const int b = std::clamp(stemOutBus(stem), 0, kNumBuses - 1);
+        const bool toStretch = shifted && isMusicBus(b);
+        Stretcher* st = toStretch ? stretch_[size_t(std::max(0, destOf_[b]))].get() : nullptr;
+        float* L = toStretch ? st->inPtr[0] + offset : bus(b, 0) + offset;
+        float* R = toStretch ? st->inPtr[1] + offset : bus(b, 1) + offset;
         const int64_t len = stem.numFrames();
         const float step = (target - start) / float(n);
         const bool redirected = redirect.on && stem.bus == BusGuide;
@@ -591,9 +631,11 @@ void Engine::processBlock(float* const* outputs, int n) {
     while (commands_.pop(c)) applyCommand(c);
 
     std::fill(busBuffers_.begin(), busBuffers_.end(), 0.0f);
+    updateDestinations();  // roteamento/volume podem ter mudado com os comandos acima
     const bool shifting = playing_ && main_.song && transpose_ != 0;
     if (shifting) {
-        for (int ch = 0; ch < Stretcher::kChannels; ++ch) std::fill(stretch_->inPtr[ch], stretch_->inPtr[ch] + n, 0.0f);
+        for (int d = 0; d < nDest_; ++d)
+            for (int ch = 0; ch < Stretcher::kChannels; ++ch) std::fill(stretch_[size_t(d)]->inPtr[ch], stretch_[size_t(d)]->inPtr[ch] + n, 0.0f);
         if (stretchSeek_) primeStretcher();
         stretchSeek_ = false;
     } else if (!playing_) {
@@ -629,25 +671,24 @@ void Engine::processBlock(float* const* outputs, int n) {
         if (main_.pos == b.frame) handleEvent(b.event);
     }
     if (shifting) {
-        // Banda e pads do VS no tom novo (o stretcher devolve alinhado com o click).
-        Stretcher& st = *stretch_;
-        st.dsp.process(st.inPtr, n, st.outPtr, n);
-        for (int ch = 0; ch < 2; ++ch) {
-            float* band = bus(BusBand, ch);
-            float* pads = bus(BusPad, ch);
-            for (int i = 0; i < n; ++i) {
-                band[i] += st.outPtr[ch][i];
-                pads[i] += st.outPtr[ch + 2][i];
+        // A música no tom novo, destino por destino (o stretcher devolve alinhado com o click).
+        for (int d = 0; d < nDest_; ++d) {
+            Stretcher& st = *stretch_[size_t(d)];
+            st.dsp.process(st.inPtr, n, st.outPtr, n);
+            for (int ch = 0; ch < 2; ++ch) {
+                float* dst = bus(destBus_[d], ch);
+                for (int i = 0; i < n; ++i) dst[i] += st.outPtr[ch][i];
             }
         }
     }
-    // Fade da música: banda e pads do VS (antes do pad do Palco entrar). Click e
-    // guia continuam, e a música segue andando por baixo, só sem som.
+    // Fade da música: todos os barramentos de música (antes do pad do Palco entrar).
+    // Click e guia continuam, e a música segue andando por baixo, só sem som.
     if (masterStep_ != 0.0f || master_ != 1.0f) {
         float m = master_;
         for (int i = 0; i < n; ++i) {
             m = std::clamp(m + masterStep_, 0.0f, 1.0f);
-            for (int b : {int(BusBand), int(BusPad)}) {
+            for (int b = 0; b < kNumBuses; ++b) {
+                if (!isMusicBus(b)) continue;
                 bus(b, 0)[i] *= m;
                 bus(b, 1)[i] *= m;
             }
