@@ -120,16 +120,16 @@ void setupStyle() {
     ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
     s.WindowRounding = 0;
-    s.ChildRounding = 12;
+    s.ChildRounding = 8;
     s.FrameRounding = 8;
-    s.PopupRounding = 10;
+    s.PopupRounding = 8;
     s.GrabRounding = 6;
     s.ScrollbarRounding = 8;
     s.ScrollbarSize = 10;
     s.TabRounding = 8;
-    s.ChildBorderSize = 1;
+    s.ChildBorderSize = 0;  // painéis separados só pelo tom, sem linha
     s.FrameBorderSize = 1;
-    s.PopupBorderSize = 1;
+    s.PopupBorderSize = 0;
     s.WindowBorderSize = 0;
     s.FramePadding = ImVec2(12, 8);
     s.ItemSpacing = ImVec2(8, 8);
@@ -137,14 +137,14 @@ void setupStyle() {
     s.WindowPadding = ImVec2(14, 12);
     s.CellPadding = ImVec2(10, 6);
     s.SelectableTextAlign = ImVec2(0, 0.5f);
-    const ImVec4 bg(0.055f, 0.067f, 0.086f, 1), panel(0.086f, 0.106f, 0.133f, 1), line(0.137f, 0.165f, 0.200f, 1);
+    const ImVec4 bg(0.055f, 0.067f, 0.086f, 1), panel(0.078f, 0.098f, 0.125f, 1), line(0.137f, 0.165f, 0.200f, 1);
     const ImVec4 surf(0.118f, 0.141f, 0.176f, 1), accent(0.169f, 0.831f, 0.643f, 1);
     ImVec4* c = s.Colors;
     c[ImGuiCol_Text] = ImVec4(0.902f, 0.929f, 0.953f, 1);
     c[ImGuiCol_TextDisabled] = ImVec4(0.545f, 0.580f, 0.620f, 1);
     c[ImGuiCol_WindowBg] = bg;
     c[ImGuiCol_ChildBg] = panel;
-    c[ImGuiCol_PopupBg] = ImVec4(0.105f, 0.125f, 0.157f, 1);
+    c[ImGuiCol_PopupBg] = ImVec4(0.106f, 0.129f, 0.161f, 1);  // #1B2129 (dicas e menus)
     c[ImGuiCol_Border] = line;
     c[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_FrameBg] = bg;
