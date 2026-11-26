@@ -268,7 +268,28 @@ static void test_fade_only_music_click_and_guide_continue() {
     CHECK(rig.engine.isPlaying());
     CHECK(rig.out[0][100] < 0.01f);
     CHECK(std::fabs(rig.out[3][100] - 0.5f) < 1e-6f);
-}static void test_loop_section() {
+}static void test_pad_key_override() {
+    Rig rig(2);
+    auto song = rampSong();
+    song->key = 2;  // D
+    rig.engine.setSong(std::move(song));
+    rig.engine.setPadEnabled(true);
+    rig.run(512);
+    CHECK(rig.engine.padKeyNow() == 2);
+    rig.engine.setTranspose(2);
+    rig.run(512);
+    CHECK(rig.engine.padKeyNow() == 4);  // segue a música + transposição
+    rig.engine.setPadKey(7);
+    rig.run(512);
+    CHECK(rig.engine.padKeyNow() == 7);  // escolhido à mão
+    rig.engine.setTranspose(-1);
+    rig.run(512);
+    CHECK(rig.engine.padKeyNow() == 7);  // à mão não muda com a transposição
+    rig.engine.setPadKey(-1);
+    rig.run(512);
+    CHECK(rig.engine.padKeyNow() == 1);  // volta a seguir: D - 1 = C#
+}
+static void test_loop_section() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
     rig.engine.play();
@@ -592,6 +613,7 @@ int main() {
         {"mudar o tom: oitava acima, mesmo andamento, pulo", test_transpose_octave_keeps_tempo},
         {"mudar o tom: alinhado com a grade", test_transpose_aligned_with_grid},
         {"fade só da música; click e guia seguem", test_fade_only_music_click_and_guide_continue},
+        {"tom do pad à mão ou seguindo a música", test_pad_key_override},
         {"loop de seção", test_loop_section},
         {"parar no fim da seção", test_stop_at_section_end},
         {"tamanho de buffer não altera o áudio", test_block_size_does_not_change_output},

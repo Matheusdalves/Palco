@@ -1737,6 +1737,7 @@ void TesterApp::runCapture() {
             pendingAt_ = now;
         }
         if (part.size() > 3 && part[3] == "fadeout") engine_->fadeOut(4.0);  // 4ª parte opcional: tirar a música
+        if (part.size() > 3 && part[3] == "padkey") openPadKey_ = true;      // ou abrir a escolha do tom do pad
         captureStage_ = 3;
     }
 }
@@ -2089,10 +2090,27 @@ void TesterApp::drawHeader() {
     auto iconBtn = [&](const char* id, unsigned cp, int fb, bool on, const ImVec4& ac, const char* tip, const char* sub = nullptr) {
         const ImVec2 p(rx, by), q(rx + bw, by + bh);
         ImGui::SetCursorScreenPos(p);
-        const bool pressed = ImGui::InvisibleButton(id, ImVec2(bw, bh));
+        bool pressed = ImGui::InvisibleButton(id, ImVec2(bw, bh));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
         blockBg(p, q, h, ImGui::IsItemActive(), on, ac);
+        float holdT = 0;
+        if (std::strcmp(id, "pad") == 0) {
+            // segurar ~0,5 s (ou botão direito) abre a escolha do tom; o clique rápido liga/desliga
+            const bool act = ImGui::IsItemActive();
+            if (act) holdT = std::min(1.0f, ImGui::GetIO().MouseDownDuration[0] / 0.5f);
+            if (act && !padHold_ && holdT >= 1.0f) {
+                padHold_ = true;
+                openPadKey_ = true;
+            }
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) openPadKey_ = true;
+            if (pressed && padHold_) pressed = false;  // soltar depois de segurar não liga/desliga
+            if (!act) padHold_ = false;
+            padKeyAtX_ = p.x;
+            padKeyAtY_ = q.y + 6 * S;
+            if (holdT > 0.25f && !padHold_)  // barrinha mostrando o tempo de segurar
+                dl->AddRectFilled(ImVec2(p.x + 6 * S, q.y - 4 * S), ImVec2(p.x + 6 * S + (bw - 12 * S) * holdT, q.y - 2 * S), col(kAccent), 1 * S);
+        }
         focusRing(p, q, 6 * S);
         const ImVec4 ic = on ? ac : mix(lighten(kMuted, 0.35f), kText, h);
         if (std::strcmp(id, "pad") == 0) {
@@ -2122,12 +2140,80 @@ void TesterApp::drawHeader() {
     };
     const bool pad = engine_ && engine_->isPadEnabled();
     char tip[128];
-    if (s && s->key >= 0)
-        std::snprintf(tip, sizeof tip, "Pad em %s: %s", kKeys[((s->key + s->transpose) % 12 + 12) % 12], pad ? "ligado" : "desligado");
-    else
-        std::snprintf(tip, sizeof tip, "Pad: %s", pad ? "ligado" : "desligado");
-    const char* padKeyName = s && s->key >= 0 ? kKeys[((s->key + s->transpose) % 12 + 12) % 12] : "Pad";
+    const int padK = engine_ ? engine_->padKeyNow() : (s && s->key >= 0 ? ((s->key + s->transpose) % 12 + 12) % 12 : 0);
+    const bool padManual = s && s->padKey >= 0;
+    std::snprintf(tip, sizeof tip, "Pad em %s%s: %s\nSegure (ou botão direito) para escolher o tom", kKeys[padK],
+                  padManual ? " (escolhido à mão)" : "", pad ? "ligado" : "desligado");
+    const char* padKeyName = s ? kKeys[padK] : "Pad";
     if (iconBtn("pad", 0, IconWave, pad, kAccent, tip, padKeyName) && engine_) engine_->setPadEnabled(!pad);
+    // Popup de tom do pad: "Seguir a música" + grade 4×3 com os 12 tons
+    if (openPadKey_) {
+        openPadKey_ = false;
+        ImGui::OpenPopup("padkey");
+    }
+    ImGui::SetNextWindowPos(ImVec2(padKeyAtX_, padKeyAtY_));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 8 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * S, 10 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kBtn);
+    if (ImGui::BeginPopup("padkey") && s && cur >= 0 && cur < int(songs_.size())) {
+        Entry& pe = songs_[size_t(cur)];
+        ImDrawList* pl = ImGui::GetWindowDrawList();
+        const float kw = 56 * S, kh = 44 * S, kg = 6 * S;
+        const float gridW = 4 * kw + 3 * kg;
+        const int songK = s->key >= 0 ? ((s->key + s->transpose) % 12 + 12) % 12 : -1;
+        auto apply = [&](int k) {
+            pe.master->padKey = k;
+            if (engine_) engine_->setPadKey(k);
+            std::string err;
+            if (!savePadKey(pe, err)) message_ = "Não consegui gravar o tom do pad: " + err;
+            ImGui::CloseCurrentPopup();
+        };
+        // Seguir a música
+        {
+            const ImVec2 a = ImGui::GetCursorScreenPos(), b = a + ImVec2(gridW, 36 * S);
+            const bool follow = pe.master->padKey < 0;
+            if (ImGui::InvisibleButton("follow", b - a)) apply(-1);
+            const float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered());
+            pl->AddRectFilled(a, b, col(follow ? mix(kBtnHover, kAccent, 0.14f) : mix(lighten(kBtn, 0.04f), kBtnHover, hv)), 6 * S);
+            if (follow) pl->AddRect(a + ImVec2(1, 1), b - ImVec2(1, 1), col(kAccent), 5 * S, 0, 2 * S);
+            char lab[64];
+            std::snprintf(lab, sizeof lab, "Seguir a música%s%s", songK >= 0 ? "  ·  " : "", songK >= 0 ? kKeys[songK] : "");
+            textCentered(pl, uiFonts().mid, (a + b) * 0.5f - ImVec2(0, 1 * S), follow ? kAccent : kText, lab);
+            focusRing(a, b, 6 * S);
+        }
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        static const char* sharp[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+        static const char* flat[12] = {"", "Db", "", "Eb", "", "", "Gb", "", "Ab", "", "Bb", ""};
+        const ImVec2 g0 = ImGui::GetCursorScreenPos();
+        for (int k = 0; k < 12; ++k) {
+            const ImVec2 a(g0.x + float(k % 4) * (kw + kg), g0.y + float(k / 4) * (kh + kg)), b = a + ImVec2(kw, kh);
+            ImGui::SetCursorScreenPos(a);
+            ImGui::PushID(k);
+            if (ImGui::InvisibleButton("k", ImVec2(kw, kh))) apply(k);
+            const float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered());
+            const bool isCur = k == padK;
+            pl->AddRectFilled(a, b, col(isCur ? mix(kBtnHover, kAccent, 0.16f) : mix(lighten(kBtn, 0.04f), kBtnHover, hv)), 6 * S);
+            if (isCur) pl->AddRect(a + ImVec2(1, 1), b - ImVec2(1, 1), col(kAccent), 5 * S, 0, 2 * S);
+            const ImVec4 tc = isCur ? kAccent : kText;
+            if (flat[k][0]) {
+                textCentered(pl, uiFonts().title, ImVec2((a.x + b.x) / 2, a.y + 16 * S), tc, sharp[k]);
+                textCentered(pl, uiFonts().tinyBold ? uiFonts().tinyBold : uiFonts().label, ImVec2((a.x + b.x) / 2, b.y - 10 * S),
+                             isCur ? alpha(kAccent, 0.8f) : kMuted, flat[k]);
+            } else {
+                textCentered(pl, uiFonts().title, (a + b) * 0.5f - ImVec2(0, 1 * S), tc, sharp[k]);
+            }
+            if (k == songK) pl->AddCircleFilled(ImVec2(b.x - 8 * S, a.y + 8 * S), 3 * S, col(isCur ? kAccent : lighten(kMuted, 0.4f)), 12);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Pad em %s%s", sharp[k], k == songK ? " (tom da música)" : "");
+            focusRing(a, b, 6 * S);
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos(ImVec2(g0.x, g0.y + 3 * (kh + kg) - kg));
+        ImGui::Dummy(ImVec2(gridW, 0));
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
     const bool loop = engine_ && engine_->isLoopEnabled();
     std::snprintf(tip, sizeof tip, "Repetir seção: %s", loop ? "ligado" : "desligado");
     if (iconBtn("loop", kIcoRepeat, IconLoop, loop, kAccent, tip) && engine_) engine_->setLoopSection(!loop);
@@ -2877,6 +2963,64 @@ bool TesterApp::saveTranspose(Entry& e, std::string& err) {
         size_t at = lines.size();
         for (size_t i = 0; i < lines.size(); ++i)
             if (lines[i].rfind("key ", 0) == 0) { at = i + 1; break; }
+        if (at == lines.size())
+            for (size_t i = 0; i < lines.size(); ++i)
+                if (lines[i].rfind("section ", 0) == 0) { at = i; break; }
+        lines.insert(lines.begin() + long(at), t);
+    }
+    std::ofstream out(palcoFile, std::ios::trunc);
+    if (!out) {
+        err = "não consegui gravar o .palco";
+        return false;
+    }
+    for (const auto& l : lines) out << l << "\n";
+    return bool(out);
+}
+// Grava o tom do pad escolhido à mão ("pad_key D") no .palco; "seguir a música" tira a linha.
+// Antes da primeira mudança guarda uma cópia do .palco como ".palco.antes-v30" (não sobrescreve
+// uma cópia que já exista). Sem .palco, cria o arquivo completo (o writeSongFile já inclui o pad_key).
+bool TesterApp::savePadKey(Entry& e, std::string& err) {
+    if (e.source == "demo") return true;
+    const fs::path src = fs::u8path(palco::resolvePath(e.source));
+    std::error_code ec;
+    fs::path palcoFile;
+    if (src.extension() == ".palco") palcoFile = src;
+    const fs::path folder = e.report.folder.empty() ? src : fs::u8path(e.report.folder);
+    if (palcoFile.empty() && fs::is_directory(folder, ec))
+        for (const auto& it : fs::directory_iterator(folder, ec))
+            if (it.is_regular_file() && it.path().extension() == ".palco") {
+                palcoFile = it.path();
+                break;
+            }
+    if (palcoFile.empty()) {
+        const fs::path out = folder / fs::u8path(e.master->title + ".palco");
+        const auto u = out.u8string();
+        if (!palco::writeSongFile(*e.master, e.report, std::string(u.begin(), u.end()), err)) return false;
+        e.report.fromPalcoFile = true;
+        return true;
+    }
+    fs::path backup = palcoFile;
+    backup += ".antes-v30";
+    if (!fs::exists(backup, ec)) fs::copy_file(palcoFile, backup, ec);  // cópia de segurança, só uma vez
+    std::ifstream in(palcoFile);
+    if (!in) {
+        err = "não consegui ler o .palco";
+        return false;
+    }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t k = line.find_first_not_of(" \t");
+        if (k != std::string::npos && line.compare(k, 8, "pad_key ") == 0) continue;  // a antiga sai
+        lines.push_back(line);
+    }
+    in.close();
+    if (e.master->padKey >= 0) {
+        const std::string t = std::string("pad_key ") + kKeys[e.master->padKey % 12] + "       # tom do pad escolhido à mão";
+        size_t at = lines.size();
+        for (size_t i = 0; i < lines.size(); ++i)
+            if (lines[i].rfind("transpose ", 0) == 0 || lines[i].rfind("key ", 0) == 0) at = i + 1;
         if (at == lines.size())
             for (size_t i = 0; i < lines.size(); ++i)
                 if (lines[i].rfind("section ", 0) == 0) { at = i; break; }

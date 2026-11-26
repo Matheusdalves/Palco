@@ -57,6 +57,9 @@ public:
     bool setLoopSection(bool enabled);       // repete a seção atual até desligar
     bool setStopAtSectionEnd(bool enabled);  // para no fim da seção atual
     bool setPadEnabled(bool enabled);        // pad contínuo no tom da música atual
+    // Tom do pad do Palco para a música atual: 0..11 escolhe à mão; -1 volta a seguir a música
+    // (tom + transposição). Troca com fade cruzado. Fica guardado na música (Song::padKey).
+    bool setPadKey(int key);
     // Toca a música atual em outro tom (-12..12 semitons), sem mudar o andamento.
     // Muda a banda e os pads do VS; click e guia ficam como estão; o pad do Palco
     // acompanha o tom novo. Fica guardado na música (Song::transpose).
@@ -89,6 +92,7 @@ public:
     bool isLoopEnabled() const { return loopPub_.load(std::memory_order_relaxed); }
     bool isStopAtSectionEnd() const { return stopAtEndPub_.load(std::memory_order_relaxed); }
     bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
+    int padKeyNow() const { return padKeyPub_.load(std::memory_order_relaxed); }  // tom em que o pad está (0..11)
     bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
     int transpose() const { return transposePub_.load(std::memory_order_relaxed); }  // da música atual
     int fadeState() const { return fadePub_.load(std::memory_order_relaxed); }       // 1 subindo, -1 descendo, 0 nada
@@ -146,7 +150,7 @@ private:
         bool active = false;
     };
     enum class CmdType {
-        SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad, Transpose, Fade,
+        SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad, PadKey, Transpose, Fade,
         StemGain, StemMute, BusGain, Route, ClearRoutes
     };
     struct Command {
@@ -234,6 +238,7 @@ private:
     std::atomic<bool> loopPub_{false};
     std::atomic<bool> stopAtEndPub_{false};
     std::atomic<bool> padPub_{false};
+    std::atomic<int> padKeyPub_{0};
     std::atomic<bool> xfadePub_{false};
     std::atomic<int> transposePub_{0};
     std::atomic<int> fadePub_{0};

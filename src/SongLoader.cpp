@@ -147,6 +147,10 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
             int t = 0;
             ss >> t;
             song->transpose = std::clamp(t, -12, 12);
+        } else if (key == "pad_key") {  // tom do pad escolhido à mão (ex.: "pad_key D")
+            std::string k;
+            ss >> k;
+            song->padKey = parseKey(k);
         } else if (key == "section") {
             Section s;
             if (!readToken(ss, s.name) || !(ss >> s.startBar >> s.lengthBars)) {
@@ -506,6 +510,7 @@ bool writeSongFile(const Song& song, const ImportReport& report, const std::stri
     out << "beats " << song.beatsPerBar << "\n";
     if (song.key >= 0) out << "key " << keys[song.key] << "         # fonte: " << report.keySource << "\n";
     if (song.transpose) out << "transpose " << song.transpose << "     # semitons (tocar em outro tom)\n";
+    if (song.padKey >= 0) out << "pad_key " << keys[song.padKey] << "       # tom do pad escolhido à mão\n";
     if (song.gridOffset) out << "offset " << double(song.gridOffset) / song.sampleRate << "  # silêncio antes do tempo 1 (s)\n";
     if (!song.generateClick) out << "click off       # o VS já tem click\n";
     out << "\n# Seções: nome, compasso inicial, número de compassos. Exemplo:\n"

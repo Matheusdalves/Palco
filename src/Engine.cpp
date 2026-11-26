@@ -132,6 +132,7 @@ bool Engine::cancelJump() { Command c; c.type = CmdType::Jump; c.a = -1; return 
 bool Engine::setLoopSection(bool e) { Command c; c.type = CmdType::Loop; c.a = e; return send(c); }
 bool Engine::setStopAtSectionEnd(bool e) { Command c; c.type = CmdType::StopAtEnd; c.a = e; return send(c); }
 bool Engine::setPadEnabled(bool e) { Command c; c.type = CmdType::Pad; c.a = e; return send(c); }
+bool Engine::setPadKey(int key) { Command c; c.type = CmdType::PadKey; c.a = key < 0 ? -1 : key % 12; return send(c); }
 bool Engine::setTranspose(int st) { Command c; c.type = CmdType::Transpose; c.a = std::clamp(st, -12, 12); return send(c); }
 bool Engine::fadeIn(double sec) { Command c; c.type = CmdType::Fade; c.a = 1; c.value = float(std::max(0.0, sec)); return send(c); }
 bool Engine::fadeOut(double sec) { Command c; c.type = CmdType::Fade; c.a = -1; c.value = float(std::max(0.0, sec)); return send(c); }
@@ -172,6 +173,7 @@ void Engine::loadIntoMain(int index, int64_t startPos) {
 }
 
 int Engine::padKey() const {
+    if (main_.song && main_.song->padKey >= 0) return main_.song->padKey % 12;  // escolhido à mão
     const int key = main_.song && main_.song->key >= 0 ? main_.song->key : 0;
     return ((key + transpose_) % 12 + 12) % 12;
 }
@@ -307,6 +309,11 @@ void Engine::applyCommand(const Command& c) {
             loopSection_ = c.a != 0;
             break;
         case CmdType::StopAtEnd: stopAtSectionEnd_ = c.a != 0; break;
+        case CmdType::PadKey:
+            if (!song) break;
+            song->padKey = c.a;
+            pad_.setKey(padKey());
+            break;
         case CmdType::Pad: {
             padEnabled_ = c.a != 0;
             if (song) pad_.setKey(padKey());
@@ -690,6 +697,7 @@ void Engine::processBlock(float* const* outputs, int n) {
     loopPub_.store(loopSection_, std::memory_order_relaxed);
     stopAtEndPub_.store(stopAtSectionEnd_, std::memory_order_relaxed);
     padPub_.store(padEnabled_, std::memory_order_relaxed);
+    padKeyPub_.store(main_.song ? padKey() : 0, std::memory_order_relaxed);
     xfadePub_.store(out_.active, std::memory_order_relaxed);
     transposePub_.store(transpose_, std::memory_order_relaxed);
     fadePub_.store(masterStep_ > 0.0f ? 1 : masterStep_ < 0.0f ? -1 : 0, std::memory_order_relaxed);

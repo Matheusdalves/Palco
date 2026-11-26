@@ -56,6 +56,7 @@ struct Song {
     int beatsPerBar = 4;
     int key = -1;                // tom: 0=C, 1=C#, ... 11=B; -1 = não informado
     int transpose = 0;           // semitons para cima/baixo ao tocar (-12..12), sem mudar o andamento
+    int padKey = -1;             // tom do pad do Palco escolhido à mão (0..11); -1 = segue a música (tom + transpose)
     int64_t gridOffset = 0;      // frame do tempo 1 do compasso 1 (silêncio antes do click)
     bool generateClick = true;   // false quando o VS já traz um stem de click
     std::vector<Stem> stems;
