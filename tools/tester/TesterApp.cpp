@@ -6,6 +6,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -929,15 +930,43 @@ void surface(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, float hov, bool held, 
     if (active) dl->AddRect(a + ImVec2(1 * S, 1 * S), b - ImVec2(1 * S, 1 * S), col(ac), std::max(0.0f, r - 1 * S), 0, 2 * S);
 }
 
+// Ícones só de contorno (traço uniforme), para a barra do topo: play, pausa, anterior, próxima,
+// parar e parar no fim. r = metade da altura do ícone.
+void drawOutlineIcon(ImDrawList* dl, int ic, ImVec2 c, float r, ImU32 fg, float th) {
+    switch (ic) {
+        case IconPlay: dl->AddTriangle({c.x - r * 0.62f, c.y - r}, {c.x - r * 0.62f, c.y + r}, {c.x + r * 0.95f, c.y}, fg, th); break;
+        case IconPause:
+            dl->AddRect({c.x - r * 0.70f, c.y - r}, {c.x - r * 0.20f, c.y + r}, fg, 1.5f, 0, th);
+            dl->AddRect({c.x + r * 0.20f, c.y - r}, {c.x + r * 0.70f, c.y + r}, fg, 1.5f, 0, th);
+            break;
+        case IconStop: dl->AddRect({c.x - r * 0.8f, c.y - r * 0.8f}, {c.x + r * 0.8f, c.y + r * 0.8f}, fg, 2, 0, th); break;
+        case IconPrev:
+            dl->AddLine({c.x - r * 0.85f, c.y - r}, {c.x - r * 0.85f, c.y + r}, fg, th);
+            dl->AddTriangle({c.x + r * 0.85f, c.y - r}, {c.x + r * 0.85f, c.y + r}, {c.x - r * 0.45f, c.y}, fg, th);
+            break;
+        case IconNext:
+            dl->AddLine({c.x + r * 0.85f, c.y - r}, {c.x + r * 0.85f, c.y + r}, fg, th);
+            dl->AddTriangle({c.x - r * 0.85f, c.y - r}, {c.x - r * 0.85f, c.y + r}, {c.x + r * 0.45f, c.y}, fg, th);
+            break;
+        case IconStopEnd:
+            dl->AddTriangle({c.x - r * 0.9f, c.y - r * 0.85f}, {c.x - r * 0.9f, c.y + r * 0.85f}, {c.x + r * 0.35f, c.y}, fg, th);
+            dl->AddLine({c.x + r * 0.75f, c.y - r}, {c.x + r * 0.75f, c.y + r}, fg, th);
+            break;
+        default: drawShapeIcon(dl, ic, c, r, fg); break;
+    }
+}
+
 bool roundButton(const char* id, ImVec2 c, float r, unsigned cp, int fb, bool active, const ImVec4& ac, const char* tip,
-                 bool big = false) {
+                 bool big = false, bool outline = false) {
     ImGui::SetCursorScreenPos(ImVec2(c.x - r, c.y - r));
     const bool pressed = ImGui::InvisibleButton(id, ImVec2(r * 2, r * 2));
     const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
     const float h = anim(ImGui::GetItemID(), hovered);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddCircleFilled(c, r, col(held ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), 48);
-    icon(dl, cp, fb, c, active ? ac : mix(lighten(kMuted, 0.4f), kText, h), big);
+    const ImVec4 fg = active ? ac : mix(lighten(kMuted, 0.4f), kText, h);
+    if (outline) drawOutlineIcon(dl, fb, c, r * 0.36f, col(fg), 2 * ui());
+    else icon(dl, cp, fb, c, fg, big);
     focusRing(c - ImVec2(r, r), c + ImVec2(r, r), r);
     if (tip && hovered) ImGui::SetTooltip("%s", tip);
     return pressed;
@@ -2020,34 +2049,33 @@ void TesterApp::drawHeader() {
     float gx = std::max(leftEnd, wp.x + (ws.x - groupW) / 2);
     if (gx + groupW + 24 * S + rightW > wp.x + ws.x - 20 * S) gx = std::max(leftEnd, wp.x + ws.x - 20 * S - rightW - 24 * S - groupW);
     float cx = gx + rS;
-    if (roundButton("prev", ImVec2(cx, cy), rS, kIcoPrev, IconPrev, false, kAccent, "Música anterior") && engine_) engine_->previousSong();
+    if (roundButton("prev", ImVec2(cx, cy), rS, kIcoPrev, IconPrev, false, kAccent, "Música anterior", false, true) && engine_) engine_->previousSong();
     cx += rS + gap + rP;
     {
-        // TOCAR: círculo com o acento e brilho pulsando enquanto toca
+        // TOCAR: círculo no tom dos botões, com o play (ou a pausa) só de contorno em verde-água; brilho suave tocando
         const ImVec2 c(cx, cy);
         if (playing) {
             const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 3.0f);
             for (int i = 3; i >= 1; --i)
-                dl->AddCircleFilled(c, rP + float(i) * (3.0f + 2.0f * pulse) * S, col(kAccent, 0.05f + 0.02f * pulse), 48);
+                dl->AddCircleFilled(c, rP + float(i) * (2.0f + 1.5f * pulse) * S, col(kAccent, 0.03f + 0.015f * pulse), 48);
         }
         ImGui::SetCursorScreenPos(ImVec2(c.x - rP, c.y - rP));
         const bool pressed = ImGui::InvisibleButton("play", ImVec2(rP * 2, rP * 2));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
-        dl->AddCircleFilled(c, rP, col(ImGui::IsItemActive() ? darken(kAccent, 0.08f) : lighten(kAccent, 0.10f * h)), 48);  // verde-água sólido
-        icon(dl, playing ? kIcoPause : kIcoPlay, playing ? IconPause : IconPlay, c + ImVec2(playing ? 0 : 2 * S, 0),
-             ImVec4(0.03f, 0.12f, 0.10f, 1), true);
+        dl->AddCircleFilled(c, rP, col(ImGui::IsItemActive() ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), 48);
+        drawOutlineIcon(dl, playing ? IconPause : IconPlay, c + ImVec2(playing ? 0 : 2 * S, 0), 13 * S, col(lighten(kAccent, 0.1f * h)), 2 * S);
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
         if (hovered) ImGui::SetTooltip(playing ? "Pausar (espaço)" : "Tocar (espaço)");
         if (pressed && engine_) playing ? engine_->pause() : engine_->play();
     }
     cx += rP + gap + rS;
-    if (roundButton("stop", ImVec2(cx, cy), rS, kIcoStop, IconStop, false, kAccent, "Parar e voltar ao início") && engine_) {
+    if (roundButton("stop", ImVec2(cx, cy), rS, kIcoStop, IconStop, false, kAccent, "Parar e voltar ao início", false, true) && engine_) {
         engine_->pause();
         engine_->seek(0);
     }
     cx += rS * 2 + gap;
-    if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música") && engine_) engine_->nextSong();
+    if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
 
     // Controles da música: blocos de 64×52 (raio 10, 6 px entre eles) com ícone de 24 px,
     // alinhados à direita numa linha, no meio da altura do topo. O nome e o estado ficam na dica.
@@ -2067,9 +2095,24 @@ void TesterApp::drawHeader() {
         blockBg(p, q, h, ImGui::IsItemActive(), on, ac);
         focusRing(p, q, 6 * S);
         const ImVec4 ic = on ? ac : mix(lighten(kMuted, 0.35f), kText, h);
-        if (sub) {  // ícone em cima e um texto pequeno embaixo (o tom do pad)
-            icon(dl, cp, fb, ImVec2((p.x + q.x) / 2, p.y + 20 * S), ic, false, false, true);
-            textCentered(dl, uiFonts().label, ImVec2((p.x + q.x) / 2, q.y - 11 * S), on ? ac : kMuted, sub);
+        if (std::strcmp(id, "pad") == 0) {
+            // PAD em texto (semibold 13 px, letras um pouco espaçadas) e o tom pequeno embaixo
+            ImFont* lf = uiFonts().label;
+            const char* word = "PAD";
+            const float sp = 1.5f * S;
+            float tw = 0;
+            for (const char* k = word; *k; ++k) tw += textSize(lf, std::string(1, *k).c_str()).x + (k[1] ? sp : 0);
+            float tx = std::floor((p.x + q.x - tw) / 2);
+            const float ty = p.y + (sub ? 12 * S : (bh - FS(lf)) / 2 - 1 * S);
+            const ImVec4 tc = on ? ac : mix(kMuted, kText, h);
+            for (const char* k = word; *k; ++k) {
+                const std::string ch(1, *k);
+                text(dl, lf, ImVec2(tx, ty), tc, ch.c_str());
+                tx += textSize(lf, ch.c_str()).x + sp;
+            }
+            if (sub) textCentered(dl, uiFonts().tinyBold ? uiFonts().tinyBold : lf, ImVec2((p.x + q.x) / 2, q.y - 12 * S), on ? alpha(ac, 0.8f) : kMuted, sub);
+        } else if (cp == 0) {
+            drawOutlineIcon(dl, fb, (p + q) * 0.5f, 10 * S, col(ic), 2 * S);
         } else {
             icon(dl, cp, fb, (p + q) * 0.5f, ic, false, false, true);
         }
@@ -2118,7 +2161,7 @@ void TesterApp::drawHeader() {
         const ImVec2 ctr = (p + q) * 0.5f;
         const ImVec2 bl(ctr.x - hw, ctr.y + hh), br(ctr.x + hw, ctr.y + hh);
         const ImVec2 top = goingIn ? ImVec2(ctr.x + hw, ctr.y - hh) : ImVec2(ctr.x - hw, ctr.y - hh);
-        const ImVec4 ink = silent ? kInk : alpha(fade < 0 ? lighten(kAmber, 0.2f) : fade > 0 ? lighten(kAccent, 0.2f) : kText, blink);
+        const ImVec4 ink = silent ? kInk : alpha(fade != 0 ? lighten(kAmber, 0.2f) : mix(lighten(kMuted, 0.35f), kText, h), blink);
         if (fade != 0) {  // enche de baixo para cima conforme o volume da música
             const float fillY = bl.y - level * (bl.y - top.y);
             dl->PushClipRect(ImVec2(p.x, fillY), q, true);
