@@ -1241,6 +1241,16 @@ std::string sectionCode(const std::string& name) {
     return code + num;
 }
 
+// Texto numa linha que cabe em w: inteiro, ou cortado com "…" no fim (nunca no meio de uma letra).
+std::string ellipsize(ImFont* f, const std::string& s, float w) {
+    if (textSize(f, s.c_str()).x <= w) return s;
+    static const char* kEll = "\xE2\x80\xA6";
+    std::string t = s;
+    while (!t.empty() && textSize(f, (t + kEll).c_str()).x > w) t.resize(utf8Prev(t, t.size()));
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    return t + kEll;
+}
+
 // O que cabe no chip: nome inteiro, a abreviação ou só as primeiras letras (nunca no meio de uma letra).
 std::string fitSectionName(const std::string& name, float w, ImFont* f) {
     if (textSize(f, name.c_str()).x <= w) return name;
@@ -1962,7 +1972,7 @@ void TesterApp::drawHeader() {
     text(dl, uiFonts().big, ImVec2(x, cy - bs.y / 2 - 9 * S), kText, big);
     std::snprintf(sub, sizeof sub, "BPM  ·  %d/4", s ? s->beatsPerBar : 4);
     text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + bs.y / 2 - 8 * S), kMuted, sub);
-    x += std::max(bs.x, textSize(uiFonts().label, sub).x) + 22 * S;
+    x += 64 * S + 22 * S;  // largura fixa: o conteúdo nunca empurra o resto
     dl->AddLine(ImVec2(x, wp.y + 22 * S), ImVec2(x, wp.y + ws.y - 22 * S), col(1, 1, 1, 0.05f));  // divisor bem discreto
     x += 22 * S;
 
@@ -1984,11 +1994,12 @@ void TesterApp::drawHeader() {
         std::snprintf(big, sizeof big, "0:00");
         std::snprintf(sub, sizeof sub, "sem música");
     }
-    const float timeW = std::max(textSize(uiFonts().big, "00:00").x, textSize(uiFonts().label, sub).x);
+    // largura reservada para o pior caso (algarismos do Segoe UI já têm a mesma largura)
+    const float timeW = std::max(textSize(uiFonts().big, "contagem").x, textSize(uiFonts().label, "compasso 128.4  ·  de 12:34").x);
     const ImVec2 ts = textSize(uiFonts().big, big);
     text(dl, uiFonts().big, ImVec2(x, cy - ts.y / 2 - 9 * S), tc, big);
     text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + ts.y / 2 - 8 * S), kMuted, sub);
-    x += std::max(timeW, ts.x) + 22 * S;
+    x += timeW + 22 * S;
     dl->AddLine(ImVec2(x, wp.y + 22 * S), ImVec2(x, wp.y + ws.y - 22 * S), col(1, 1, 1, 0.05f));  // divisor bem discreto
     x += 22 * S;
 
@@ -1997,7 +2008,7 @@ void TesterApp::drawHeader() {
     const float rightW = 4 * 64 * S + 3 * 6 * S;  // 4 blocos de 64 px
 
     // Seção atual: nome, um bloco por compasso e o cartão "a seguir"
-    float leftEnd = x;
+    const float leftEnd = x + 240 * S + 18 * S + 180 * S + 16 * S;  // fixo: com ou sem música, o transporte não anda
     if (s && engine_) {
         const int ns = int(s->sections.size());
         const int curSec = engine_->currentSection();
@@ -2005,10 +2016,10 @@ void TesterApp::drawHeader() {
         if (pend < 0 && pendingSec_ >= 0 && pendingSong_ == cur) pend = pendingSec_;
         const double fpb = s->framesPerBar();
         const double posF = double(engine_->positionFrames());
-        const float areaEnd = wp.x + ws.x - 20 * S - rightW - 24 * S - groupW - 16 * S;
-        const float avail = std::max(200.0f * S, areaEnd - x);
-        const float cardW = std::clamp(avail * 0.42f, 120 * S, 176 * S);
-        const float blocksMax = avail - cardW - 18 * S;
+        // Larguras FIXAS (não dependem do nome da seção nem da música): seção atual 240 px,
+        // "a seguir" 180 px. Assim o transporte e os botões da direita nunca mudam de lugar.
+        const float cardW = 180 * S;
+        const float blocksMax = 240 * S;
         const bool hasSec = curSec >= 0 && curSec < ns;
         const palco::Section* sec = hasSec ? &s->sections[size_t(curSec)] : nullptr;
         const ImVec4 sc = sec ? sectionColor(sec->name) : kMuted;
@@ -2017,38 +2028,39 @@ void TesterApp::drawHeader() {
         const float topY = cy - 22 * S;
         const float nameH = FS(sf);
         dl->AddRectFilled(ImVec2(x, topY + nameH / 2 - 4 * S), ImVec2(x + 10 * S, topY + nameH / 2 + 6 * S), col(sc), 2.5f * S);
-        dl->PushClipRect(ImVec2(x, wp.y), ImVec2(x + blocksMax, wp.y + ws.y), true);
-        text(dl, sf, ImVec2(x + 18 * S, topY), kText, nm);
-        dl->PopClipRect();
-        float usedW = std::min(blocksMax, 18 * S + textSize(sf, nm).x);
+        // nome numa linha, com "…" se não couber (o nome inteiro fica na dica)
+        const std::string nmShown = ellipsize(sf, nm, blocksMax - 18 * S);
+        text(dl, sf, ImVec2(x + 18 * S, topY), kText, nmShown.c_str());
+        const float usedW = blocksMax;
+        const float by = cy + 10 * S;
         if (sec && fpb > 0) {
             const int len = std::max(1, sec->lengthBars);
-            int group = 1;
-            while ((len + group - 1) / group > 16) group *= 2;  // seção longa: 1 bloco = 2 (ou mais) compassos
-            const int nb = (len + group - 1) / group;
             const int barNow = int(std::floor((posF - double(s->gridOffset)) / fpb)) + 1;
             const int idx = std::clamp(barNow - sec->startBar, 0, len - 1);
-            const int curB = idx / group;
+            // "3 de 8" alinhado à direita, numa largura reservada para "88 de 88"
             char bt[32];
             std::snprintf(bt, sizeof bt, "%d de %d", idx + 1, len);
-            const float btW = textSize(uiFonts().label, bt).x + 8 * S;
-            float bw = 18 * S;
-            const float bg = 3 * S;
-            const float room = blocksMax - btW;
-            if (float(nb) * (bw + bg) - bg > room) bw = std::max(5 * S, (room + bg) / float(nb) - bg);
-            const float by = cy + 10 * S;
-            for (int k = 0; k < nb; ++k) {
-                const ImVec2 a(x + float(k) * (bw + bg), by), b(a.x + bw, by + 6 * S);
-                dl->AddRectFilled(a, b, col(k <= curB ? sc : kIdle), 2 * S);
-                if (k == curB) dl->AddRect(a - ImVec2(1.5f * S, 1.5f * S), b + ImVec2(1.5f * S, 1.5f * S), col(1, 1, 1, 0.6f), 3 * S, 0, 1.2f * S);
+            const float btW = textSize(uiFonts().label, "88 de 88").x + 8 * S;
+            text(dl, uiFonts().label, ImVec2(x + blocksMax - textSize(uiFonts().label, bt).x, by - 5 * S), kMuted, bt);
+            // faixa fixa das pílulas: largura = faixa / compassos (mínimo 4 px); senão, barra contínua
+            const float band = blocksMax - btW, bg = 3 * S;
+            const float bw = (band + bg) / float(len) - bg;
+            if (bw >= 4 * S) {
+                const float pw = std::min(18 * S, bw);
+                for (int k = 0; k < len; ++k) {
+                    const ImVec2 a(x + float(k) * (pw + bg), by), b(a.x + pw, by + 6 * S);
+                    dl->AddRectFilled(a, b, col(k <= idx ? sc : kIdle), 2 * S);
+                    if (k == idx) dl->AddRect(a - ImVec2(1.5f * S, 1.5f * S), b + ImVec2(1.5f * S, 1.5f * S), col(1, 1, 1, 0.6f), 3 * S, 0, 1.2f * S);
+                }
+            } else {
+                const float t = float(idx + 1) / float(len);
+                dl->AddRectFilled(ImVec2(x, by), ImVec2(x + band - 8 * S, by + 6 * S), col(kIdle), 3 * S);
+                dl->AddRectFilled(ImVec2(x, by), ImVec2(x + (band - 8 * S) * t, by + 6 * S), col(sc), 3 * S);
             }
-            const float blocksW = float(nb) * (bw + bg) - bg;
-            if (blocksW + btW <= blocksMax + 1) text(dl, uiFonts().label, ImVec2(x + blocksW + 8 * S, by - 5 * S), kMuted, bt);
-            usedW = std::max(usedW, std::min(blocksMax, blocksW + btW));
-            // dica com a seção inteira
-            if (ImGui::IsMouseHoveringRect(ImVec2(x, topY), ImVec2(x + usedW, by + 8 * S)))
-                ImGui::SetTooltip("%s  ·  compassos %d a %d%s", sec->name.c_str(), sec->startBar, sec->startBar + len - 1,
-                                  group > 1 ? "\nCada bloco = 2 compassos" : "");
+        }
+        if (ImGui::IsMouseHoveringRect(ImVec2(x, topY), ImVec2(x + blocksMax, by + 8 * S))) {  // dica com a seção inteira
+            if (sec) ImGui::SetTooltip("%s  ·  compassos %d a %d", sec->name.c_str(), sec->startBar, sec->startBar + sec->lengthBars - 1);
+            else ImGui::SetTooltip("%s", nm);
         }
         // Cartão "a seguir": tracejado com a próxima seção; com pulo agendado, verde-água com o destino.
         const float cx0 = x + usedW + 18 * S;
@@ -2087,7 +2099,8 @@ void TesterApp::drawHeader() {
             dashedRect(dl, ca, cb, 10 * S, col(kDash), 1.2f * S);
         }
         dl->PushClipRect(ca + ImVec2(1, 1), cb - ImVec2(1, 1), true);
-        text(dl, uiFonts().label, ImVec2(ca.x + 12 * S, ca.y + 6 * S), pend >= 0 ? kAccent : kMuted, lab.c_str());
+        text(dl, uiFonts().label, ImVec2(ca.x + 12 * S, ca.y + 6 * S), pend >= 0 ? kAccent : kMuted,
+             ellipsize(uiFonts().label, lab, cardW - 24 * S).c_str());
         float nx = ca.x + 12 * S;
         const float ny = ca.y + 23 * S;
         if (next >= 0) {
@@ -2095,12 +2108,12 @@ void TesterApp::drawHeader() {
             dl->AddRectFilled(ImVec2(nx, ny + 5 * S), ImVec2(nx + 8 * S, ny + 13 * S), col(ncol), 2 * S);
             nx += 14 * S;
         }
-        text(dl, uiFonts().mid, ImVec2(nx, ny), next >= 0 || cur + 1 < int(songs_.size()) ? kText : kMuted, nextName.c_str());
+        text(dl, uiFonts().mid, ImVec2(nx, ny), next >= 0 || cur + 1 < int(songs_.size()) ? kText : kMuted,
+             ellipsize(uiFonts().mid, nextName, cb.x - 10 * S - nx).c_str());
         dl->PopClipRect();
         if (ImGui::IsMouseHoveringRect(ca, cb))
             ImGui::SetTooltip(pend >= 0 ? "Pulo agendado para %s\nClique em outra seção na linha do tempo para trocar" : "Depois desta seção: %s",
                               nextName.c_str());
-        leftEnd = cb.x + 16 * S;
     }
 
     // Transporte (centralizado quando couber)
