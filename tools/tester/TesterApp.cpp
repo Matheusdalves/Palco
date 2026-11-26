@@ -2548,21 +2548,21 @@ void TesterApp::drawTimeline(Entry& e) {
     int badgeHover = -1;
     {
         const int pend = engine_->pendingSection();
-        const float r = 9 * S;
-        ImFont* bf = uiFonts().label;
+        const float r = 7.5f * S;  // selo de 15 px: a faixa da onda é baixa, então ele fica discreto
+        ImFont* bf = uiFonts().tinyBold ? uiFonts().tinyBold : uiFonts().label;
         const ImVec2 m = ImGui::GetMousePos();
         for (int i = 0; i < nSec; ++i) {
             const float x0 = secX0[size_t(i)], x1 = secX1[size_t(i)];
-            if (x1 - x0 < 2 * r + 6 * S) continue;  // seção estreita demais: só o chip de cima
+            if (x1 - x0 < 30 * S) continue;  // seção estreita demais: só o chip de cima
             const ImVec4 c = lighten(secCol[size_t(i)], 0.15f);
             const bool sched = i == pendingSec_ || i == pend;
             const std::string code = sectionCode(s.sections[size_t(i)].name);
             const float tw = textSize(bf, code.c_str()).x;
-            const float bwid = std::max(2 * r, tw + 10 * S);  // vira pílula se a sigla for comprida
-            const ImVec2 ba(x0 + 5 * S, b0.y + 5 * S), bb(ba.x + bwid, ba.y + 2 * r);
+            const float bwid = std::max(2 * r, tw + 8 * S);  // vira pílula se a sigla for comprida
+            const ImVec2 ba(x0 + 4 * S, b0.y + 3 * S), bb(ba.x + bwid, ba.y + 2 * r);
             dl->AddRectFilled(ba, bb, col(sched ? kAccent : ImVec4(0.043f, 0.055f, 0.071f, 0.92f)), r);
             if (!sched) dl->AddRect(ba, bb, col(c), r, 0, 1.5f * S);
-            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 1 * S), sched ? kDarkText : c, code.c_str());
+            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 0.5f * S), sched ? kDarkText : c, code.c_str());
             if (m.x >= ba.x && m.x <= bb.x && m.y >= ba.y && m.y <= bb.y) badgeHover = i;
             if (i == curSec && engine_->isLoopEnabled() && x1 - x0 > bwid + 2 * r + 16 * S) {
                 const ImVec2 lc(x1 - 5 * S - r, ba.y + r);

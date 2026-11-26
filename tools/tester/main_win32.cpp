@@ -210,6 +210,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     f.section = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 22.0f * scale, nullptr, latin);
     f.heavy = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 44.0f * scale, nullptr, latin);
     f.tiny = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 9.0f * scale, nullptr, latin);
+    f.tinyBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 10.0f * scale, nullptr, latin);
     f.iconSmall = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 14.0f * scale, nullptr, iconRanges);
     if (!f.iconSmall) f.iconSmall = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 14.0f * scale, nullptr, iconRanges);
     f.iconMid = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 24.0f * scale, nullptr, iconRanges);
