@@ -3779,26 +3779,32 @@ void TesterApp::drawOutputs() {
 
     ImGui::Dummy(ImVec2(0, 14 * S));
     sectionTitle("Para onde vai cada parte");
-    static const std::vector<std::string> modes = {"Estéreo", "Mono", "Desligado"};
-    static const std::vector<std::string> groupModes = {"Estéreo", "Mono", "Desligado", "Igual à Banda"};
     // Linhas: Banda (saída geral da música), Click, Guia, cada grupo da música e o Pad.
+    // Colunas "Saída" e "2ª saída": uma saída = mono (soma L+R); duas = estéreo (1ª = esquerda, 2ª = direita).
     static const int order[] = {palco::BusBand, palco::BusClick, palco::BusGuide, palco::BusDrums, palco::BusPerc,
                                 palco::BusBass, palco::BusGtr, palco::BusKeys, palco::BusVox, palco::BusPad};
     std::vector<std::string> outNames;
     for (int o = 0; o < outputs_; ++o) outNames.push_back("Saída " + std::to_string(o + 1));
+    auto describe = [&](const Route& r) -> std::string {
+        if (r.mode == 2) return "desligado";
+        if (r.mode == 1) return outNames[size_t(r.a)];
+        return "Saídas " + std::to_string(r.a + 1) + " e " + std::to_string(r.b + 1);
+    };
     bool changed = false;
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(10 * S, 6 * S));
-    if (ImGui::BeginTable("routes", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+    if (ImGui::BeginTable("routes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("Parte");
-        ImGui::TableSetupColumn("Modo");
-        ImGui::TableSetupColumn("Esquerda / mono");
-        ImGui::TableSetupColumn("Direita");
+        ImGui::TableSetupColumn("Saída");
+        ImGui::TableSetupColumn("2ª saída");
         ImGui::PushFont(F(uiFonts().label));
         ImGui::TableHeadersRow();
         ImGui::PopFont();
         for (int b : order) {
             Route& r = routes_[b];
             const bool group = b >= palco::BusDrums;
+            if (!group && r.mode == 3) r.mode = 0;
+            r.a = std::clamp(r.a, 0, outputs_ - 1);
+            r.b = std::clamp(r.b, 0, outputs_ - 1);
             ImGui::PushID(b);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -3810,28 +3816,50 @@ void TesterApp::drawOutputs() {
             }
             if (group) ImGui::TextColored(lighten(kMuted, 0.4f), "%s", kBusNames[b]);
             else ImGui::TextUnformatted(kBusNames[b]);
+            // "Saída": [Igual à Banda] · Desligado · Saída 1..N
             ImGui::TableNextColumn();
-            if (!group && r.mode == 3) r.mode = 0;
-            changed |= dropdown("mode", 150 * S, group ? groupModes : modes, &r.mode);
-            ImGui::TableNextColumn();
-            r.a = std::clamp(r.a, 0, outputs_ - 1);
-            r.b = std::clamp(r.b, 0, outputs_ - 1);
-            if (r.mode == 3) {  // segue a Banda: mostra para onde vai, sem deixar mudar aqui
-                const Route& band = routes_[palco::BusBand];
-                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5 * S);
-                if (band.mode == 2) ImGui::TextColored(kMuted, "como a Banda (desligado)");
-                else if (band.mode == 1) ImGui::TextColored(kMuted, "como a Banda: %s", outNames[size_t(band.a)].c_str());
-                else ImGui::TextColored(kMuted, "como a Banda: %s / %s", outNames[size_t(band.a)].c_str(), outNames[size_t(band.b)].c_str());
-            } else if (r.mode != 2) {
-                changed |= dropdown("a", 140 * S, outNames, &r.a);
+            std::vector<std::string> first;
+            if (group) first.push_back("Igual à Banda");
+            first.push_back("Desligado");
+            for (const auto& n : outNames) first.push_back(n);
+            const int base = group ? 2 : 1;  // índice da "Saída 1" na lista
+            int sel = r.mode == 3 ? 0 : r.mode == 2 ? base - 1 : base + r.a;
+            if (dropdown("out1", 170 * S, first, &sel)) {
+                changed = true;
+                if (group && sel == 0) r.mode = 3;
+                else if (sel == base - 1) r.mode = 2;
+                else {
+                    const bool wasOn = r.mode == 0 || r.mode == 1;
+                    r.a = sel - base;
+                    if (!wasOn) r.mode = 1;  // ligando agora: começa mono (escolha a 2ª saída para estéreo)
+                }
             }
+            // "2ª saída": nenhuma (mono) · Saída 1..N (estéreo)
             ImGui::TableNextColumn();
-            if (r.mode == 0) changed |= dropdown("b", 140 * S, outNames, &r.b);
+            if (r.mode == 3) {
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5 * S);
+                ImGui::TextColored(kMuted, "como a Banda: %s", describe(routes_[palco::BusBand]).c_str());
+            } else if (r.mode == 2) {
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5 * S);
+                ImGui::TextColored(kMuted, "—");
+            } else {
+                std::vector<std::string> second;
+                second.push_back("nenhuma (mono)");
+                for (const auto& n : outNames) second.push_back(n);
+                int sel2 = r.mode == 0 ? r.b + 1 : 0;
+                if (dropdown("out2", 170 * S, second, &sel2)) {
+                    changed = true;
+                    if (sel2 == 0) r.mode = 1;
+                    else {
+                        r.mode = 0;
+                        r.b = sel2 - 1;
+                    }
+                }
+            }
             ImGui::PopID();
         }
         ImGui::EndTable();
-    }
-    ImGui::PopStyleVar();
+    }    ImGui::PopStyleVar();
     if (changed) {
         applyRoutes();
         routesSaved_ = true;
@@ -3843,7 +3871,7 @@ void TesterApp::drawOutputs() {
         saveSettings();
     }
     ImGui::PushFont(F(uiFonts().label));
-    ImGui::TextColored(kMuted, "Os grupos vêm do mixer (Bateria, Baixo…). \"Igual à Banda\" é o padrão; instrumentos sem grupo saem pela Banda.");
+    ImGui::TextColored(kMuted, "Uma saída = mono; com a 2ª saída, estéreo (1ª esquerda, 2ª direita). Os grupos vêm do mixer; \"Igual à Banda\" é o padrão.");
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, 4 * S));
     if (button("Voltar ao roteamento padrão", BtnSecondary)) {
