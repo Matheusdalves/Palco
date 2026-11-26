@@ -180,10 +180,14 @@ private:
     // Próximo ponto onde a posição salta (pulo agendado ou volta do loop): em `at`
     // a música passa a tocar de `at + delta`. false se não há salto agendado.
     bool upcomingJump(int64_t& at, int64_t& delta) const;
-    // Mudança de tom: os stems de banda/pad da música atual passam por aqui.
+    // Mudança de tom: os stems da música atual passam por aqui. Um stretcher estéreo
+    // por DESTINO: os barramentos de música com o mesmo roteamento (e o mesmo volume)
+    // somam juntos antes de mudar de tom; o resultado entra no primeiro deles.
     struct Stretcher;
+    static constexpr int kMaxDest = 7;  // BusBand + 6 grupos
     void applyTranspose(int semitones);
     void primeStretcher();
+    void updateDestinations();
     int padKey() const;
     void renderClick(int offset, int numFrames);
     void applyDefaultRouting();
@@ -216,7 +220,10 @@ private:
 
     // Mudança de tom (signalsmith-stretch). Os stems de banda/pad da música atual
     // são lidos `stretchLatency_` quadros adiantados, para sair alinhados com o click.
-    std::unique_ptr<Stretcher> stretch_;
+    std::vector<std::unique_ptr<Stretcher>> stretch_;  // kMaxDest, criados no construtor (nada aloca no áudio)
+    int destOf_[kNumBuses] = {};  // destino de cada barramento de música (-1: não é música)
+    int destBus_[kMaxDest] = {};  // barramento que recebe a saída de cada destino
+    int nDest_ = 0;
     int transpose_ = 0;
     int stretchLatency_ = 0;
     bool stretchSeek_ = true;  // precisa preparar o stretcher antes do próximo bloco tocado

@@ -10,15 +10,25 @@
 
 namespace palco {
 
-// Barramentos fixos da prova técnica. Cada barramento é estéreo e vai para as
-// saídas físicas através da matriz de roteamento do Engine.
+// Barramentos. Cada barramento é estéreo e vai para as saídas físicas através da
+// matriz de roteamento do Engine. A música soa em BusBand ("Outros") e nos
+// barramentos dos grupos (Bateria, Percussão, Baixo, Guitarras, Teclas, Vozes),
+// que por padrão saem por onde a Banda sai.
 enum Bus : int {
-    BusBand = 0,   // banda (vai para o PA / FOH)
-    BusClick = 1,  // click gerado pelo motor (só no ponto)
+    BusBand = 0,   // banda / outros instrumentos (vai para o PA / FOH)
+    BusClick = 1,  // click (só no ponto)
     BusGuide = 2,  // guia falada (só no ponto)
-    BusPad = 3,    // pads e ambiências
-    kNumBuses = 4
+    BusPad = 3,    // pad sintetizado pelo Palco (e pads do VS sem grupo)
+    BusDrums = 4,  // grupos da música
+    BusPerc = 5,
+    BusBass = 6,
+    BusGtr = 7,
+    BusKeys = 8,
+    BusVox = 9,
+    kNumBuses = 10
 };
+// Barramentos que levam a música (entram no fade e na mudança de tom).
+inline bool isMusicBus(int b) { return b == BusBand || (b >= BusDrums && b < kNumBuses); }
 
 struct Stem {
     std::string name;
@@ -29,7 +39,8 @@ struct Stem {
     // na taxa do arquivo. rate = frames do arquivo por frame do Engine.
     std::shared_ptr<const StemAudio> audio;
     double rate = 1.0;
-    int bus = BusBand;
+    int bus = BusBand;            // papel: banda, click, guia ou pad (vem da importação ou do .palco)
+    int group = -1;               // barramento do grupo (BusDrums..BusVox); -1 = sem grupo (vai pela Banda)
     float gain = 1.0f;
     bool muted = false;
 
@@ -87,6 +98,14 @@ struct Song {
         for (int i = 0; i < int(sections.size()); ++i) lengthFrames = std::max(lengthFrames, sectionEnd(i));
     }
 };
+
+// Barramento em que o stem soa: click e guia ficam nos deles; o resto vai para o
+// barramento do grupo ou para a Banda ("Outros").
+inline int stemOutBus(const Stem& s) {
+    if (s.bus == BusClick || s.bus == BusGuide) return s.bus;
+    if (s.group >= BusDrums && s.group < kNumBuses) return s.group;
+    return BusBand;
+}
 
 // Como a música i passa para a música i+1 na setlist.
 enum class TransitionMode {

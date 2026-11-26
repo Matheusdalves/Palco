@@ -562,8 +562,10 @@ std::unique_ptr<Song> openSong(const std::string& rawPath, double sampleRate, st
     try {
         std::error_code ec;
         const std::string path = resolvePath(rawPath);
-        if (fs::is_directory(pathFromUtf8(path), ec)) return importFolder(path, sampleRate, error, report);
-        return loadSongFile(path, sampleRate, error);
+        auto song = fs::is_directory(pathFromUtf8(path), ec) ? importFolder(path, sampleRate, error, report)
+                                                             : loadSongFile(path, sampleRate, error);
+        if (song) assignStemGroups(*song);  // grupo de cada stem (Bateria, Baixo…) para o roteamento
+        return song;
     } catch (const std::exception& e) {
         error = "caminho inválido (" + std::string(e.what()) + "): " + rawPath;
         return nullptr;
@@ -615,6 +617,7 @@ std::unique_ptr<Song> makeDemoSong(double sr, double bpm, int key, const std::st
         }
     }
     song->stems = {std::move(band), std::move(bass), std::move(guide)};
+    assignStemGroups(*song);
     song->finalize();
     return song;
 }

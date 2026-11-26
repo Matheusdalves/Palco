@@ -289,6 +289,86 @@ static void test_fade_only_music_click_and_guide_continue() {
     rig.run(512);
     CHECK(rig.engine.padKeyNow() == 1);  // volta a seguir: D - 1 = C#
 }
+// Música com dois stems constantes em grupos diferentes (Bateria e Baixo).
+static std::unique_ptr<Song> twoGroupSong(float drums, float bass) {
+    auto song = rampSong();
+    song->stems[0].name = "bateria";
+    song->stems[0].group = BusDrums;
+    for (auto& v : song->stems[0].samples) v = drums;
+    Stem b = song->stems[0];
+    b.name = "baixo";
+    b.group = BusBass;
+    for (auto& v : b.samples) v = bass;
+    song->stems.push_back(std::move(b));
+    return song;
+}
+
+static void test_group_routing_no_leak() {
+    Rig rig(4);
+    rig.engine.setSong(twoGroupSong(0.25f, 0.5f));
+    for (int b : {int(BusDrums), int(BusBass)}) rig.engine.clearRoutes(b);
+    rig.engine.routeMono(BusDrums, 0);  // bateria só na saída 1
+    rig.engine.routeMono(BusBass, 3);   // baixo só na saída 4
+    rig.engine.play();
+    rig.run(24000);
+    CHECK(std::fabs(rig.out[0][20000] - 0.25f) < 1e-6f);
+    CHECK(std::fabs(rig.out[3][20000] - 0.5f) < 1e-6f);
+    CHECK(rig.out[1][20000] == 0.0f);  // nada vaza para as outras saídas
+    CHECK(rig.out[2][20000] == 0.0f);
+}
+
+static void test_group_follows_band_by_default() {
+    Rig rig(4);
+    rig.engine.setSong(twoGroupSong(0.25f, 0.0f));
+    rig.engine.play();
+    rig.run(24000);
+    // padrão: os grupos saem por onde a Banda sai (1/2), nada no click (3) e na guia (4)
+    CHECK(std::fabs(rig.out[0][20000] - 0.25f) < 1e-6f);
+    CHECK(std::fabs(rig.out[1][20000] - 0.25f) < 1e-6f);
+    CHECK(rig.out[2][20000] == 0.0f && rig.out[3][20000] == 0.0f);
+}
+
+static void test_transpose_aligned_two_destinations() {
+    // O mesmo sinal em dois grupos que saem por saídas diferentes: com o tom mudado,
+    // cada destino tem o seu stretcher e as duas saídas têm de sair iguais (alinhadas).
+    Rig rig(4);
+    auto song = twoGroupSong(0.0f, 0.0f);
+    for (auto* st : {&song->stems[0], &song->stems[1]})
+        for (size_t i = 0; i < st->samples.size(); ++i) st->samples[i] = 0.3f * float(std::sin(2 * kPiTest * 220.0 * double(i) / kSr));
+    rig.engine.setSong(std::move(song));
+    for (int b : {int(BusDrums), int(BusBass)}) rig.engine.clearRoutes(b);
+    rig.engine.routeMono(BusDrums, 0);
+    rig.engine.routeMono(BusBass, 1);
+    rig.engine.setTranspose(2);
+    rig.engine.play();
+    rig.run(48000);
+    double diff = 0, energy = 0;
+    for (size_t i = 0; i < 48000; ++i) {
+        diff = std::max(diff, double(std::fabs(rig.out[0][i] - rig.out[1][i])));
+        energy += double(rig.out[0][i]) * rig.out[0][i];
+    }
+    CHECK(energy > 100.0);   // os dois destinos tocam
+    CHECK(diff < 1e-4);      // e saem alinhados
+}
+
+static void test_fade_hits_groups_not_click_guide() {
+    Rig rig(4);
+    auto song = twoGroupSong(0.25f, 0.25f);
+    Stem guide = song->stems[0];
+    guide.name = "guia";
+    guide.bus = BusGuide;
+    guide.group = -1;
+    for (auto& v : guide.samples) v = 0.5f;
+    song->stems.push_back(std::move(guide));
+    rig.engine.setSong(std::move(song));
+    rig.engine.play();
+    rig.run(4800);
+    rig.engine.fadeOut(0.1);
+    rig.run(9600);
+    CHECK(rig.out[0][9000] == 0.0f && rig.out[1][9000] == 0.0f);  // grupos em silêncio
+    CHECK(std::fabs(rig.out[3][9000] - 0.5f) < 1e-6f);             // guia continua
+}
+
 static void test_loop_section() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
@@ -614,6 +694,10 @@ int main() {
         {"mudar o tom: alinhado com a grade", test_transpose_aligned_with_grid},
         {"fade só da música; click e guia seguem", test_fade_only_music_click_and_guide_continue},
         {"tom do pad à mão ou seguindo a música", test_pad_key_override},
+        {"saída por grupo sem vazamento", test_group_routing_no_leak},
+        {"grupo segue a Banda por padrão", test_group_follows_band_by_default},
+        {"tom mudado alinhado com 2 destinos", test_transpose_aligned_two_destinations},
+        {"fade nos grupos, não no click e na guia", test_fade_hits_groups_not_click_guide},
         {"loop de seção", test_loop_section},
         {"parar no fim da seção", test_stop_at_section_end},
         {"tamanho de buffer não altera o áudio", test_block_size_does_not_change_output},

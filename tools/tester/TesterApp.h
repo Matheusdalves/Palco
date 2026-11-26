@@ -178,6 +178,12 @@ private:
     LevelMeter masterMeter_, masterMeterR_;
     void updateMeters();
     Route routes_[palco::kNumBuses];
+    // Roteamento escolhido na tela Saídas, salvo no config por nome do grupo
+    // (vale para todas as músicas); só é usado com o mesmo número de saídas.
+    bool routesSaved_ = false;
+    int savedRoutesOutputs_ = 0;
+    Route savedRoutes_[palco::kNumBuses];
+    bool savedHas_[palco::kNumBuses] = {};
 
     // MIDI
     std::mutex midiMutex_;

@@ -34,7 +34,10 @@ using palco::TransitionMode;
 namespace {
 
 const char* kKeys[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
-const char* kBusNames[] = {"Banda (PA)", "Click", "Guia", "Pad"};
+const char* kBusNames[] = {"Banda (PA)", "Click", "Guia", "Pad", "Bateria", "Percussão", "Baixo", "Guitarras", "Teclas", "Vozes"};
+// Chaves do config para o roteamento de cada barramento (por nome do grupo).
+const char* kBusKeys[] = {"banda", "click", "guia", "pad", "bateria", "percussao", "baixo", "guitarras", "teclas", "vozes"};
+static_assert(sizeof(kBusNames) / sizeof(kBusNames[0]) == palco::kNumBuses, "um nome por barramento");
 const int kBuffers[] = {64, 128, 240, 480, 960};  // 240 = 5 ms e 480 = 10 ms a 48 kHz
 const char* kBufferNames[] = {"64 (1,3 ms)", "128 (2,7 ms)", "240 (5 ms)", "480 (10 ms)", "960 (20 ms)"};
 const char* kQuantNames[] = {"Agora", "Próximo tempo", "Próximo compasso", "Fim da seção"};
@@ -170,6 +173,9 @@ void TesterApp::openAudio() {
         midi_->loadMap(mapText_, err);
     }
     defaultRoutes();
+    if (routesSaved_ && savedRoutesOutputs_ == outputs_)  // roteamento salvo (mesmo número de saídas)
+        for (int b = 0; b < palco::kNumBuses; ++b)
+            if (savedHas_[b]) routes_[b] = savedRoutes_[b];
     applyBusGains();
     for (int i = 0; i < palco::kPadParamCount; ++i) engine_->setPadParam(i, padVals_[i]);
     pushSetlist();
@@ -243,6 +249,10 @@ void TesterApp::openAudio() {
 void TesterApp::defaultRoutes() {
     const int n = outputs_;
     for (auto& r : routes_) r = Route{};
+    // Os grupos da música (Bateria, Baixo…) saem "Igual à Banda" até alguém mudar.
+    auto groupsFollowBand = [&] {
+        for (int b = palco::BusDrums; b < palco::kNumBuses; ++b) routes_[b] = {3, 0, 1};
+    };
     if (n >= 4) {
         routes_[palco::BusBand] = {0, 0, 1};
         routes_[palco::BusPad] = {0, 0, 1};
@@ -258,11 +268,12 @@ void TesterApp::defaultRoutes() {
     } else {
         for (auto& r : routes_) r = {1, 0, 0};
     }
+    groupsFollowBand();
 }
 
 void TesterApp::applyRoutes() {
     for (int b = 0; b < palco::kNumBuses; ++b) {
-        const Route& r = routes_[b];
+        const Route& r = routes_[b].mode == 3 ? routes_[palco::BusBand] : routes_[b];  // 3 = igual à Banda
         if (r.mode == 0) engine_->routeStereo(b, r.a, r.b);
         else if (r.mode == 1) engine_->routeMono(b, r.a);
         else engine_->clearRoutes(b);
@@ -302,8 +313,11 @@ void TesterApp::applyStemMutes(int i) {
 void TesterApp::applyBusGains() {
     if (!engine_) return;
     for (int b = 0; b < palco::kNumBuses; ++b) {
-        const bool cut = onlyCue_ && (b == palco::BusBand || b == palco::BusPad);
-        engine_->setBusGain(b, cut ? 0.0f : dbToGain(busDb_[b]) * dbToGain(masterDb_));
+        const bool music = palco::isMusicBus(b);
+        const bool cut = onlyCue_ && (music || b == palco::BusPad);
+        // o fader "Banda" vale para todos os grupos da música
+        const float db = music ? busDb_[palco::BusBand] : busDb_[b];
+        engine_->setBusGain(b, cut ? 0.0f : dbToGain(db) * dbToGain(masterDb_));
     }
 }
 
@@ -367,10 +381,17 @@ void TesterApp::updateMeters() {
         stemMeters_[i].feed(l, now, dt);
         stemMetersR_[i].feed(r, now, dt);
     }
+    // Banda em Gerais mostra toda a música (Outros + grupos).
+    float bl[palco::kNumBuses], br[palco::kNumBuses];
+    for (int b = 0; b < palco::kNumBuses; ++b) engine_->takeBusPeaks(b, bl[b], br[b]);
+    for (int b = 0; b < palco::kNumBuses; ++b)
+        if (palco::isMusicBus(b) && b != palco::BusBand) {
+            bl[palco::BusBand] = std::max(bl[palco::BusBand], bl[b]);
+            br[palco::BusBand] = std::max(br[palco::BusBand], br[b]);
+        }
     for (int b = 0; b < palco::kNumBuses; ++b) {
-        engine_->takeBusPeaks(b, l, r);
-        busMeters_[b].feed(l, now, dt);
-        busMetersR_[b].feed(r, now, dt);
+        busMeters_[b].feed(bl[b], now, dt);
+        busMetersR_[b].feed(br[b], now, dt);
     }
     // Master: saídas ímpares (1, 3…) no lado esquerdo, pares no direito; com uma saída só, as duas barras iguais.
     float ml = 0, mr = 0;
@@ -535,6 +556,11 @@ void TesterApp::saveSettings() {
     if (!f) return;
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
     f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\n";
+    if (routesSaved_) {
+        f << "routes_outputs " << outputs_ << "\n";
+        for (int b = 0; b < palco::kNumBuses; ++b)
+            f << "route " << kBusKeys[b] << " " << routes_[b].mode << " " << routes_[b].a << " " << routes_[b].b << "\n";
+    }
     for (int i = 0; i < palco::kPadParamCount; ++i) f << "padparam " << i << " " << padVals_[i] << "\n";
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
     for (const auto& e : songs_)
@@ -565,6 +591,19 @@ void TesterApp::loadSettings() {
         else if (key == "buffer") ss >> bufferIdx_;
         else if (key == "exclusive") ss >> exclusive_;
         else if (key == "padpreset") ss >> padPreset_;
+        else if (key == "routes_outputs") ss >> savedRoutesOutputs_;
+        else if (key == "route") {
+            std::string name;
+            Route r;
+            if (ss >> name >> r.mode >> r.a >> r.b)
+                for (int b = 0; b < palco::kNumBuses; ++b)
+                    if (name == kBusKeys[b]) {
+                        r.mode = std::clamp(r.mode, 0, b >= palco::BusDrums ? 3 : 2);
+                        savedRoutes_[b] = r;
+                        savedHas_[b] = true;
+                        routesSaved_ = true;
+                    }
+        }
         else if (key == "quantize") { ss >> quantize_; quantize_ = std::clamp(quantize_, 0, 3); }
         else if (key == "padparam") {
             int i = -1;
@@ -1014,6 +1053,12 @@ ImVec4 busColor(int bus) {
         case palco::BusClick: return {0.96f, 0.60f, 0.22f, 1};
         case palco::BusGuide: return {0.98f, 0.80f, 0.32f, 1};
         case palco::BusPad: return {0.36f, 0.80f, 0.56f, 1};
+        case palco::BusDrums: return {0.93f, 0.36f, 0.38f, 1};  // mesmas cores dos grupos do mixer
+        case palco::BusPerc: return {0.96f, 0.56f, 0.42f, 1};
+        case palco::BusBass: return {0.62f, 0.45f, 0.98f, 1};
+        case palco::BusGtr: return {0.98f, 0.52f, 0.28f, 1};
+        case palco::BusKeys: return {0.30f, 0.62f, 0.98f, 1};
+        case palco::BusVox: return {0.95f, 0.45f, 0.74f, 1};
         default: return kBlue;
     }
 }
@@ -1078,45 +1123,21 @@ const StemGroupInfo kStemGroups[] = {
 };
 constexpr int kNumStemGroups = int(sizeof kStemGroups / sizeof kStemGroups[0]);
 
-// Grupo de um stem pelo barramento, pelas palavras do nome e, por último, pelo papel do classifyStem.
-int stemGroup(const palco::Stem& st, const std::string& role) {
-    if (st.bus == palco::BusClick || st.bus == palco::BusGuide) return 0;
-    if (st.bus == palco::BusPad) return 5;  // pad do VS fica junto das teclas
-    std::vector<std::string> words;
-    std::string w;
-    for (char ch : stemLabel(st.name)) {
-        const unsigned char u = static_cast<unsigned char>(ch);
-        if (u >= 128 || std::isalpha(u)) w += char(std::tolower(u));
-        else if (!w.empty()) {
-            words.push_back(w);
-            w.clear();
-        }
+// Grupo do mixer (índice em kStemGroups) a partir do barramento em que o stem soa
+// (o grupo é decidido no núcleo, em assignStemGroups, e vale também para o roteamento).
+int stemGroup(const palco::Stem& st, const std::string&) {
+    switch (palco::stemOutBus(st)) {
+        case palco::BusClick:
+        case palco::BusGuide: return 0;
+        case palco::BusDrums: return 1;
+        case palco::BusPerc: return 2;
+        case palco::BusBass: return 3;
+        case palco::BusGtr: return 4;
+        case palco::BusKeys: return 5;
+        case palco::BusVox: return 6;
+        default: return 7;
     }
-    if (!w.empty()) words.push_back(w);
-    auto starts = [&](std::initializer_list<const char*> keys) {
-        for (const auto& wd : words)
-            for (const char* k : keys)
-                if (wd.rfind(k, 0) == 0) return true;
-        return false;
-    };
-    auto equals = [&](std::initializer_list<const char*> keys) {
-        for (const auto& wd : words)
-            for (const char* k : keys)
-                if (wd == k) return true;
-        return false;
-    };
-    if (starts({"perc", "loop", "shaker", "conga", "cajon", "tamb", "clap", "bongo"})) return 2;
-    if (equals({"oh", "tom", "toms"}) ||
-        starts({"kick", "snare", "hat", "hihat", "drum", "overhead", "bateria", "bumbo", "caixa", "prato", "cymbal", "ride", "crash"}))
-        return 1;
-    if (role == "Baixo" || starts({"bass", "baixo"})) return 3;
-    if (role == "Guitarras" || starts({"gtr", "guitar", "guitarra", "viol", "acoustic"})) return 4;
-    if (role == "Teclas" || starts({"key", "piano", "synth", "organ", "rhodes", "wurli", "pad"})) return 5;
-    if (role == "Vozes" || starts({"vox", "vocal", "voz", "voice", "bgv", "choir", "coro"})) return 6;
-    if (role == "Bateria") return 1;
-    return 7;
 }
-
 // Abreviação do nome da seção para chips estreitos (o número no fim é mantido).
 std::string abbrevSection(const std::string& name) {
     std::string base = name, num;
@@ -3240,7 +3261,7 @@ void TesterApp::drawMixer(Entry& e) {
     }
     const float bh = ImGui::GetContentRegionAvail().y - lineH - 3 * S;
     const ImVec2 b0 = ImGui::GetCursorScreenPos();
-    for (int b = 0; b < palco::kNumBuses; ++b) {
+    for (int b = 0; b < 4; ++b) {  // Banda, Click, Guia, Pad (os grupos seguem o fader Banda)
         if (b) ImGui::SameLine(0, sg);
         const bool cut = onlyCue_ && (b == palco::BusBand || b == palco::BusPad);
         if (faderStrip(kBusShort[b], kBusShort[b], busColor(b), &busDb_[b], nullptr, nullptr, busStrip, bh, faderIsOff(busDb_[b]) || cut,
@@ -3499,7 +3520,7 @@ void TesterApp::drawSongDetails() {
             ImGui::SetCursorScreenPos(ImVec2(cp.x + 16 * S, cp.y));
             ImGui::TextUnformatted(role.c_str());
             ImGui::TableNextColumn();
-            ImGui::TextColored(kMuted, "%s", kBusNames[std::clamp(st.bus, 0, palco::kNumBuses - 1)]);
+            ImGui::TextColored(kMuted, "%s", kBusNames[std::clamp(palco::stemOutBus(st), 0, palco::kNumBuses - 1)]);
         }
         ImGui::EndTable();
     }
@@ -3759,6 +3780,10 @@ void TesterApp::drawOutputs() {
     ImGui::Dummy(ImVec2(0, 14 * S));
     sectionTitle("Para onde vai cada parte");
     static const std::vector<std::string> modes = {"Estéreo", "Mono", "Desligado"};
+    static const std::vector<std::string> groupModes = {"Estéreo", "Mono", "Desligado", "Igual à Banda"};
+    // Linhas: Banda (saída geral da música), Click, Guia, cada grupo da música e o Pad.
+    static const int order[] = {palco::BusBand, palco::BusClick, palco::BusGuide, palco::BusDrums, palco::BusPerc,
+                                palco::BusBass, palco::BusGtr, palco::BusKeys, palco::BusVox, palco::BusPad};
     std::vector<std::string> outNames;
     for (int o = 0; o < outputs_; ++o) outNames.push_back("Saída " + std::to_string(o + 1));
     bool changed = false;
@@ -3771,8 +3796,9 @@ void TesterApp::drawOutputs() {
         ImGui::PushFont(F(uiFonts().label));
         ImGui::TableHeadersRow();
         ImGui::PopFont();
-        for (int b = 0; b < palco::kNumBuses; ++b) {
+        for (int b : order) {
             Route& r = routes_[b];
+            const bool group = b >= palco::BusDrums;
             ImGui::PushID(b);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -3782,13 +3808,23 @@ void TesterApp::drawOutputs() {
                 ImGui::GetWindowDrawList()->AddRectFilled(cp + ImVec2(0, 5 * S), cp + ImVec2(8 * S, 13 * S), col(busColor(b)), 2 * S);
                 ImGui::SetCursorScreenPos(cp + ImVec2(14 * S, 0));
             }
-            ImGui::TextUnformatted(kBusNames[b]);
+            if (group) ImGui::TextColored(lighten(kMuted, 0.4f), "%s", kBusNames[b]);
+            else ImGui::TextUnformatted(kBusNames[b]);
             ImGui::TableNextColumn();
-            changed |= dropdown("mode", 140 * S, modes, &r.mode);
+            if (!group && r.mode == 3) r.mode = 0;
+            changed |= dropdown("mode", 150 * S, group ? groupModes : modes, &r.mode);
             ImGui::TableNextColumn();
             r.a = std::clamp(r.a, 0, outputs_ - 1);
             r.b = std::clamp(r.b, 0, outputs_ - 1);
-            if (r.mode != 2) changed |= dropdown("a", 140 * S, outNames, &r.a);
+            if (r.mode == 3) {  // segue a Banda: mostra para onde vai, sem deixar mudar aqui
+                const Route& band = routes_[palco::BusBand];
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5 * S);
+                if (band.mode == 2) ImGui::TextColored(kMuted, "como a Banda (desligado)");
+                else if (band.mode == 1) ImGui::TextColored(kMuted, "como a Banda: %s", outNames[size_t(band.a)].c_str());
+                else ImGui::TextColored(kMuted, "como a Banda: %s / %s", outNames[size_t(band.a)].c_str(), outNames[size_t(band.b)].c_str());
+            } else if (r.mode != 2) {
+                changed |= dropdown("a", 140 * S, outNames, &r.a);
+            }
             ImGui::TableNextColumn();
             if (r.mode == 0) changed |= dropdown("b", 140 * S, outNames, &r.b);
             ImGui::PopID();
@@ -3796,19 +3832,39 @@ void TesterApp::drawOutputs() {
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
-    if (changed) applyRoutes();
+    if (changed) {
+        applyRoutes();
+        routesSaved_ = true;
+        savedRoutesOutputs_ = outputs_;
+        for (int b = 0; b < palco::kNumBuses; ++b) {
+            savedRoutes_[b] = routes_[b];
+            savedHas_[b] = true;
+        }
+        saveSettings();
+    }
+    ImGui::PushFont(F(uiFonts().label));
+    ImGui::TextColored(kMuted, "Os grupos vêm do mixer (Bateria, Baixo…). \"Igual à Banda\" é o padrão; instrumentos sem grupo saem pela Banda.");
+    ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, 4 * S));
     if (button("Voltar ao roteamento padrão", BtnSecondary)) {
         defaultRoutes();
         applyRoutes();
+        routesSaved_ = false;
+        for (bool& h : savedHas_) h = false;
+        saveSettings();
     }
     const bool leak = [&] {
-        const Route& band = routes_[palco::BusBand];
-        for (int b : {int(palco::BusClick), int(palco::BusGuide)}) {
-            const Route& r = routes_[b];
-            if (r.mode == 2 || band.mode == 2) continue;
-            for (int o : {r.a, r.mode == 0 ? r.b : r.a})
-                if (o == band.a || (band.mode == 0 && o == band.b)) return true;
+        // click ou guia na mesma saída que alguma parte da música (Banda ou grupo)
+        for (int m = 0; m < palco::kNumBuses; ++m) {
+            if (!palco::isMusicBus(m)) continue;
+            const Route& band = routes_[m].mode == 3 ? routes_[palco::BusBand] : routes_[m];
+            if (band.mode == 2) continue;
+            for (int b : {int(palco::BusClick), int(palco::BusGuide)}) {
+                const Route& r = routes_[b];
+                if (r.mode == 2) continue;
+                for (int o : {r.a, r.mode == 0 ? r.b : r.a})
+                    if (o == band.a || (band.mode == 0 && o == band.b)) return true;
+            }
         }
         return false;
     }();
