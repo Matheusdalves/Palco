@@ -47,7 +47,7 @@ public:
     bool setSetlist(std::vector<std::unique_ptr<Song>> songs, std::vector<Transition> transitions = {});
     bool setSong(std::unique_ptr<Song> song);  // setlist de uma música só
     bool play();
-    bool pause();
+    bool pause();   // para e volta ao início da música (não existe pausa que guarde a posição)
     bool seek(int64_t frame);
     bool goToSong(int index);    // parado: prepara a música; tocando: troca usando a transição da atual
     bool nextSong();
@@ -191,6 +191,11 @@ private:
     // stems de guia tocam o aviso da seção de destino, e não o da seção seguinte.
     struct GuideRedirect { bool on = false; int64_t entry = 0, at = 0, delta = 0; };
     GuideRedirect guideRedirect() const;
+    // Quando o redirecionamento acaba antes do pulo (pulo cancelado ou trocado dentro da
+    // janela), a guia volta ao áudio normal com o mesmo fade cruzado de 5 ms.
+    GuideRedirect lastRedirect_;
+    int64_t guideExitFrom_ = INT64_MIN;
+    int64_t guideExitDelta_ = 0;
     // Próximo ponto onde a posição salta (pulo agendado ou volta do loop): em `at`
     // a música passa a tocar de `at + delta`. false se não há salto agendado.
     bool upcomingJump(int64_t& at, int64_t& delta) const;

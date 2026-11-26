@@ -1993,7 +1993,7 @@ void TesterApp::drawHeader() {
     x += 22 * S;
 
     const float rS = 26 * S, rP = 32 * S, gap = 12 * S;  // anterior/parar/próxima com 52 px; tocar com 64
-    const float groupW = rS * 2 * 3 + rP * 2 + gap * 3;
+    const float groupW = rS * 2 * 2 + rP * 2 + gap * 2;  // anterior · tocar/parar · próxima
     const float rightW = 4 * 64 * S + 3 * 6 * S;  // 4 blocos de 64 px
 
     // Seção atual: nome, um bloco por compasso e o cartão "a seguir"
@@ -2122,17 +2122,16 @@ void TesterApp::drawHeader() {
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
         dl->AddCircleFilled(c, rP, col(ImGui::IsItemActive() ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), 48);
-        drawOutlineIcon(dl, playing ? IconPause : IconPlay, c + ImVec2(playing ? 0 : 2 * S, 0), 13 * S, col(lighten(kAccent, 0.1f * h)), 2 * S);
+        drawOutlineIcon(dl, IconPlay, c + ImVec2(2 * S, 0), 13 * S, col(lighten(kAccent, 0.1f * h)), 2 * S);
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
-        if (hovered) ImGui::SetTooltip(playing ? "Pausar (espaço): continua daqui no próximo Play" : "Tocar (espaço)");
+        if (playing) {  // tocando: borda verde-água pulsando (~1 s, sem sumir)
+            const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 2.0f * 3.14159265f);
+            dl->AddCircle(c, rP - 1.5f * S, col(kAccent, 0.45f + 0.55f * pulse), 48, 2.5f * S);
+        }
+        if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
         if (pressed && engine_) playing ? engine_->pause() : engine_->play();
     }
     cx += rP + gap + rS;
-    if (roundButton("stop", ImVec2(cx, cy), rS, kIcoStop, IconStop, false, kAccent, "Parar: volta ao início da música", false, true) && engine_) {
-        engine_->pause();
-        engine_->seek(0);
-    }
-    cx += rS * 2 + gap;
     if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
 
     // Controles da música: blocos de 64×52 (raio 10, 6 px entre eles) com ícone de 24 px,
@@ -2847,8 +2846,15 @@ void TesterApp::drawTimeline(Entry& e) {
     // Tocando: só os selos pulam (no modo escolhido); clicar ou arrastar na onda não move nada.
     // Parado ou pausado: o selo posiciona no início da seção e a onda posiciona em qualquer ponto.
     const bool onBadge = playing ? badgeHover >= 0 : (inChips || badgeHover >= 0);
-    if (clicked && dragBorder_ < 0 && !(border >= 0 && !playing) && (onBadge || !playing)) {
-        if (onBadge && secAt >= 0) {  // selo: pula para a seção
+    const int curSecNow = engine_->currentSection();
+    if (clicked && playing && badgeHover >= 0 && secAt == curSecNow && engine_->isLoopEnabled() && dragBorder_ < 0) {
+        engine_->setLoopSection(false);  // Repetir ligado na seção atual: clicar no selo dela desliga
+    } else if (clicked && dragBorder_ < 0 && !(border >= 0 && !playing) && (onBadge || !playing)) {
+        const int pendNow = engine_->pendingSection() >= 0 ? engine_->pendingSection() : (pendingSong_ == cur ? pendingSec_ : -1);
+        if (onBadge && secAt >= 0 && playing && secAt == pendNow) {  // clicar de novo no selo agendado cancela o pulo
+            engine_->cancelJump();
+            pendingSec_ = -1;
+        } else if (onBadge && secAt >= 0) {  // selo: pula para a seção
             engine_->jumpToSection(secAt, Quantize(quantize_));
             if (playing && quantize_ != 0) {
                 pendingSec_ = secAt;

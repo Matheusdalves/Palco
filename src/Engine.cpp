@@ -168,6 +168,7 @@ void Engine::loadIntoMain(int index, int64_t startPos) {
     main_.pos = startPos;
     main_.active = true;
     loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
+    lastRedirect_ = GuideRedirect{};
 
     // A música nova começa cheia (sem fade). Tom da nova música (e o pad acompanha).
     master_ = 1.0f;
@@ -228,7 +229,14 @@ void Engine::applyCommand(const Command& c) {
             if (!setlist_->songs.empty()) loadIntoMain(0, 0);
             break;
         case CmdType::Play: playing_ = song != nullptr; break;
-        case CmdType::Pause: playing_ = false; break;
+        case CmdType::Pause:  // parar: qualquer parada volta ao início da música
+            playing_ = false;
+            main_.pos = 0;
+            jumpPending_ = false;
+            out_.active = false;  // um crossfade em andamento acaba junto
+            lastRedirect_ = GuideRedirect{};
+            stretchSeek_ = true;
+            break;
         case CmdType::Transpose:
             if (!song) break;
             song->transpose = c.a;
@@ -254,6 +262,7 @@ void Engine::applyCommand(const Command& c) {
             main_.pos = std::max<int64_t>(0, c.frame);
             jumpPending_ = false;
             stretchSeek_ = true;
+            lastRedirect_ = GuideRedirect{};
             break;
         case CmdType::GoToSong:
         case CmdType::StepSong: {
@@ -264,7 +273,12 @@ void Engine::applyCommand(const Command& c) {
             break;
         }
         case CmdType::Jump: {
-            if (c.a == -1) { jumpPending_ = false; break; }
+            if (c.a == -1) {  // cancelar o pulo agendado: a música segue o caminho normal
+                // com o tom mudado, o stretcher já pode ter lido além do ponto do pulo: preparar de novo
+                if (jumpPending_ && transpose_ != 0 && jumpAt_ - main_.pos <= stretchLatency_) stretchSeek_ = true;
+                jumpPending_ = false;
+                break;
+            }
             if (!song || c.a < 0 || c.a >= int(song->sections.size())) break;
             const int64_t pos = main_.pos;
             const int64_t target = song->sectionStart(c.a);
@@ -300,6 +314,9 @@ void Engine::applyCommand(const Command& c) {
                 jumpPending_ = false;
                 stretchSeek_ = true;
             } else {
+                // trocar um pulo (ou agendar um) muito perto: o stretcher já leu adiante com o destino antigo
+                if (transpose_ != 0 && ((jumpPending_ && jumpAt_ - pos <= stretchLatency_) || at - pos <= stretchLatency_))
+                    stretchSeek_ = true;
                 jumpPending_ = true;
                 jumpScheduledAt_ = pos;
                 jumpAt_ = at;
@@ -371,6 +388,7 @@ void Engine::handleEvent(Event e) {
         case Event::Jump:
             main_.pos = jumpTarget_;
             jumpPending_ = false;
+            lastRedirect_ = GuideRedirect{};  // o pulo aconteceu: a janela acabou do jeito normal
             break;
         case Event::StopAtEnd:  // "parar no fim da seção": para e volta ao início da música
             playing_ = false;
@@ -534,6 +552,16 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
     const bool meter = &d == &main_;
     const GuideRedirect redirect = meter ? guideRedirect() : GuideRedirect{};
     const int64_t xfadeLen = std::max<int64_t>(1, int64_t(config_.sampleRate * 0.005));  // 5 ms
+    if (meter) {
+        // O aviso redirecionado parou no meio da janela (pulo cancelado ou trocado): a guia
+        // sai dele com fade cruzado, a partir de agora.
+        const bool wasInside = lastRedirect_.on && d.pos > lastRedirect_.entry && d.pos < lastRedirect_.at;
+        if (wasInside && (!redirect.on || redirect.delta != lastRedirect_.delta)) {
+            guideExitFrom_ = d.pos;
+            guideExitDelta_ = lastRedirect_.delta;
+        }
+        lastRedirect_ = redirect;
+    }
     // Tom mudado: banda/pad da música atual vão para o stretcher, lidos adiantados.
     const bool shifted = meter && transpose_ != 0;
     int64_t jumpAt = 0, jumpDelta = 0;
@@ -579,6 +607,14 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
             } else {
                 if (f >= len) break;
                 if (!readStemFrame(stem, f, l, r)) continue;
+            }
+            if (meter && stem.bus == BusGuide && f >= guideExitFrom_ && f < guideExitFrom_ + xfadeLen) {
+                // saída do aviso redirecionado: do áudio antigo para o atual em 5 ms
+                float ol = 0.0f, orr = 0.0f;
+                readStemFrame(stem, f + guideExitDelta_, ol, orr);
+                const float x = float(f - guideExitFrom_ + 1) / float(xfadeLen);
+                l = ol + (l - ol) * x;
+                r = orr + (r - orr) * x;
             }
             const float fade = std::clamp(d.fade + d.fadeStep * float(i + 1), 0.0f, 1.0f);
             const float g = (start + step * float(i + 1)) * fade;
