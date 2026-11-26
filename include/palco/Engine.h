@@ -131,6 +131,20 @@ public:
     void process(float* const* outputs, int numFrames);       // canais separados
     void processInterleaved(float* output, int numFrames);    // intercalado
 
+    // Passa `frames` quadros intercalados de srcCh canais (saídas do Palco) para os dstCh
+    // canais que a placa realmente abriu: a saída i vai para o canal i. Saídas que a placa
+    // não tem ficam MUDAS (nunca são misturadas nos canais que existem, para o click e a
+    // guia não vazarem para o PA); canais da placa sem saída do Palco recebem silêncio.
+    static void mapToDevice(const float* src, int srcCh, float* dst, int dstCh, int frames) {
+        const int keep = srcCh < dstCh ? srcCh : dstCh;
+        for (int i = 0; i < frames; ++i) {
+            const float* s = src + size_t(i) * size_t(srcCh);
+            float* d = dst + size_t(i) * size_t(dstCh);
+            for (int c = 0; c < keep; ++c) d[c] = s[c];
+            for (int c = keep; c < dstCh; ++c) d[c] = 0.0f;
+        }
+    }
+
 private:
     struct Setlist {
         std::vector<std::unique_ptr<Song>> songs;
