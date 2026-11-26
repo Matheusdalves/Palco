@@ -1,6 +1,7 @@
 #include "palco/Engine.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -131,6 +132,7 @@ bool Engine::seek(int64_t frame) { Command c; c.type = CmdType::Seek; c.frame = 
 bool Engine::goToSong(int i) { Command c; c.type = CmdType::GoToSong; c.a = i; return send(c); }
 bool Engine::nextSong() { Command c; c.type = CmdType::StepSong; c.a = 1; return send(c); }
 bool Engine::previousSong() { Command c; c.type = CmdType::StepSong; c.a = -1; return send(c); }
+bool Engine::seekItem(int item, int64_t frame) { Command c; c.type = CmdType::Seek; c.frame = frame; c.b = item; c.c = 1; return send(c); }
 bool Engine::jumpToSection(int s, Quantize q) { Command c; c.type = CmdType::Jump; c.a = s; c.quantize = q; return send(c); }
 bool Engine::cancelJump() { Command c; c.type = CmdType::Jump; c.a = -1; return send(c); }
 bool Engine::setLoopSection(bool e) { Command c; c.type = CmdType::Loop; c.a = e; return send(c); }
@@ -169,12 +171,42 @@ void Engine::loadIntoMain(int index, int64_t startPos) {
     main_.active = true;
     loopSection_ = stopAtSectionEnd_ = jumpPending_ = false;
     lastRedirect_ = GuideRedirect{};
+    computePreEnd();
+    item_ = findItem(startPos);
 
     // A música nova começa cheia (sem fade). Tom da nova música (e o pad acompanha).
     master_ = 1.0f;
     masterStep_ = 0.0f;
     applyTranspose(main_.song->transpose);
     stretchSeek_ = true;
+}
+
+// Contagem antes do 1º item do arranjo: o que vem antes da 1ª seção e, se a 1ª seção for a
+// "Contagem" e o arranjo não começar por ela, a Contagem inteira (ela sempre toca primeiro).
+void Engine::computePreEnd() {
+    preEnd_ = 0;
+    const Song* s = main_.song;
+    if (!s || s->order.empty() || s->sections.empty()) return;
+    preEnd_ = s->sectionStart(0);
+    std::string n = s->sections[0].name;
+    for (char& ch : n) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    if (n.rfind("contagem", 0) == 0 && s->order[0] != 0) preEnd_ = s->sectionEnd(0);
+}
+
+int64_t Engine::itemEnd() const {
+    const Song* s = main_.song;
+    if (item_ < 0 || item_ >= int(s->order.size())) return preEnd_;
+    return s->sectionEnd(s->order[size_t(item_)]);
+}
+
+int Engine::findItem(int64_t pos) const {
+    const Song* s = main_.song;
+    if (!s || s->order.empty() || pos <= preEnd_) return -1;  // no começo (ou na contagem): antes do 1º item
+    for (int k = 0; k < int(s->order.size()); ++k) {
+        const int sec = s->order[size_t(k)];
+        if (pos >= s->sectionStart(sec) && pos < s->sectionEnd(sec)) return k;
+    }
+    return -1;
 }
 
 int Engine::padKey() const {
@@ -232,6 +264,7 @@ void Engine::applyCommand(const Command& c) {
         case CmdType::Pause:  // parar: qualquer parada volta ao início da música
             playing_ = false;
             main_.pos = 0;
+            item_ = arranged() ? findItem(0) : -1;
             jumpPending_ = false;
             out_.active = false;  // um crossfade em andamento acaba junto
             lastRedirect_ = GuideRedirect{};
@@ -260,6 +293,8 @@ void Engine::applyCommand(const Command& c) {
         }
         case CmdType::Seek:
             main_.pos = std::max<int64_t>(0, c.frame);
+            // seekItem diz o item; o seek comum procura o primeiro item com essa posição
+            item_ = (c.c == 1 && arranged() && c.b >= -1 && c.b < int(main_.song->order.size())) ? c.b : findItem(main_.pos);
             jumpPending_ = false;
             stretchSeek_ = true;
             lastRedirect_ = GuideRedirect{};
@@ -279,9 +314,12 @@ void Engine::applyCommand(const Command& c) {
                 jumpPending_ = false;
                 break;
             }
-            if (!song || c.a < 0 || c.a >= int(song->sections.size())) break;
+            // com arranjo, c.a é o item do arranjo; a seção de destino é a dele
+            const bool arr = arranged();
+            if (!song || c.a < 0 || c.a >= (arr ? int(song->order.size()) : int(song->sections.size()))) break;
+            const int targetSec = arr ? song->order[size_t(c.a)] : c.a;
             const int64_t pos = main_.pos;
-            const int64_t target = song->sectionStart(c.a);
+            const int64_t target = song->sectionStart(targetSec);
             int64_t at = pos;
             if (playing_ && pos >= 0) {
                 const double fpb = song->framesPerBeat();
@@ -311,6 +349,7 @@ void Engine::applyCommand(const Command& c) {
             }
             if (!playing_ || at <= pos) {
                 main_.pos = target;
+                if (arr) item_ = c.a;
                 jumpPending_ = false;
                 stretchSeek_ = true;
             } else {
@@ -321,7 +360,8 @@ void Engine::applyCommand(const Command& c) {
                 jumpScheduledAt_ = pos;
                 jumpAt_ = at;
                 jumpTarget_ = target;
-                jumpSection_ = c.a;
+                jumpSection_ = targetSec;
+                jumpItem_ = arr ? c.a : -1;
             }
             break;
         }
@@ -375,9 +415,12 @@ Engine::Boundary Engine::nextBoundary() const {
         if (stopAtSectionEnd_) consider(song->sectionEnd(s), Event::StopAtEnd);
         if (loopSection_) consider(song->sectionEnd(s), Event::Loop);
     }
+    const bool arr = arranged();
+    // arranjo: no fim do item vai para o próximo (um pulo manual ou o Repetir têm prioridade)
+    if (arr && !jumpPending_ && !loopSection_ && pos >= 0) consider(itemEnd(), Event::ArrStep);
     const int next = main_.index + 1;
     const Transition t = setlist_->transitionAfter(main_.index);
-    if (t.mode == TransitionMode::Crossfade && next < int(setlist_->songs.size()))
+    if (!arr && t.mode == TransitionMode::Crossfade && next < int(setlist_->songs.size()))
         consider(song->lengthFrames - std::llround(t.crossfadeSeconds * config_.sampleRate), Event::CrossfadeStart);
     consider(song->lengthFrames, Event::SongEnd);
     return best;
@@ -387,6 +430,7 @@ void Engine::handleEvent(Event e) {
     switch (e) {
         case Event::Jump:
             main_.pos = jumpTarget_;
+            if (arranged()) item_ = jumpItem_ >= 0 ? jumpItem_ : findItem(main_.pos);
             jumpPending_ = false;
             lastRedirect_ = GuideRedirect{};  // o pulo aconteceu: a janela acabou do jeito normal
             break;
@@ -395,6 +439,7 @@ void Engine::handleEvent(Event e) {
             stopAtSectionEnd_ = false;
             jumpPending_ = false;
             main_.pos = 0;
+            item_ = findItem(0);
             break;
         case Event::Loop: {
             loopSetAt_ = INT64_MIN;
@@ -405,12 +450,31 @@ void Engine::handleEvent(Event e) {
         case Event::CrossfadeStart:
             startCrossfade(main_.index + 1, setlist_->transitionAfter(main_.index).crossfadeSeconds);
             break;
+        case Event::ArrStep: {
+            const int k = item_ + 1;
+            const Song* s = main_.song;
+            if (k < int(s->order.size())) {  // próximo item (sem salto se for a continuação no áudio)
+                main_.pos = s->sectionStart(s->order[size_t(k)]);
+                item_ = k;
+                lastRedirect_ = GuideRedirect{};
+                break;
+            }
+            // fim do arranjo = fim da música: crossfade começa já; senão, como o fim do áudio
+            const int next = main_.index + 1;
+            const Transition t = setlist_->transitionAfter(main_.index);
+            if (t.mode == TransitionMode::Crossfade && next < int(setlist_->songs.size()))
+                startCrossfade(next, t.crossfadeSeconds);
+            else
+                handleEvent(Event::SongEnd);
+            break;
+        }
         case Event::SongEnd: {
             const int next = main_.index + 1;
             if (next >= int(setlist_->songs.size())) {
                 playing_ = false;  // fim da setlist: volta ao início da música
                 jumpPending_ = false;
                 main_.pos = 0;
+                item_ = findItem(0);
                 break;
             }
             const Transition t = setlist_->transitionAfter(main_.index);
@@ -443,6 +507,13 @@ bool Engine::upcomingJump(int64_t& at, int64_t& delta) const {
         delta = song->sectionStart(s) - at;
         return true;
     }
+    if (arranged() && main_.pos >= 0) {  // próximo item do arranjo
+        const int k = item_ + 1;
+        if (k >= int(song->order.size())) return false;
+        at = itemEnd();
+        delta = song->sectionStart(song->order[size_t(k)]) - at;
+        return true;
+    }
     return false;
 }
 
@@ -452,7 +523,7 @@ Engine::GuideRedirect Engine::guideRedirect() const {
     if (!song || !playing_ || main_.pos < 0) return r;
     int64_t at = 0, delta = 0;
     if (!upcomingJump(at, delta) || delta == 0) return r;  // destino = seção seguinte: a guia certa toca sozinha
-    const int64_t since = jumpPending_ ? jumpScheduledAt_ : loopSetAt_;
+    const int64_t since = jumpPending_ ? jumpScheduledAt_ : loopSection_ ? loopSetAt_ : INT64_MIN;  // arranjo: janela inteira
     // O aviso fica nos 2 compassos antes da seção; não volta além do começo da seção atual.
     int64_t winStart = at - std::llround(2.0 * song->framesPerBar());
     const int cur = song->sectionAt(at - 1);
@@ -773,6 +844,8 @@ void Engine::processBlock(float* const* outputs, int n) {
     position_.store(main_.pos, std::memory_order_relaxed);
     playingPub_.store(playing_, std::memory_order_relaxed);
     sectionPub_.store(main_.song && main_.pos >= 0 ? main_.song->sectionAt(main_.pos) : -1, std::memory_order_relaxed);
+    itemPub_.store(arranged() ? item_ : -1, std::memory_order_relaxed);
+    pendingItemPub_.store(arranged() && jumpPending_ ? jumpItem_ : -1, std::memory_order_relaxed);
     pendingPub_.store(jumpPending_ ? jumpSection_ : -1, std::memory_order_relaxed);
     songPub_.store(main_.index, std::memory_order_relaxed);
     loopPub_.store(loopSection_, std::memory_order_relaxed);

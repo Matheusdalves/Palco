@@ -60,6 +60,18 @@ struct Section {
     int lengthBars = 4;
 };
 
+// Arranjo: a ordem em que as seções tocam (o áudio nunca muda). Cada item aponta para
+// uma seção do original; o nome do item é opcional (só aparece no arranjo).
+struct ArrangementItem {
+    int section = 0;
+    std::string label;
+};
+struct Arrangement {
+    std::string name;
+    std::vector<ArrangementItem> items;
+    int missing = 0;  // itens do arquivo cuja seção não existe mais (avisar)
+};
+
 struct Song {
     std::string title;
     double sampleRate = 48000.0;
@@ -73,6 +85,23 @@ struct Song {
     std::vector<Stem> stems;
     std::vector<Section> sections;
     int64_t lengthFrames = 0;    // calculado por finalize()
+    // Arranjos do usuário (o "Original" é a ordem das seções e não fica aqui).
+    std::vector<Arrangement> arrangements;
+    std::string activeArrangement;  // vazio = Original
+    // Ordem que o motor toca: índices de seção do arranjo ativo; vazio = Original (linear).
+    std::vector<int> order;
+    const Arrangement* findArrangement(const std::string& n) const {
+        for (const auto& a : arrangements)
+            if (a.name == n) return &a;
+        return nullptr;
+    }
+    // Copia o arranjo ativo para `order` (vazio se for o Original ou não existir).
+    void applyArrangement() {
+        order.clear();
+        if (const Arrangement* a = findArrangement(activeArrangement))
+            for (const auto& it : a->items)
+                if (it.section >= 0 && it.section < int(sections.size())) order.push_back(it.section);
+    }
 
     double framesPerBeat() const { return sampleRate * 60.0 / bpm; }
     double framesPerBar() const { return framesPerBeat() * beatsPerBar; }

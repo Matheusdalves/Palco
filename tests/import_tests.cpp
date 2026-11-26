@@ -197,6 +197,56 @@ static void test_import_folder() {
     { std::error_code ec; fs::remove_all(base, ec); }
 }
 
+static void test_arrangements_roundtrip() {
+    const fs::path base = fs::temp_directory_path() / "palco_arr_test";
+    { std::error_code ec; fs::remove_all(base, ec); fs::create_directories(base, ec); }
+    Song s;
+    s.title = "Teste";
+    s.bpm = 120;
+    s.sections = {{"Intro", 1, 4}, {"Verso 1", 5, 8}, {"Refrão", 13, 8}, {"Final", 21, 4}};
+    s.arrangements.push_back({"Culto", {{2, ""}, {1, "Verso curto"}, {2, ""}, {3, ""}}, 0});
+    s.arrangements.push_back({"Curta", {{0, ""}, {2, ""}}, 0});
+    s.activeArrangement = "Culto";
+    const auto p = (base / "teste.palco").u8string();
+    const std::string path(p.begin(), p.end());
+    std::string err;
+    CHECK(writeSongFile(s, ImportReport{}, path, err));
+    auto back = loadSongFile(path, 48000, err);
+    CHECK(back != nullptr);
+    if (back) {
+        CHECK(back->sections.size() == 4 && back->sections[2].name == "Refrão");  // original intacto
+        CHECK(back->arrangements.size() == 2 && back->arrangements[0].name == "Culto");
+        CHECK(back->arrangements[0].items.size() == 4 && back->arrangements[0].items[1].label == "Verso curto");
+        CHECK(back->activeArrangement == "Culto");
+        CHECK((back->order == std::vector<int>{2, 1, 2, 3}));
+    }
+    // Reimportação que muda a numeração (uma seção nova no começo, "Final" sumiu): os itens
+    // acham as seções pelo compasso inicial; o que sumiu conta como faltando.
+    {
+        std::ifstream in(fs::u8path(path));
+        std::string line, out;
+        bool done = false;
+        while (std::getline(in, line)) {
+            if (line.rfind("section ", 0) == 0) {
+                if (!done) out += "section Contagem 1 1\nsection Intro 2 3\nsection \"Verso 1\" 5 8\nsection Refrão 13 8\n";
+                done = true;
+                continue;
+            }
+            out += line + "\n";
+        }
+        in.close();
+        std::ofstream o(fs::u8path(path), std::ios::trunc);
+        o << out;
+    }
+    auto re = loadSongFile(path, 48000, err);
+    CHECK(re != nullptr);
+    if (re) {
+        CHECK(re->arrangements[0].items.size() == 3 && re->arrangements[0].missing == 1);
+        CHECK((re->order == std::vector<int>{3, 2, 3}));  // Refrão agora é a seção 3, Verso 1 a 2
+    }
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
+
 static void test_engine_click_off_counts_in_only() {
     // VS com click próprio: motor não gera click dentro da música, só na contagem.
     Engine engine(EngineConfig{48000, 4, 512, false});
@@ -624,6 +674,7 @@ int main() {
         {"tom e BPM pelo nome", test_key_and_bpm_from_names},
         {"BPM, início e compasso pelo click", test_analyze_click},
         {"importa pasta de VS, grava e reabre .palco, setlist", test_import_folder},
+        {"arranjos: grava, lê e sobrevive a reimportação", test_arrangements_roundtrip},
         {"VS com click próprio: só contagem", test_engine_click_off_counts_in_only},
         {"WAV 16/24/float lido direto do disco", test_wav_is_memory_mapped},
         {"WAV 44,1 kHz tocando a 48 kHz, sem duplicar ao copiar", test_engine_plays_mapped_wav_with_rate_conversion},
