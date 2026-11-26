@@ -1116,6 +1116,45 @@ std::string abbrevSection(const std::string& name) {
     return num.empty() ? ab : ab + " " + num;
 }
 
+// Sigla da seção para o selo redondo da faixa de onda (CT, I, V2, PR, R1, P, IN, T, AC, F).
+std::string sectionCode(const std::string& name) {
+    std::string base = name, num;
+    size_t k = base.size();
+    while (k > 0 && std::isdigit(static_cast<unsigned char>(base[k - 1]))) --k;
+    if (k < base.size() && k > 0 && base[k - 1] == ' ') {
+        num = base.substr(k);
+        base = base.substr(0, k - 1);
+    }
+    std::string low;
+    for (char ch : base) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        low += u < 128 ? char(std::tolower(u)) : ch;
+    }
+    auto st = [&](const char* p) { return low.rfind(p, 0) == 0; };
+    std::string code;
+    if (st("contagem")) code = "CT";
+    else if (st("intro")) code = "I";
+    else if (st("pr") && low.find("refr") != std::string::npos) code = "PR";
+    else if (st("verso") || st("verse")) code = "V";
+    else if (st("refr") || st("chorus") || st("coro")) code = "R";
+    else if (st("ponte") || st("bridge")) code = "P";
+    else if (st("instrumental")) code = "IN";
+    else if (st("turnaround")) code = "T";
+    else if (st("a cap")) code = "AC";
+    else if (st("final") || st("outro")) code = "F";
+    else if (st("interl")) code = "IL";
+    else if (st("tag")) code = "TG";
+    else {
+        for (char ch : base)
+            if (std::isalpha(static_cast<unsigned char>(ch))) {
+                code = char(std::toupper(static_cast<unsigned char>(ch)));
+                break;
+            }
+        if (code.empty()) code = "?";
+    }
+    return code + num;
+}
+
 // O que cabe no chip: nome inteiro, a abreviação ou só as primeiras letras (nunca no meio de uma letra).
 std::string fitSectionName(const std::string& name, float w, ImFont* f) {
     if (textSize(f, name.c_str()).x <= w) return name;
@@ -2460,7 +2499,14 @@ void TesterApp::drawTimeline(Entry& e) {
         const bool on = i == curSec;
         const bool done = !on && x1 <= xp + 0.5f;
         const float fade = done ? 0.35f : 1.0f;
-        dl->AddRectFilled(ImVec2(x0, b0.y), ImVec2(x1, b1.y), col(c, (on ? 0.08f : 0.03f) * fade), 6 * S);
+        // faixa de fundo da seção atrás da onda: cor da seção ~20% sobre o fundo escuro (a atual ~30%)
+        {
+            ImDrawFlags fl = ImDrawFlags_RoundCornersNone;
+            if (i == 0) fl = ImDrawFlags_RoundCornersLeft;
+            if (i == nSec - 1) fl = i == 0 ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersRight;
+            dl->AddRectFilled(ImVec2(x0, b0.y), ImVec2(x1, b1.y), col(mix(kBg, c, on ? 0.30f : 0.20f)), 6 * S, fl);
+            if (i > 0) dl->AddLine(ImVec2(x0, b0.y), ImVec2(x0, b1.y), col(1, 1, 1, 0.10f), 1.0f);  // separador fino
+        }
         // chip cheio na cor da seção; já tocada a 35%; a atual com contorno interno branco
         const ImVec2 ka(x0 + 1, p.y), kb(x1 - 1, p.y + chipH);
         dl->AddRectFilled(ka, kb, col(c, fade), 6 * S);
@@ -2484,23 +2530,47 @@ void TesterApp::drawTimeline(Entry& e) {
         }
     }
 
-    // forma de onda espelhada: cada barra na cor da sua seção (tocado a 32%, o que falta a 90%)
-    const float mid = (b0.y + b1.y) / 2, amp = (b1.y - b0.y) * 0.44f;
+    // forma de onda espelhada em cinza-claro (#D9DEE4 a 85%), na altura toda; o trecho tocado a 55%
+    const float mid = (b0.y + b1.y) / 2, amp = (b1.y - b0.y) * 0.47f;
+    const ImVec4 waveCol(0.851f, 0.871f, 0.894f, 0.85f);
     if (!e.overview.empty()) {
         const int n = int(e.overview.size());
-        const float step = 3 * S, bw = 2 * S;
-        int si = 0;
-        for (float x = p.x + 2 * S; x < p.x + w - 2 * S; x += step) {
+        const float step = 2 * S, bw = 1.4f * S;
+        for (float x = p.x + 1 * S; x < p.x + w - 1 * S; x += step) {
             const int k = std::clamp(int((x - p.x) / w * float(n)), 0, n - 1);
-            const float a = std::max(1.0f * S, e.overview[size_t(k)] * amp);
-            const float xc = x + bw * 0.5f;
-            while (si < nSec && secX1[size_t(si)] <= xc) ++si;
-            const ImVec4 c = si < nSec && xc >= secX0[size_t(si)] ? lighten(secCol[size_t(si)], 0.12f) : ImVec4(0.62f, 0.66f, 0.72f, 1);
+            const float a = std::max(0.75f * S, e.overview[size_t(k)] * amp);
             const bool played = x <= xp;
-            dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + bw, mid + a), col(c, played ? 0.35f : 0.90f), bw * 0.5f);
+            dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + bw, mid + a), col(waveCol, waveCol.w * (played ? 0.55f : 1.0f)));
         }
     }
-    dl->AddLine(ImVec2(b0.x, mid), ImVec2(b1.x, mid), col(1, 1, 1, 0.05f));
+    // Selo redondo (~18 px) no topo de cada seção, com a sigla: contorno e texto na cor da seção, fundo escuro.
+    // Seção agendada: selo verde-água com texto escuro. Repetir ligado: ícone de loop à direita da seção atual.
+    int badgeHover = -1;
+    {
+        const int pend = engine_->pendingSection();
+        const float r = 9 * S;
+        ImFont* bf = uiFonts().label;
+        const ImVec2 m = ImGui::GetMousePos();
+        for (int i = 0; i < nSec; ++i) {
+            const float x0 = secX0[size_t(i)], x1 = secX1[size_t(i)];
+            if (x1 - x0 < 2 * r + 6 * S) continue;  // seção estreita demais: só o chip de cima
+            const ImVec4 c = lighten(secCol[size_t(i)], 0.15f);
+            const bool sched = i == pendingSec_ || i == pend;
+            const std::string code = sectionCode(s.sections[size_t(i)].name);
+            const float tw = textSize(bf, code.c_str()).x;
+            const float bwid = std::max(2 * r, tw + 10 * S);  // vira pílula se a sigla for comprida
+            const ImVec2 ba(x0 + 5 * S, b0.y + 5 * S), bb(ba.x + bwid, ba.y + 2 * r);
+            dl->AddRectFilled(ba, bb, col(sched ? kAccent : ImVec4(0.043f, 0.055f, 0.071f, 0.92f)), r);
+            if (!sched) dl->AddRect(ba, bb, col(c), r, 0, 1.5f * S);
+            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 1 * S), sched ? kDarkText : c, code.c_str());
+            if (m.x >= ba.x && m.x <= bb.x && m.y >= ba.y && m.y <= bb.y) badgeHover = i;
+            if (i == curSec && engine_->isLoopEnabled() && x1 - x0 > bwid + 2 * r + 16 * S) {
+                const ImVec2 lc(x1 - 5 * S - r, ba.y + r);
+                dl->AddCircleFilled(lc, r, col(0.043f, 0.055f, 0.071f, 0.92f), 24);
+                icon(dl, kIcoRepeat, IconLoop, lc, c, false, true);
+            }
+        }
+    }
 
     // régua de compassos
     const double fpb = s.framesPerBar();
@@ -2582,8 +2652,8 @@ void TesterApp::drawTimeline(Entry& e) {
         if (border >= 0 && !playing) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
             ImGui::SetTooltip("Arraste para mover o início de %s", s.sections[size_t(border)].name.c_str());
-        } else if (inChips && secAt >= 0) {
-            const auto& hs = s.sections[size_t(secAt)];
+        } else if ((inChips || badgeHover >= 0) && secAt >= 0) {
+            const auto& hs = s.sections[size_t(badgeHover >= 0 ? badgeHover : secAt)];
             ImGui::SetTooltip("%s  ·  compassos %d a %d (%d)\nClique: pular (%s)\nClique duplo: renomear  ·  botão direito: dividir, juntar, apagar",
                               hs.name.c_str(), hs.startBar, hs.startBar + hs.lengthBars - 1, hs.lengthBars, kQuantNames[quantize_]);
         } else {
@@ -2591,7 +2661,7 @@ void TesterApp::drawTimeline(Entry& e) {
         }
     }
     if (clicked && dragBorder_ < 0 && !(border >= 0 && !playing)) {
-        if (inChips && secAt >= 0) {
+        if ((inChips || badgeHover >= 0) && secAt >= 0) {  // chip ou selo: pula para a seção
             engine_->jumpToSection(secAt, Quantize(quantize_));
             if (playing && quantize_ != 0) {
                 pendingSec_ = secAt;
