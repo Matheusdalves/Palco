@@ -49,9 +49,13 @@ public:
     bool play();
     bool pause();   // para e volta ao início da música (não existe pausa que guarde a posição)
     bool seek(int64_t frame);
+    // Com arranjo (Song::order): vai para `frame` dentro do item `item` do arranjo (-1 = a
+    // contagem antes do primeiro item). Sem arranjo é igual a seek().
+    bool seekItem(int item, int64_t frame);
     bool goToSong(int index);    // parado: prepara a música; tocando: troca usando a transição da atual
     bool nextSong();
     bool previousSong();
+    // Com arranjo ativo (Song::order), o índice é o do ITEM do arranjo; sem arranjo, o da seção.
     bool jumpToSection(int sectionIndex, Quantize q);
     bool cancelJump();  // desfaz um pulo agendado que ainda não aconteceu
     bool setLoopSection(bool enabled);       // repete a seção atual até desligar
@@ -89,6 +93,9 @@ public:
     int currentSection() const { return sectionPub_.load(std::memory_order_relaxed); }
     int pendingSection() const { return pendingPub_.load(std::memory_order_relaxed); }  // -1 se nenhum pulo agendado
     int currentSong() const { return songPub_.load(std::memory_order_relaxed); }
+    // Item do arranjo que está tocando (-1 = contagem/antes do 1º item, ou sem arranjo).
+    int currentItem() const { return itemPub_.load(std::memory_order_relaxed); }
+    int pendingItem() const { return pendingItemPub_.load(std::memory_order_relaxed); }
     bool isLoopEnabled() const { return loopPub_.load(std::memory_order_relaxed); }
     bool isStopAtSectionEnd() const { return stopAtEndPub_.load(std::memory_order_relaxed); }
     bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
@@ -175,7 +182,7 @@ private:
         float value = 0.0f;
         Quantize quantize = Quantize::Immediate;
     };
-    enum class Event { None, Jump, StopAtEnd, Loop, CrossfadeStart, SongEnd };
+    enum class Event { None, Jump, StopAtEnd, Loop, CrossfadeStart, SongEnd, ArrStep };
     struct Boundary { int64_t frame; Event event; };
 
     bool send(const Command& c);
@@ -210,6 +217,12 @@ private:
     int padKey() const;
     void renderClick(int offset, int numFrames);
     void applyDefaultRouting();
+    // Arranjo: a música toca os itens de Song::order em sequência; no fim de cada item há um
+    // pulo para o próximo (ou segue direto, se ele for a continuação no áudio).
+    bool arranged() const { return main_.song && !main_.song->order.empty(); }
+    int64_t itemEnd() const;          // fim do item atual (ou da contagem, se item_ = -1)
+    int findItem(int64_t pos) const;  // item que contém pos (o primeiro, se a seção se repete)
+    void computePreEnd();
     float* bus(int b, int ch) { return busBuffers_.data() + (size_t(b) * 2 + size_t(ch)) * size_t(config_.maxBlockSize); }
     float& route(int b, int ch, int out) { return matrix_[(size_t(b) * 2 + size_t(ch)) * size_t(config_.numOutputs) + size_t(out)]; }
 
@@ -228,6 +241,9 @@ private:
     int64_t jumpAt_ = 0;
     int64_t jumpTarget_ = 0;
     int jumpSection_ = -1;
+    int jumpItem_ = -1;      // item do arranjo de destino do pulo agendado
+    int item_ = -1;          // item do arranjo tocando (-1 = contagem / antes do 1º item)
+    int64_t preEnd_ = 0;     // fim da contagem que toca antes do 1º item
     int64_t jumpScheduledAt_ = 0;               // posição quando o pulo foi agendado
     int64_t loopSetAt_ = INT64_MIN;             // posição quando o loop foi ligado (até a 1ª volta)
     std::vector<float> matrix_;  // [bus][canal][saída]
@@ -261,6 +277,8 @@ private:
     std::atomic<int> sectionPub_{-1};
     std::atomic<int> pendingPub_{-1};
     std::atomic<int> songPub_{-1};
+    std::atomic<int> itemPub_{-1};
+    std::atomic<int> pendingItemPub_{-1};
     std::atomic<bool> loopPub_{false};
     std::atomic<bool> stopAtEndPub_{false};
     std::atomic<bool> padPub_{false};

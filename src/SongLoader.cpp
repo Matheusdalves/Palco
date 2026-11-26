@@ -115,6 +115,9 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     double offsetSeconds = 0.0;
     std::string line;
     int lineNo = 0;
+    // itens dos arranjos como estão no arquivo (índice e compasso inicial): resolvidos no fim
+    struct RawItem { size_t arr; int index, bar; std::string label; };
+    std::vector<RawItem> rawItems;
     while (std::getline(in, line)) {
         ++lineNo;
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -151,6 +154,22 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
             std::string k;
             ss >> k;
             song->padKey = parseKey(k);
+        } else if (key == "arrangement") {  // arranjo do usuário: arrangement "Nome"
+            Arrangement a;
+            readToken(ss, a.name);
+            song->arrangements.push_back(std::move(a));
+        } else if (key == "item") {  // item 3 19 "Nome": índice da seção, compasso inicial, nome opcional
+            RawItem it{0, -1, 0, {}};
+            if (song->arrangements.empty() || !(ss >> it.index)) {
+                error = where + "use 'item índice compasso [nome]' depois de 'arrangement'";
+                return nullptr;
+            }
+            ss >> it.bar;
+            readToken(ss, it.label);
+            it.arr = song->arrangements.size() - 1;
+            rawItems.push_back(std::move(it));
+        } else if (key == "active_arrangement") {
+            readToken(ss, song->activeArrangement);
         } else if (key == "section") {
             Section s;
             if (!readToken(ss, s.name) || !(ss >> s.startBar >> s.lengthBars)) {
@@ -177,8 +196,42 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
         return nullptr;
     }
     song->gridOffset = std::llround(offsetSeconds * sampleRate);
+    // Arranjos: cada item acha a seção pelo compasso inicial (sobrevive a uma reimportação
+    // que mude a numeração); sem o compasso, pelo índice. Seção que sumiu: conta como faltando.
+    for (const auto& it : rawItems) {
+        Arrangement& a = song->arrangements[it.arr];
+        int sec = -1;
+        for (int i = 0; i < int(song->sections.size()) && sec < 0; ++i)
+            if (it.bar > 0 && song->sections[size_t(i)].startBar == it.bar) sec = i;
+        if (sec < 0 && it.bar <= 0 && it.index >= 0 && it.index < int(song->sections.size())) sec = it.index;
+        if (sec < 0) {
+            ++a.missing;
+            continue;
+        }
+        a.items.push_back({sec, it.label});
+    }
+    if (!song->activeArrangement.empty() && !song->findArrangement(song->activeArrangement)) song->activeArrangement.clear();
+    song->applyArrangement();
     song->finalize();
     return song;
+}
+
+std::string arrangementLines(const Song& song) {
+    std::ostringstream out;
+    if (song.arrangements.empty() && song.activeArrangement.empty()) return {};
+    out << "# Arranjos: a ordem em que as seções tocam (o Original é a ordem acima).\n"
+           "#   item índiceDaSeção compassoInicial [nome no arranjo]\n";
+    for (const auto& a : song.arrangements) {
+        out << "arrangement " << quoteIfNeeded(a.name) << "\n";
+        for (const auto& it : a.items) {
+            if (it.section < 0 || it.section >= int(song.sections.size())) continue;
+            out << "item " << it.section << " " << song.sections[size_t(it.section)].startBar;
+            if (!it.label.empty()) out << " " << quoteIfNeeded(it.label);
+            out << "\n";
+        }
+    }
+    if (!song.activeArrangement.empty()) out << "active_arrangement " << quoteIfNeeded(song.activeArrangement) << "\n";
+    return out.str();
 }
 
 namespace {
@@ -517,6 +570,7 @@ bool writeSongFile(const Song& song, const ImportReport& report, const std::stri
            "#   section Intro 1 4\n#   section Verso 5 8\n";
     for (const auto& s : song.sections) out << "section " << quoteIfNeeded(s.name) << " " << s.startBar << " " << s.lengthBars << "\n";
     out << "\n";
+    if (const std::string arr = arrangementLines(song); !arr.empty()) out << arr << "\n";
     for (const auto& st : report.stems)
         out << "stem " << quoteIfNeeded(st.file) << " " << busName(st.bus) << "    # " << st.role << "\n";
     return bool(out);

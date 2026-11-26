@@ -446,6 +446,78 @@ static void test_cancel_inside_guide_preroll_is_smooth() {
     CHECK(std::fabs(rig.out[3][1000] - ref[size_t(250000 + 1000)]) < 1e-5f);
 }
 
+// Arranjo: C, A, A, D (B fora). rampSong: A=0..384000, B=..768000, C=..1152000, D=..1536000.
+static void test_arrangement_order_dup_delete() {
+    Rig rig(2);
+    auto song = rampSong();
+    song->arrangements.push_back({"Teste", {{2, ""}, {0, ""}, {0, ""}, {3, ""}}, 0});
+    song->activeArrangement = "Teste";
+    song->applyArrangement();
+    rig.engine.setSong(std::move(song));
+    rig.engine.play();
+    rig.run(4 * 384000 + 1000);
+    CHECK(rig.out[0][0] == 768000.0f);           // começa pelo C
+    CHECK(rig.out[0][383999] == 1151999.0f);
+    CHECK(rig.out[0][384000] == 0.0f);           // depois A
+    CHECK(rig.out[0][768000] == 0.0f);           // A de novo (duplicado)
+    CHECK(rig.out[0][1151999] == 383999.0f);
+    CHECK(rig.out[0][1152000] == 1152000.0f);    // D (o B foi excluído)
+    CHECK(rig.out[0][1535999] == 1535999.0f);
+    CHECK(!rig.engine.isPlaying());              // fim do arranjo = fim da música
+    CHECK(rig.engine.positionFrames() == 0);
+}
+
+static void test_arrangement_guide_announces_next_item() {
+    // A e depois C: nos 2 compassos antes do fim de A a guia lê o aviso de C (posição + 384000).
+    Rig rig(4);
+    auto song = rampSong(16, BusGuide);
+    song->arrangements.push_back({"Teste", {{0, ""}, {2, ""}}, 0});
+    song->activeArrangement = "Teste";
+    song->applyArrangement();
+    rig.engine.setSong(std::move(song));
+    rig.engine.play();
+    rig.run(384000 + 1000);
+    CHECK(rig.out[3][100000] == 100000.0f);           // antes da janela: a guia de A
+    CHECK(rig.out[3][200000] == 200000.0f + 384000);  // na janela: o aviso de C
+    CHECK(rig.out[3][384000] == 768000.0f);           // e então C
+}
+
+static void test_arrangement_transpose_aligned() {
+    // C e depois A com tom +2 tem de sair igual a um áudio já montado C+A tocado linear com +2.
+    auto tone = [](int64_t i) {
+        const int sec = int(i / 384000);
+        return 0.3f * float(std::sin(2 * kPiTest * (220.0 + 110.0 * sec) * double(i) / kSr));
+    };
+    auto song = rampSong();
+    for (size_t i = 0; i < song->stems[0].samples.size(); ++i) song->stems[0].samples[i] = tone(int64_t(i));
+    song->arrangements.push_back({"Teste", {{2, ""}, {0, ""}}, 0});
+    song->activeArrangement = "Teste";
+    song->applyArrangement();
+    auto lin = rampSong(8);
+    lin->sections = {{"C", 1, 4}, {"A", 5, 4}};
+    for (int64_t j = 0; j < 384000; ++j) {
+        lin->stems[0].samples[size_t(j)] = tone(768000 + j);
+        lin->stems[0].samples[size_t(384000 + j)] = tone(j);
+    }
+    lin->finalize();
+    Rig a(2), b(2);
+    a.engine.setSong(std::move(song));
+    b.engine.setSong(std::move(lin));
+    a.engine.setTranspose(2);
+    b.engine.setTranspose(2);
+    a.engine.play();
+    b.engine.play();
+    a.run(700000);
+    b.run(700000);
+    double diff = 0, energy = 0;
+    for (size_t i = 0; i < 700000; ++i) {
+        diff = std::max(diff, double(std::fabs(a.out[0][i] - b.out[0][i])));
+        energy += double(a.out[0][i]) * a.out[0][i];
+    }
+    CHECK(energy > 100.0);
+    CHECK(diff < 1e-4);  // os pulos do arranjo saem alinhados como um áudio contínuo
+}
+
 static void test_loop_section() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
@@ -787,6 +859,9 @@ int main() {
         {"fade só da música; click e guia seguem", test_fade_only_music_click_and_guide_continue},
         {"tom do pad à mão ou seguindo a música", test_pad_key_override},
         {"saída por grupo sem vazamento", test_group_routing_no_leak},
+        {"arranjo: reordenar, duplicar e excluir", test_arrangement_order_dup_delete},
+        {"arranjo: guia anuncia o próximo item", test_arrangement_guide_announces_next_item},
+        {"arranjo: tom mudado alinhado nos pulos", test_arrangement_transpose_aligned},
         {"cancelar o pulo: segue linear", test_cancel_jump_plays_linear},
         {"parar volta ao início; parado, posiciona", test_stop_returns_to_start_and_seek_while_stopped},
         {"cancelar dentro do aviso da guia: sem estalo", test_cancel_inside_guide_preroll_is_smooth},
