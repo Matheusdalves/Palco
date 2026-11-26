@@ -90,6 +90,10 @@ private:
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
     bool saveTranspose(Entry& e, std::string& err);
+    bool savePadKey(Entry& e, std::string& err);  // "pad_key" no .palco (com backup .palco.antes-v30)
+    bool padHold_ = false;      // segurando o bloco PAD (abre a escolha do tom)
+    bool openPadKey_ = false;   // abrir o popup de tom do pad neste quadro
+    float padKeyAtX_ = 0, padKeyAtY_ = 0;  // onde o popup abre (embaixo do bloco PAD)
     bool groupCollapsed_[8] = {};  // grupos do mixer recolhidos (Ao vivo)
     float stripCourse_ = 0;        // curso do fader das faixas, em px (medido no último quadro)
     int stripsVisible_ = 0;        // faixas que cabem sem rolar (último quadro)
