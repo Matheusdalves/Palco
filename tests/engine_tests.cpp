@@ -369,6 +369,30 @@ static void test_fade_hits_groups_not_click_guide() {
     CHECK(std::fabs(rig.out[3][9000] - 0.5f) < 1e-6f);             // guia continua
 }
 
+static void test_device_with_fewer_channels_never_leaks_click() {
+    // Palco com 4 saídas (click na saída 3), placa que só abriu 2 canais.
+    Engine engine(EngineConfig{kSr, 4, 512, false});
+    auto song = rampSong();
+    for (auto& v : song->stems[0].samples) v = 0.0f;  // banda em silêncio: só o click soa
+    engine.setSong(std::move(song));
+    engine.play();
+    std::vector<float> src(size_t(512) * 4), dev(size_t(512) * 2);
+    float clickPeak = 0.0f, leak = 0.0f;
+    for (int k = 0; k < 200; ++k) {  // ~2 s: vários clicks
+        engine.processInterleaved(src.data(), 512);
+        Engine::mapToDevice(src.data(), 4, dev.data(), 2, 512);
+        for (int i = 0; i < 512; ++i) {
+            clickPeak = std::max(clickPeak, std::fabs(src[size_t(i) * 4 + 2]));
+            leak = std::max(leak, std::max(std::fabs(dev[size_t(i) * 2]), std::fabs(dev[size_t(i) * 2 + 1])));
+        }
+    }
+    CHECK(clickPeak > 0.1f);  // o click existe na saída 3 do Palco
+    CHECK(leak == 0.0f);      // e não aparece nos 2 canais da placa
+    // placa com mais canais que o Palco: os canais a mais recebem silêncio
+    std::vector<float> wide(size_t(512) * 6, 1.0f);
+    Engine::mapToDevice(src.data(), 4, wide.data(), 6, 512);
+    CHECK(wide[4] == 0.0f && wide[5] == 0.0f);
+}
 static void test_loop_section() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
@@ -695,6 +719,7 @@ int main() {
         {"fade só da música; click e guia seguem", test_fade_only_music_click_and_guide_continue},
         {"tom do pad à mão ou seguindo a música", test_pad_key_override},
         {"saída por grupo sem vazamento", test_group_routing_no_leak},
+        {"placa com menos canais: click não vaza", test_device_with_fewer_channels_never_leaks_click},
         {"grupo segue a Banda por padrão", test_group_follows_band_by_default},
         {"tom mudado alinhado com 2 destinos", test_transpose_aligned_two_destinations},
         {"fade nos grupos, não no click e na guia", test_fade_hits_groups_not_click_guide},

@@ -80,6 +80,7 @@ private:
     void pushSetlist();
     void applyRoutes();
     void defaultRoutes();
+    std::string channelWarning() const;
     void applyStemState(int songIndex);
     void applyStemMutes(int songIndex);  // mudo + solo -> mudo efetivo no motor
     void applyBusGains();                // barramentos x master
@@ -148,6 +149,8 @@ private:
     std::vector<Device> devices_;
     int deviceIdx_ = -1;
     int outputs_ = 2;
+    int devChannels_ = 0;            // canais que a placa realmente abriu (pode ser diferente de outputs_)
+    std::vector<float> devScratch_;  // saídas do Palco antes de passar para os canais da placa
     bool split_ = true;
     int bufferIdx_ = 2;
     ma_device device_{};

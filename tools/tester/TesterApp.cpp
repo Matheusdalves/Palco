@@ -189,7 +189,7 @@ void TesterApp::openAudio() {
     auto tryOpen = [&](bool exclusive) {
         ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
         cfg.playback.format = ma_format_f32;  // formato do Palco; o miniaudio converte para o da placa
-        cfg.playback.channels = ma_uint32(outputs_);
+        cfg.playback.channels = 0;  // canais nativos da placa: o miniaudio não mistura saídas (ver renderAudio)
         cfg.playback.shareMode = exclusive ? ma_share_mode_exclusive : ma_share_mode_shared;
         cfg.sampleRate = 48000;
         cfg.periodSizeInFrames = ma_uint32(kBuffers[bufferIdx_]);
@@ -198,6 +198,8 @@ void TesterApp::openAudio() {
         cfg.pUserData = this;
         if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) cfg.playback.pDeviceID = &devices_[size_t(deviceIdx_)].id;
         if (ma_device_init(&ctx_, &cfg, &device_) != MA_SUCCESS) return false;
+        devChannels_ = int(std::max<ma_uint32>(1, device_.playback.channels));
+        devScratch_.assign(size_t(std::max<ma_uint32>(4096, device_.playback.internalPeriodSizeInFrames * 4)) * size_t(outputs_), 0.0f);
         periodNs_ = 1e9 * double(std::max<ma_uint32>(1, device_.playback.internalPeriodSizeInFrames)) /
                     double(std::max<ma_uint32>(1, device_.playback.internalSampleRate));
         lastCbNs_ = 0;
@@ -246,6 +248,18 @@ void TesterApp::openAudio() {
     while (!audioNote_.empty() && audioNote_.back() == ' ') audioNote_.pop_back();
 }
 
+// Aviso quando a placa abriu com menos canais do que as saídas configuradas.
+std::string TesterApp::channelWarning() const {
+    char b[200];
+    const int first = devChannels_ + 1, last = outputs_;
+    if (first == last)
+        std::snprintf(b, sizeof b, "A placa abriu com %d canais; a saída %d está sem som. Ajuste a placa ou reduza o número de saídas.",
+                      devChannels_, first);
+    else
+        std::snprintf(b, sizeof b, "A placa abriu com %d canais; as saídas %d–%d estão sem som. Ajuste a placa ou reduza o número de saídas.",
+                      devChannels_, first, last);
+    return b;
+}
 void TesterApp::defaultRoutes() {
     const int n = outputs_;
     for (auto& r : routes_) r = Route{};
@@ -333,9 +347,24 @@ void TesterApp::renderAudio(float* out, int frames) {
     cbFrames_.store(frames, std::memory_order_relaxed);
     totalFrames_.fetch_add(frames, std::memory_order_relaxed);
     lastCbNs_ = nowNs;
-    engine_->processInterleaved(out, frames);
+    // A placa pode ter aberto com um número de canais diferente das saídas do Palco: o motor
+    // gera as `outputs_` saídas num buffer próprio e só as que existem na placa passam
+    // (as que faltam ficam mudas; nada é misturado nos canais que existem).
+    const int devCh = std::max(1, devChannels_);
+    const bool direct = devCh == outputs_;
+    float* buf = direct ? out : devScratch_.data();
+    const int chunkMax = direct ? frames : int(devScratch_.size() / size_t(std::max(1, outputs_)));
+    if (!direct && chunkMax <= 0) {
+        std::fill(out, out + size_t(frames) * size_t(devCh), 0.0f);
+        return;
+    }
     if (silentOut_.load(std::memory_order_relaxed)) {  // modo de captura de tela: nada sai na placa
-        std::fill(out, out + size_t(frames) * size_t(outputs_), 0.0f);
+        for (int done = 0; done < frames;) {           // o motor anda, mas a placa recebe silêncio
+            const int n = std::min(chunkMax, frames - done);
+            engine_->processInterleaved(buf, n);
+            done += n;
+        }
+        std::fill(out, out + size_t(frames) * size_t(devCh), 0.0f);
         return;
     }
     const int seq = testSeq_.load(std::memory_order_acquire);
@@ -346,12 +375,19 @@ void TesterApp::renderAudio(float* out, int frames) {
     const int side = testSide_.load(std::memory_order_relaxed);
     const int ch = outputs_;
     const int total = 96000;
-    if (side < 0 || side >= ch || testPos_ >= total) return;
-    for (int i = 0; i < frames && testPos_ < total; ++i, ++testPos_) {
-        const int inBeep = testPos_ % 24000;
-        if (inBeep >= 12000) continue;
-        const float env = std::min(1.0f, std::min(float(inBeep), float(12000 - inBeep)) / 240.0f);
-        out[size_t(i) * size_t(ch) + size_t(side)] += 0.25f * env * std::sin(2.0f * 3.14159265f * 880.0f * float(testPos_) / 48000.0f);
+    for (int done = 0; done < frames;) {
+        const int n = std::min(chunkMax, frames - done);
+        engine_->processInterleaved(buf, n);
+        if (side >= 0 && side < ch && testPos_ < total)
+            for (int i = 0; i < n && testPos_ < total; ++i, ++testPos_) {
+                const int inBeep = testPos_ % 24000;
+                if (inBeep >= 12000) continue;
+                const float env = std::min(1.0f, std::min(float(inBeep), float(12000 - inBeep)) / 240.0f);
+                buf[size_t(i) * size_t(ch) + size_t(side)] += 0.25f * env * std::sin(2.0f * 3.14159265f * 880.0f * float(testPos_) / 48000.0f);
+            }
+        if (!direct) palco::Engine::mapToDevice(buf, outputs_, out + size_t(done) * size_t(devCh), devCh, n);
+        done += n;
+        if (direct) break;  // direto: o motor já escreveu tudo de uma vez
     }
 }
 
@@ -2305,6 +2341,10 @@ void TesterApp::drawFooter() {
     ImGui::PushClipRect(ImVec2(p.x, p.y - 4 * S), ImVec2(right - techW - 12 * S, p.y + h + 4 * S), true);
     if (deviceOpen_) {
         ImGui::TextColored(kMuted, "%s", footerStatus_.c_str());
+        if (devChannels_ < outputs_) {
+            ImGui::SameLine(0, 18 * S);
+            ImGui::TextColored(kAmber, "%s", channelWarning().c_str());
+        }
         if (!audioNote_.empty()) {
             ImGui::SameLine(0, 18 * S);
             ImGui::TextColored(kAmber, "%s", audioNote_.c_str());
@@ -3779,12 +3819,18 @@ void TesterApp::drawOutputs() {
 
     ImGui::Dummy(ImVec2(0, 14 * S));
     sectionTitle("Para onde vai cada parte");
+    if (deviceOpen_ && devChannels_ < outputs_) {
+        ImGui::PushFont(F(uiFonts().mid));
+        ImGui::TextColored(kAmber, "%s", channelWarning().c_str());
+        ImGui::PopFont();
+    }
     // Linhas: Banda (saída geral da música), Click, Guia, cada grupo da música e o Pad.
     // Colunas "Saída" e "2ª saída": uma saída = mono (soma L+R); duas = estéreo (1ª = esquerda, 2ª = direita).
     static const int order[] = {palco::BusBand, palco::BusClick, palco::BusGuide, palco::BusDrums, palco::BusPerc,
                                 palco::BusBass, palco::BusGtr, palco::BusKeys, palco::BusVox, palco::BusPad};
     std::vector<std::string> outNames;
-    for (int o = 0; o < outputs_; ++o) outNames.push_back("Saída " + std::to_string(o + 1));
+    for (int o = 0; o < outputs_; ++o)
+        outNames.push_back("Saída " + std::to_string(o + 1) + (deviceOpen_ && o >= devChannels_ ? " (sem som)" : ""));
     auto describe = [&](const Route& r) -> std::string {
         if (r.mode == 2) return "desligado";
         if (r.mode == 1) return outNames[size_t(r.a)];
