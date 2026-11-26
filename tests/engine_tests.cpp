@@ -418,7 +418,22 @@ static void test_stop_at_section_end() {
     CHECK(rig.out[0][382999] == float(383999));
     CHECK(rig.out[0][383000] == 0.0f);
     CHECK(!rig.engine.isPlaying());
-    CHECK(rig.engine.positionFrames() == 384000);
+    CHECK(rig.engine.positionFrames() == 0);  // parou: a agulha volta ao início da música
+}
+
+static void test_end_of_last_song_returns_to_start() {
+    Rig rig(2);
+    auto song = rampSong(2);  // música curta (2 compassos)
+    song->sections = {{"A", 1, 2}};
+    song->finalize();
+    rig.engine.setSong(std::move(song));
+    rig.engine.play();
+    rig.run(int64_t(96000) * 2 + 10000);
+    CHECK(!rig.engine.isPlaying());
+    CHECK(rig.engine.positionFrames() == 0);
+    rig.engine.play();  // tocar de novo começa do início
+    rig.run(10);
+    CHECK(rig.out[0][0] == 0.0f && rig.out[0][9] == 9.0f);
 }
 
 static void test_block_size_does_not_change_output() {
@@ -719,6 +734,7 @@ int main() {
         {"fade só da música; click e guia seguem", test_fade_only_music_click_and_guide_continue},
         {"tom do pad à mão ou seguindo a música", test_pad_key_override},
         {"saída por grupo sem vazamento", test_group_routing_no_leak},
+        {"fim da última música volta ao início", test_end_of_last_song_returns_to_start},
         {"placa com menos canais: click não vaza", test_device_with_fewer_channels_never_leaks_click},
         {"grupo segue a Banda por padrão", test_group_follows_band_by_default},
         {"tom mudado alinhado com 2 destinos", test_transpose_aligned_two_destinations},

@@ -2124,11 +2124,11 @@ void TesterApp::drawHeader() {
         dl->AddCircleFilled(c, rP, col(ImGui::IsItemActive() ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), 48);
         drawOutlineIcon(dl, playing ? IconPause : IconPlay, c + ImVec2(playing ? 0 : 2 * S, 0), 13 * S, col(lighten(kAccent, 0.1f * h)), 2 * S);
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
-        if (hovered) ImGui::SetTooltip(playing ? "Pausar (espaço)" : "Tocar (espaço)");
+        if (hovered) ImGui::SetTooltip(playing ? "Pausar (espaço): continua daqui no próximo Play" : "Tocar (espaço)");
         if (pressed && engine_) playing ? engine_->pause() : engine_->play();
     }
     cx += rP + gap + rS;
-    if (roundButton("stop", ImVec2(cx, cy), rS, kIcoStop, IconStop, false, kAccent, "Parar e voltar ao início", false, true) && engine_) {
+    if (roundButton("stop", ImVec2(cx, cy), rS, kIcoStop, IconStop, false, kAccent, "Parar: volta ao início da música", false, true) && engine_) {
         engine_->pause();
         engine_->seek(0);
     }
@@ -2840,11 +2840,15 @@ void TesterApp::drawTimeline(Entry& e) {
             ImGui::SetTooltip("%s  ·  compassos %d a %d (%d)\nClique: pular (%s)\nClique duplo: renomear  ·  botão direito: dividir, juntar, apagar",
                               hs.name.c_str(), hs.startBar, hs.startBar + hs.lengthBars - 1, hs.lengthBars, kQuantNames[quantize_]);
         } else {
-            ImGui::SetTooltip("Ir para %s", fmtTime(fAt / s.sampleRate).c_str());
+            if (playing) ImGui::SetTooltip("Pare para mover\nTocando, só os selos das seções pulam");
+            else ImGui::SetTooltip("Ir para %s", fmtTime(fAt / s.sampleRate).c_str());
         }
     }
-    if (clicked && dragBorder_ < 0 && !(border >= 0 && !playing)) {
-        if ((inChips || badgeHover >= 0) && secAt >= 0) {  // chip ou selo: pula para a seção
+    // Tocando: só os selos pulam (no modo escolhido); clicar ou arrastar na onda não move nada.
+    // Parado ou pausado: o selo posiciona no início da seção e a onda posiciona em qualquer ponto.
+    const bool onBadge = playing ? badgeHover >= 0 : (inChips || badgeHover >= 0);
+    if (clicked && dragBorder_ < 0 && !(border >= 0 && !playing) && (onBadge || !playing)) {
+        if (onBadge && secAt >= 0) {  // selo: pula para a seção
             engine_->jumpToSection(secAt, Quantize(quantize_));
             if (playing && quantize_ != 0) {
                 pendingSec_ = secAt;

@@ -372,9 +372,11 @@ void Engine::handleEvent(Event e) {
             main_.pos = jumpTarget_;
             jumpPending_ = false;
             break;
-        case Event::StopAtEnd:
+        case Event::StopAtEnd:  // "parar no fim da seção": para e volta ao início da música
             playing_ = false;
             stopAtSectionEnd_ = false;
+            jumpPending_ = false;
+            main_.pos = 0;
             break;
         case Event::Loop: {
             loopSetAt_ = INT64_MIN;
@@ -388,7 +390,9 @@ void Engine::handleEvent(Event e) {
         case Event::SongEnd: {
             const int next = main_.index + 1;
             if (next >= int(setlist_->songs.size())) {
-                playing_ = false;  // fim da setlist
+                playing_ = false;  // fim da setlist: volta ao início da música
+                jumpPending_ = false;
+                main_.pos = 0;
                 break;
             }
             const Transition t = setlist_->transitionAfter(main_.index);
