@@ -181,6 +181,54 @@ static void test_route_changes_while_processing() {
     CHECK(std::isfinite(sum));
 }
 
+// Música só de click (sem áudio): 100 BPM 4/4 = um pulso a cada 28800 frames, acento no 1,
+// nada nos barramentos de música; com 8 compassos termina e segue para a próxima.
+static std::unique_ptr<Song> clickOnlySong(double bpm, int bars) {
+    auto s = std::make_unique<Song>();
+    s->sampleRate = kSr;
+    s->bpm = bpm;
+    s->beatsPerBar = 4;
+    s->sections = {{"Click", 1, bars}};
+    s->finalize();
+    return s;
+}
+
+static void test_click_only_song() {
+    Rig rig(4, 512, true);
+    std::vector<std::unique_ptr<Song>> songs;
+    songs.push_back(clickOnlySong(100, 8));
+    songs.push_back(clickOnlySong(120, 8));
+    rig.engine.setSetlist(std::move(songs), {Transition{TransitionMode::AutoAdvance, 0, 0}});
+    rig.engine.play();
+    rig.run(28800 * 8);
+    const auto& c = rig.out[2];
+    std::vector<size_t> on;
+    for (size_t i = 1; i < c.size(); ++i)
+        if (c[i - 1] == 0.0f && c[i] != 0.0f && (on.empty() || i - on.back() > 4000)) on.push_back(i);
+    CHECK(on.size() == 8);
+    for (size_t k = 1; k < on.size(); ++k) CHECK(on[k] - on[k - 1] == 28800);
+    auto zc = [&](size_t from) { int z = 0; for (size_t i = from + 1; i < from + 960; ++i) z += (c[i - 1] < 0) != (c[i] < 0); return z; };
+    if (on.size() == 8) {
+        CHECK(zc(on[0]) > zc(on[1]));  // acento no tempo 1
+        CHECK(zc(on[4]) > zc(on[5]));
+    }
+    double music = 0;
+    for (size_t i = 0; i < c.size(); ++i) music += std::fabs(rig.out[0][i]) + std::fabs(rig.out[1][i]);
+    CHECK(music == 0.0);  // PA em silêncio: não há música
+    // 8 compassos de 4 tempos a 100 BPM = 32 tempos; depois segue para a próxima (transição automática)
+    rig.run(28800 * 26);
+    CHECK(rig.engine.currentSong() == 1);
+    // mudar o andamento tocando: o próximo pulso vem no intervalo novo
+    rig.engine.setSongTempo(60);
+    rig.run(48000 * 4);
+    std::vector<size_t> on2;
+    const auto& c2 = rig.out[2];
+    for (size_t i = 1; i < c2.size(); ++i)
+        if (c2[i - 1] == 0.0f && c2[i] != 0.0f && (on2.empty() || i - on2.back() > 4000)) on2.push_back(i);
+    CHECK(on2.size() >= 3);
+    for (size_t k = 2; k < on2.size(); ++k) CHECK(on2[k] - on2[k - 1] == 48000);
+}
+
 static void test_jump_next_bar_lands_on_bar_line() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
@@ -933,6 +981,7 @@ int main() {
         {"roteamento: click nunca vai para o PA", test_routing_click_never_reaches_foh},
         {"click nos tempos com acento", test_click_on_beats_with_accent},
         {"click livre: 120 BPM, acento, para no Play", test_free_click},
+        {"música só de click: 100 BPM, acento, fim e tempo ao vivo", test_click_only_song},
         {"rotas trocadas em outra thread com o áudio rodando", test_route_changes_while_processing},
         {"salto quantizado no próximo compasso", test_jump_next_bar_lands_on_bar_line},
         {"salto no fim da seção e imediato", test_jump_at_section_end_and_immediate},

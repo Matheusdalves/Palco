@@ -149,6 +149,7 @@ bool Engine::setFreeClick(bool on, double bpm, int beatsPerBar, bool compound, b
 }
 
 bool Engine::setPadKey(int key) { Command c; c.type = CmdType::PadKey; c.a = key < 0 ? -1 : key % 12; return send(c); }
+bool Engine::setSongTempo(double bpm) { Command c; c.type = CmdType::Tempo; c.value = float(bpm); return send(c); }
 bool Engine::setTranspose(int st) { Command c; c.type = CmdType::Transpose; c.a = std::clamp(st, -12, 12); return send(c); }
 bool Engine::fadeIn(double sec) { Command c; c.type = CmdType::Fade; c.a = 1; c.value = float(std::max(0.0, sec)); return send(c); }
 bool Engine::fadeOut(double sec) { Command c; c.type = CmdType::Fade; c.a = -1; c.value = float(std::max(0.0, sec)); return send(c); }
@@ -280,6 +281,17 @@ void Engine::applyCommand(const Command& c) {
             lastRedirect_ = GuideRedirect{};
             stretchSeek_ = true;
             break;
+        case CmdType::Tempo: {
+            if (!song || c.value < 20.0f) break;
+            const double oldFpb = song->framesPerBeat();
+            song->bpm = double(c.value);
+            const double newFpb = song->framesPerBeat();
+            // mesma posição em compassos/tempos: só a duração dos tempos muda
+            if (main_.pos > song->gridOffset)
+                main_.pos = song->gridOffset + int64_t(std::llround(double(main_.pos - song->gridOffset) * newFpb / oldFpb));
+            song->finalize();
+            break;
+        }
         case CmdType::Transpose:
             if (!song) break;
             song->transpose = c.a;

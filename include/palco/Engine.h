@@ -68,6 +68,8 @@ public:
     // Muda a banda e os pads do VS; click e guia ficam como estão; o pad do Palco
     // acompanha o tom novo. Fica guardado na música (Song::transpose).
     bool setTranspose(int semitones);
+    // Muda o andamento da música atual na hora (música só de click): continua no mesmo compasso e tempo.
+    bool setSongTempo(double bpm);
     // Fade só da música (banda e pads do VS). Click e guia continuam, o transporte
     // segue andando e o pad do Palco não entra. `seconds` é o tempo do fade inteiro
     // (de cheio a mudo ou o contrário); chamado no meio de um fade, inverte dali.
@@ -178,7 +180,7 @@ private:
     };
     enum class CmdType {
         SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad, PadKey, Transpose, Fade,
-        StemGain, StemMute, BusGain, Route, ClearRoutes, FreeClick
+        StemGain, StemMute, BusGain, Route, ClearRoutes, FreeClick, Tempo
     };
     struct Command {
         CmdType type{};
