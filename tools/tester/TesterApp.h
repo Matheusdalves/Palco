@@ -73,6 +73,7 @@ private:
         std::vector<bool> stemMute;
         std::vector<bool> stemSolo;
         std::vector<float> overview;  // forma de onda resumida (0..1), calculada ao carregar
+        bool temp = false;            // aberta da Biblioteca só para ouvir/editar (fora da setlist, não vai para o config)
     };
     struct Device { std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; };
     struct Route { int mode = 0; int a = 0; int b = 1; };  // mode: 0 estéreo, 1 mono, 2 desligado
@@ -89,7 +90,8 @@ private:
     void applyBusGains();                // barramentos x master
     bool addSource(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
     static std::unique_ptr<Entry> makeEntry(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
-    void startLoad(const std::string& source, double bpm, int key, palco::Transition t);
+    enum LoadFlags { LoadTemp = 1, LoadWritePalco = 2, LoadGoTo = 4, LoadLowPrio = 8 };
+    void startLoad(const std::string& source, double bpm, int key, palco::Transition t, int flags = 0, int insertAt = -1);
     void collectLoads();
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
@@ -180,6 +182,43 @@ private:
     void drawMidi();
     void drawHelp();
 
+    // Biblioteca de VS: uma pasta com um VS por subpasta (só leitura na varredura).
+    std::string libraryDir_;          // escolhida pelo usuário (config "library"); "" = Documentos\Palco\VS
+    bool libraryOverride_ = false;    // PALCO_BIBLIOTECA (testes): não grava no config
+    std::string libraryConfig_;       // o que está no config (mantido mesmo com PALCO_BIBLIOTECA)
+    static std::string defaultLibraryDir();
+    char libPathBuf_[1024] = {};
+    std::vector<palco::VsInfo> lib_;
+    bool libLoaded_ = false, libMissing_ = false, libScanning_ = false;
+    double libScanAt_ = -100, libCheckAt_ = -100;
+    std::future<std::vector<palco::VsInfo>> libScan_;
+    char libSearch_[128] = {};
+    int libSort_ = 1;  // 1 nome, 2 artista, 3 tom, 4 BPM, 5 compasso, 6 duração, 7 stems, 8 estado
+    bool libDesc_ = false, libOnlyNew_ = false;
+    std::string libSel_;              // pasta selecionada na lista
+    std::deque<std::string> prepQueue_;  // "Preparar": um VS por vez, em segundo plano
+    std::string prepNow_;
+    double prepAt_ = 0;
+    std::future<std::string> prepJob_;
+    bool prepActive_ = false;
+    std::string libMessage_;
+    std::string testLibAdd_;          // PALCO_TESTE_BIB (teste: adicionar da biblioteca)
+    bool openPickerAtStart_ = false;  // PALCO_ABRIR=seletor (capturas)
+    // Músicas da setlist que não estão disponíveis (biblioteca/SSD desconectado): voltam sozinhas.
+    struct Missing { int pos; std::string stored; palco::Transition t; double demoBpm; int demoKey; };
+    std::vector<Missing> missing_;
+    double missingCheckAt_ = 0;
+    std::string libraryRoot() const;
+    void setLibraryDir(const std::string& p);
+    void pollLibrary();
+    void startPrepare(const std::string& folder);
+    void drawLibrary();
+    bool drawVsList(bool picker);  // true = adicionou algo (o seletor fecha)
+    void drawLibraryPicker(float ax, float ay, float bx, float by);
+    void addVs(const palco::VsInfo& v, bool temp);
+    int entryFor(const std::string& folder) const;
+    std::string vsState(const palco::VsInfo& v) const;
+
     std::function<std::string()> pickFolder_;
     std::string settingsPath_;
 
@@ -212,6 +251,8 @@ private:
     char pathBuf_[1024] = {};
     struct LoadJob {
         std::string source;
+        int flags = 0;      // LoadFlags
+        int insertAt = -1;  // posição na setlist (-1 = no fim)
         std::future<std::pair<std::unique_ptr<Entry>, std::string>> result;
     };
     std::deque<LoadJob> loads_;  // carregamentos em segundo plano, na ordem da setlist
