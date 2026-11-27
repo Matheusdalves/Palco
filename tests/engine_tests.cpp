@@ -98,6 +98,44 @@ static void test_click_on_beats_with_accent() {
     CHECK(zeroCross(0) > zeroCross(24000));
 }
 
+// Click livre: 120 BPM = um pulso a cada 24000 frames, acento no 1, sai pelo Click; para no Play.
+static void test_free_click() {
+    Rig rig(4, 512, true);
+    auto song = rampSong();
+    song->stems.clear();
+    rig.engine.setSong(std::move(song));
+    rig.engine.setFreeClick(true, 120, 4, false, true);
+    rig.run(96000 * 2);
+    CHECK(rig.engine.isFreeClickOn());
+    const auto& c = rig.out[2];  // saída do click
+    auto energy = [&](size_t from, size_t len) { double e = 0; for (size_t i = from; i < from + len && i < c.size(); ++i) e += c[i] * c[i]; return e; };
+    std::vector<size_t> onsets;
+    for (size_t i = 1; i < c.size(); ++i)
+        if (c[i - 1] == 0.0f && c[i] != 0.0f && (onsets.empty() || i - onsets.back() > 4000)) onsets.push_back(i);
+    // o primeiro pulso começa já (o seno começa em 0, então o primeiro valor diferente de zero é o frame 1)
+    CHECK(onsets.size() == 8);
+    if (onsets.size() == 8) {
+        CHECK(onsets[0] <= 1);
+        for (size_t k = 1; k < onsets.size(); ++k) CHECK(onsets[k] - onsets[k - 1] == 24000);
+    }
+    CHECK(energy(12000, 10000) == 0.0);  // silêncio entre os tempos
+    auto zeroCross = [&](size_t from) { int z = 0; for (size_t i = from + 1; i < from + 960; ++i) z += (c[i - 1] < 0) != (c[i] < 0); return z; };
+    CHECK(zeroCross(0) > zeroCross(24000));      // acento no tempo 1
+    CHECK(zeroCross(96000) > zeroCross(72000));  // e de novo no compasso seguinte
+    // o PA (saídas 1/2) não recebe o click livre
+    double foh = 0;
+    for (size_t i = 0; i < c.size(); ++i) foh += std::fabs(rig.out[0][i]) + std::fabs(rig.out[1][i]);
+    CHECK(foh == 0.0);
+    // Play na música: o click livre para sozinho
+    rig.engine.play();
+    rig.run(4800);
+    CHECK(!rig.engine.isFreeClickOn());
+    // com a música tocando, ligar não faz nada
+    rig.engine.setFreeClick(true, 120, 4, false, true);
+    rig.run(4800);
+    CHECK(!rig.engine.isFreeClickOn());
+}
+
 static void test_jump_next_bar_lands_on_bar_line() {
     Rig rig(2);
     rig.engine.setSong(rampSong());
@@ -849,6 +887,7 @@ int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"roteamento: click nunca vai para o PA", test_routing_click_never_reaches_foh},
         {"click nos tempos com acento", test_click_on_beats_with_accent},
+        {"click livre: 120 BPM, acento, para no Play", test_free_click},
         {"salto quantizado no próximo compasso", test_jump_next_bar_lands_on_bar_line},
         {"salto no fim da seção e imediato", test_jump_at_section_end_and_immediate},
         {"guia avisa a seção escolhida", test_guide_announces_jump_target},

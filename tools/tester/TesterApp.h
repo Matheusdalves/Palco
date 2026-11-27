@@ -98,6 +98,17 @@ private:
     bool saveTranspose(Entry& e, std::string& err);
     bool savePadKey(Entry& e, std::string& err);  // "pad_key" no .palco (com backup .palco.antes-v30)
     bool padHold_ = false;      // segurando o bloco PAD (abre a escolha do tom)
+    // CLICK livre (metrônomo): andamento, compasso (0 2/4, 1 3/4, 2 4/4, 3 6/8) e acento, salvos no config
+    double freeBpm_ = 120;
+    int freeMeter_ = 2;
+    bool freeAccent_ = true;
+    bool clickHold_ = false, openClickPop_ = false;
+    float clickAt_[4] = {};        // retângulo do bloco CLICK (onde a caixa abre)
+    double clickWarnAt_ = -10;     // "Pare a música para usar o click livre"
+    std::vector<double> taps_;     // Tap tempo
+    char bpmBuf_[16] = {};
+    void applyFreeClick(bool on);
+    void drawClickPopup();
     bool openPadKey_ = false;   // abrir o popup de tom do pad neste quadro
     float padKeyAtX_ = 0, padKeyAtY_ = 0;  // onde o popup abre (embaixo do bloco PAD)
     bool groupCollapsed_[8] = {};  // grupos do mixer recolhidos (Ao vivo)
