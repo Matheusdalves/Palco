@@ -142,6 +142,7 @@ private:
     double testSwitchAt_ = -1;   // PALCO_TESTE_TROCA
     char takeTestAnswer();
     std::string testEdit_;       // PALCO_TESTE_EDICAO (teste da proteção)
+    std::string crashNotice_;    // pasta do relatório, se a última execução fechou sozinha
     int askUnsaved_ = 0;         // 1 fechar o programa, 2 trocou de música, 3 fechar o editor
     bool closeApproved_ = false;
     bool saveFailed_ = false;
@@ -255,6 +256,7 @@ private:
     std::vector<Device> devices_;
     int deviceIdx_ = -1;
     int outputs_ = 2;
+    int cbOutputs_ = 2;              // saídas do motor aberto (lido pela thread de áudio; só muda com a placa fechada)
     int devChannels_ = 0;            // canais que a placa realmente abriu (pode ser diferente de outputs_)
     std::vector<float> devScratch_;  // saídas do Palco antes de passar para os canais da placa
     bool split_ = true;
