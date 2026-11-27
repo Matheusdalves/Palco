@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #include "RtMidi.h"
 #ifdef _WIN32
@@ -135,6 +136,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
 }
 
 TesterApp::~TesterApp() {
+    if (pickThread_.joinable()) pickThread_.join();  // janela de escolher pasta ainda aberta
     for (auto& l : loads_) l.result.wait();  // termina carregamentos antes de sair
     collectLoads();
     saveSettings();
@@ -1973,6 +1975,7 @@ void TesterApp::runCapture() {
 
 void TesterApp::draw() {
     collectLoads();
+    pollPick();
     pollLibrary();
     if (!captureSpec_.empty()) runCapture();
     if (engine_) {
@@ -2063,6 +2066,7 @@ void TesterApp::draw() {
     ImGui::EndChild();
     drawGuards();
     ImGui::End();
+    drawPickVeil();
 
     // Atalho: barra de espaço toca/pausa quando nenhum campo de texto está ativo.
     // (com o foco do teclado visível num controle, o espaço aciona o controle)
@@ -4620,6 +4624,104 @@ void TesterApp::drawArrangementEditor(Entry& e) {
     ImGui::EndChild();
 }
 
+// ---------- Escolher pasta (sem travar a janela) ----------
+
+// A janela do Windows de escolher pasta abre numa thread própria (COM em STA), com o Palco como
+// dono (abre na frente). A interface continua desenhando e o áudio não é afetado; o resultado
+// chega pela fila (pollPick). purpose: 1 = abrir VS na setlist, 2 = pasta da biblioteca.
+void TesterApp::startPick(int purpose) {
+    if (picking_ || !pickFolder_) return;
+    if (pickThread_.joinable()) pickThread_.join();
+    picking_ = true;
+    pickPurpose_ = purpose;
+    pickResult_.clear();
+    pickDone_ = false;
+    auto fn = pickFolder_;
+    pickThread_ = std::thread([this, fn] {
+#ifdef _WIN32
+        pickThreadId_ = GetCurrentThreadId();
+        const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+#endif
+        std::string r = fn();
+#ifdef _WIN32
+        if (SUCCEEDED(hr)) CoUninitialize();
+#endif
+        {
+            std::lock_guard<std::mutex> lk(pickMutex_);
+            pickResult_ = r;
+            pickDone_ = true;
+        }
+    });
+}
+
+void TesterApp::pollPick() {
+    static int testLeft = [] { const char* v = std::getenv("PALCO_TESTE_PASTA"); return v ? std::atoi(v) : 0; }();
+    static double testAt = 0;
+    if (testLeft > 0 && !picking_ && ImGui::GetTime() > testAt) {  // teste: abre a janela N vezes
+        --testLeft;
+        testAt = ImGui::GetTime() + 4.0;
+        startPick(1);
+    }
+    if (!picking_) return;
+    std::string r;
+    {
+        std::lock_guard<std::mutex> lk(pickMutex_);
+        if (!pickDone_) return;
+        r = pickResult_;
+    }
+    if (pickThread_.joinable()) pickThread_.join();
+    picking_ = false;
+    pickThreadId_ = 0;
+    if (r.empty()) return;  // cancelou
+    if (pickPurpose_ == 2) {
+        setLibraryDir(r);
+    } else {
+        message_.clear();
+        startLoad(r, 0, 0, Transition{});
+    }
+}
+
+#ifdef _WIN32
+namespace {
+BOOL CALLBACK raisePickWindow(HWND h, LPARAM) {
+    if (IsWindowVisible(h)) {
+        SetForegroundWindow(h);
+        return FALSE;
+    }
+    return TRUE;
+}
+}  // namespace
+#endif
+
+// Véu enquanto a janela de escolher está aberta: o Palco não recebe cliques; clicar traz a janela para a frente.
+void TesterApp::drawPickVeil() {
+    if (!picking_) return;
+    const float S = ui();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->Pos);
+    ImGui::SetNextWindowSize(vp->Size);
+    ImGui::SetNextWindowFocus();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0.45f));
+    ImGui::Begin("##pickveil", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (ImGui::InvisibleButton("veil", vp->Size)) {
+#ifdef _WIN32
+        if (const DWORD tid = pickThreadId_.load()) EnumThreadWindows(tid, raisePickWindow, 0);
+#endif
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 c = vp->Pos + vp->Size * 0.5f;
+    const char* msg = "Escolha a pasta na janela que abriu…";
+    const ImVec2 ts = textSize(uiFonts().title, msg);
+    const ImVec2 a = c - ImVec2(ts.x / 2 + 24 * S, ts.y / 2 + 16 * S), b = c + ImVec2(ts.x / 2 + 24 * S, ts.y / 2 + 16 * S);
+    dl->AddRectFilled(a, b, col(kField), 12 * S);
+    dl->AddRect(a, b, col(kFieldLine), 12 * S);
+    textCentered(dl, uiFonts().title, c, kText, msg);
+    ImGui::End();
+}
+
 // ---------- Click livre ----------
 
 void TesterApp::applyFreeClick(bool on) {
@@ -5205,8 +5307,7 @@ void TesterApp::drawLibrary() {
         const bool leftField = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine(0, 8 * S);
         if (button("Escolher…", BtnSecondary, ImVec2(bw, 40 * S), "Escolher a pasta onde ficam todos os VS (um por subpasta)")) {
-            const std::string folder = pickFolder_ ? pickFolder_() : std::string();
-            if (!folder.empty()) setLibraryDir(folder);
+            startPick(2);  // a janela de escolher abre numa thread própria; o Palco continua desenhando
         }
         ImGui::SameLine(0, 8 * S);
         if (button("Atualizar", BtnSecondary, ImVec2(bw, 40 * S), "Ler a pasta de novo agora")) libScanAt_ = -100, libCheckAt_ = -100;
@@ -5295,12 +5396,8 @@ void TesterApp::drawLibraryPicker(float ax, float ay, float bx, float by) {
         ImGui::EndChild();
         ImGui::Dummy(ImVec2(0, 2 * S));
         if (button("Abrir pasta…", BtnSecondary, ImVec2(0, 36 * S), "VS fora da biblioteca")) {
-            const std::string folder = pickFolder_ ? pickFolder_() : std::string();
-            if (!folder.empty()) {
-                message_.clear();
-                startLoad(folder, 0, 0, Transition{});
-            }
             ImGui::CloseCurrentPopup();
+            startPick(1);
         }
         ImGui::SameLine(0, 8 * S);
         if (button("Ver biblioteca", BtnSecondary, ImVec2(0, 36 * S))) {
@@ -5355,11 +5452,7 @@ void TesterApp::drawSetlistList() {
     }
     ImGui::Dummy(ImVec2(0, 2 * S));
     if (button("Procurar pasta…", BtnSecondary)) {
-        const std::string folder = pickFolder_ ? pickFolder_() : std::string();
-        if (!folder.empty()) {
-            message_.clear();
-            startLoad(folder, 0, 0, Transition{});
-        }
+        startPick(1);
     }
     ImGui::SameLine(0, 8 * S);
     {

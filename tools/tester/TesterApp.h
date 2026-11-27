@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "miniaudio.h"
@@ -231,6 +232,16 @@ private:
     std::string vsState(const palco::VsInfo& v) const;
 
     std::function<std::string()> pickFolder_;
+    // janela de escolher pasta numa thread própria (a interface e o áudio não travam)
+    std::thread pickThread_;
+    std::atomic<unsigned long> pickThreadId_{0};
+    std::mutex pickMutex_;
+    std::string pickResult_;
+    bool pickDone_ = false, picking_ = false;
+    int pickPurpose_ = 0;
+    void startPick(int purpose);
+    void pollPick();
+    void drawPickVeil();
     std::string settingsPath_;
 
     // Pad: knobs (salvos no config) e preset escolhido (-1 = ajuste próprio)
