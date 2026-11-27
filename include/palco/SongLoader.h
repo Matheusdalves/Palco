@@ -60,6 +60,42 @@ std::string resolvePath(const std::string& pathUtf8);
 std::unique_ptr<Song> openSong(const std::string& path, double sampleRate, std::string& error,
                                ImportReport* report = nullptr);
 
+// ---- Biblioteca de VS (uma pasta com um VS por subpasta) ----
+
+struct VsInfo {
+    std::string folder;     // pasta do VS (onde estão os stems)
+    std::string palcoFile;  // .palco usado ("" = ainda não importado)
+    std::string title;      // nome da música
+    std::string artist;     // o que vem depois de " - " no nome (sem tom e BPM), se houver
+    int key = -1;           // 0..11, -1 = não encontrado
+    double bpm = 0;
+    int beatsPerBar = 4;
+    double seconds = 0;     // duração pelo cabeçalho dos WAV (0 = não deu para saber)
+    int stems = 0;
+    bool ready = false;     // tem .palco válido (com stems que existem)
+    std::string problem;    // por que não está pronto, quando tem .palco
+};
+
+// Lê um VS sem decodificar áudio e sem gravar nada: nomes, .palco e cabeçalhos dos WAV.
+// false se a pasta não tiver áudio nem .palco.
+bool scanVs(const std::string& folder, VsInfo& out);
+// Todos os VS de uma pasta-biblioteca (subpastas), em ordem de nome. Só leitura.
+std::vector<VsInfo> scanLibrary(const std::string& root);
+// "What a God - Move of God [A] 79bpm" -> nome "What a God", artista "Move of God".
+void splitTitleArtist(const std::string& text, std::string& title, std::string& artist);
+// Onde gravar o .palco de uma música importada: <pasta do VS>/<título>.palco (sem caracteres proibidos).
+std::string defaultPalcoPath(const Song& song, const ImportReport& report);
+// Prepara um VS novo: importa (stems, BPM, seções pela guia…) e grava o .palco na pasta.
+// Se já houver .palco, só devolve o caminho dele.
+bool prepareVs(const std::string& folder, double sampleRate, std::string& palcoPath, std::string& error);
+
+// Setlist portátil: música dentro da biblioteca é guardada como "lib:<caminho relativo>"
+// (ex.: "lib:Estações - C - 76 BPM"); fora dela, o caminho fica como está.
+std::string toSetlistPath(const std::string& source, const std::string& libraryRoot);
+// Caminho real: "lib:X" -> <biblioteca>/X. Um caminho absoluto que não existe mais (outro PC,
+// outra letra do SSD) é procurado pelo nome da pasta na biblioteca atual.
+std::string fromSetlistPath(const std::string& stored, const std::string& libraryRoot);
+
 // Música de demonstração sintetizada, para testar roteamento sem ter stems.
 // key: 0=C ... 11=B.
 std::unique_ptr<Song> makeDemoSong(double sampleRate, double bpm = 90, int key = 0, const std::string& title = "Demo");
