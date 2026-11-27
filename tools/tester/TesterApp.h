@@ -75,6 +75,12 @@ private:
         std::vector<bool> stemSolo;
         std::vector<float> overview;  // forma de onda resumida (0..1), calculada ao carregar
         bool temp = false;            // aberta da Biblioteca só para ouvir/editar (fora da setlist, não vai para o config)
+        // Música só de click (sem arquivos): fica no config. source = "click|compasso|compassos|contagem|nome",
+        // BPM em demoBpm e tom do pad em demoKey (-1 = sem tom).
+        bool isClick = false;
+        std::string clickName;
+        int clickMeter = 2, clickBars = 0;  // compasso 0 2/4 .. 3 6/8; compassos 0 = sem fim
+        bool clickCount = true;
     };
     struct Device { std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; };
     struct Route { int mode = 0; int a = 0; int b = 1; };  // mode: 0 estéreo, 1 mono, 2 desligado
@@ -194,6 +200,26 @@ private:
     void drawOutputs();
     void drawMidi();
     void drawHelp();
+
+    // Música só de click: criar/editar (caixa), menu (editar/duplicar/excluir), confirmação e linha de compassos.
+    int cpEdit_ = -1;               // -1 = criando; senão índice em songs_
+    bool openClickProj_ = false;
+    float cpAt_[4] = {};
+    char cpName_[64] = {}, cpBpmBuf_[16] = {};
+    double cpBpm_ = 72;
+    int cpMeter_ = 2, cpBars_ = 16, cpKey_ = -1;
+    bool cpEndless_ = true, cpCount_ = true;
+    int clickMenuIdx_ = -1, clickDeleteIdx_ = -1;
+    bool openClickMenu_ = false;
+    bool openCpAtStart_ = false;    // PALCO_ABRIR=soclick (capturas)
+    int clickRebuildIdx_ = -1;      // mudanças feitas tocando: aplica quando parar
+    static std::string clickSource(const std::string& name, int meter, int bars, bool count);
+    void requestClickProject(int editIdx, float ax, float ay, float bx, float by);
+    void drawClickProjectUi();
+    void applyClickProject();
+    void rebuildClickEntry(int idx);
+    void removeSong(int idx);
+    void drawClickTimeline(Entry& e);
 
     // Biblioteca de VS: uma pasta com um VS por subpasta (só leitura na varredura).
     std::string libraryDir_;          // escolhida pelo usuário (config "library"); "" = Documentos\Palco\VS

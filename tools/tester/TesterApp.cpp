@@ -115,6 +115,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     if (const char* v = std::getenv("PALCO_ABRIR")) {
         openPickerAtStart_ = std::string(v) == "seletor";
         openClickPop_ = std::string(v) == "click";  // capturas: abrir a caixa do CLICK
+        openCpAtStart_ = std::string(v) == "soclick";  // capturas: abrir a caixa "Só click"
     }
     if (const char* v = std::getenv("PALCO_CAPTURA")) {  // captura de tela: toca sem som e agenda um pulo
         captureSpec_ = v;
@@ -566,12 +567,56 @@ static std::string toNfc(const std::string& s) {
     return s;
 #endif
 }
+// Música só de click: "click|compasso|compassos|contagem|nome" (compassos 0 = sem fim).
+static bool parseClickSource(const std::string& s, std::string& name, int& meter, int& bars, bool& count) {
+    if (s.rfind("click|", 0) != 0) return false;
+    std::vector<std::string> p;
+    size_t at = 6;
+    for (int k = 0; k < 3; ++k) {
+        const size_t d = s.find('|', at);
+        if (d == std::string::npos) return false;
+        p.push_back(s.substr(at, d - at));
+        at = d + 1;
+    }
+    meter = std::clamp(std::atoi(p[0].c_str()), 0, 3);
+    bars = std::max(0, std::atoi(p[1].c_str()));
+    count = p[2] != "0";
+    name = s.substr(at);
+    return true;
+}
+static bool isVirtualSource(const std::string& s) { return s == "demo" || s.rfind("click|", 0) == 0; }
+
+std::string TesterApp::clickSource(const std::string& name, int meter, int bars, bool count) {
+    std::string n = name;
+    for (char& ch : n)
+        if (ch == '\t' || ch == '\n' || ch == '\r') ch = ' ';
+    return "click|" + std::to_string(std::clamp(meter, 0, 3)) + "|" + std::to_string(std::max(0, bars)) + "|" + (count ? "1" : "0") + "|" + n;
+}
+
 std::unique_ptr<TesterApp::Entry> TesterApp::makeEntry(const std::string& source, double bpm, int key, Transition t,
                                                       std::string& err) {
     auto e = std::make_unique<Entry>();
     e->source = source;
     e->transition = t;
-    if (source == "demo") {
+    if (std::string cname; source.rfind("click|", 0) == 0 && parseClickSource(source, cname, e->clickMeter, e->clickBars, e->clickCount)) {
+        static const int beatsOf[] = {2, 3, 4, 6};
+        e->isClick = true;
+        e->clickName = cname.empty() ? std::string("Click") : cname;
+        e->demoBpm = std::clamp(bpm, 40.0, 240.0);
+        e->demoKey = key;
+        auto s = std::make_unique<palco::Song>();
+        s->sampleRate = 48000;
+        s->title = e->clickName;
+        s->bpm = e->demoBpm;
+        s->beatsPerBar = beatsOf[e->clickMeter];
+        s->key = key >= 0 && key < 12 ? key : -1;
+        s->generateClick = true;
+        const int body = e->clickBars > 0 ? e->clickBars : 9999;  // sem fim: até apertar parar
+        if (e->clickCount) s->sections = {{"Contagem", 1, 1}, {"Click", 2, body}};
+        else s->sections = {{"Click", 1, body}};
+        s->finalize();
+        e->master = std::move(s);
+    } else if (source == "demo") {
         e->demoBpm = bpm;
         e->demoKey = key;
         e->master = palco::makeDemoSong(48000, bpm, key, std::string("Demo em ") + kKeys[((key % 12) + 12) % 12]);
@@ -632,7 +677,7 @@ void TesterApp::collectLoads() {
             Entry& ne = *r.first;
             ne.temp = (job.flags & LoadTemp) != 0;
             // VS novo vindo da Biblioteca: grava o .palco na pasta (vira "Pronto" e abre rápido da próxima vez)
-            if ((job.flags & LoadWritePalco) && !ne.report.fromPalcoFile && ne.source != "demo") {
+            if ((job.flags & LoadWritePalco) && !ne.report.fromPalcoFile && !isVirtualSource(ne.source)) {
                 const std::string out = palco::defaultPalcoPath(*ne.master, ne.report);
                 std::error_code ec;
                 std::string err;
@@ -691,7 +736,7 @@ void TesterApp::saveSettings() {
     std::vector<std::string> lines;
     auto line = [&](const std::string& src, const Transition& t, double bpm, int key) {
         std::ostringstream o;
-        o << "song\t" << palco::toSetlistPath(src, root) << "\t" << int(t.mode) << "\t" << t.gapSeconds << "\t" << t.crossfadeSeconds << "\t" << bpm
+        o << "song\t" << (isVirtualSource(src) ? src : palco::toSetlistPath(src, root)) << "\t" << int(t.mode) << "\t" << t.gapSeconds << "\t" << t.crossfadeSeconds << "\t" << bpm
           << "\t" << key;
         return o.str();
     };
@@ -778,9 +823,9 @@ void TesterApp::loadSettings() {
     // Se não estiver disponível (SSD desconectado), fica guardada e volta quando a pasta aparecer.
     const std::string root = libraryRoot();
     for (const auto& m : songLines) {
-        const std::string real = palco::fromSetlistPath(m.stored, root);
+        const std::string real = isVirtualSource(m.stored) ? m.stored : palco::fromSetlistPath(m.stored, root);
         std::error_code ec;
-        if (real != "demo" && (real.rfind("lib:", 0) == 0 || !fs::exists(fs::u8path(real), ec)))
+        if (!isVirtualSource(real) && (real.rfind("lib:", 0) == 0 || !fs::exists(fs::u8path(real), ec)))
             missing_.push_back(m);
         else
             startLoad(real, m.demoBpm, m.demoKey, m.t);
@@ -2205,8 +2250,9 @@ void TesterApp::drawHeader() {
         } else {
             std::snprintf(big, sizeof big, "%s", fmtTime(pos / s->sampleRate).c_str());
         }
-        std::snprintf(sub, sizeof sub, "compasso %d.%d  ·  de %s", pos < 0 ? 0 : bar < 0 ? 1 : int(std::floor(bar)) + 1,
-                      pos < 0 ? 0 : bar < 0 ? 1 : beat, fmtTime(double(s->lengthFrames) / s->sampleRate).c_str());
+        const bool endless = !s->sections.empty() && s->sections.back().lengthBars >= 9000;  // só click sem fim
+        std::snprintf(sub, sizeof sub, "compasso %d.%d  ·  %s%s", pos < 0 ? 0 : bar < 0 ? 1 : int(std::floor(bar)) + 1,
+                      pos < 0 ? 0 : bar < 0 ? 1 : beat, endless ? "" : "de ", endless ? "sem fim" : fmtTime(double(s->lengthFrames) / s->sampleRate).c_str());
     } else {
         std::snprintf(big, sizeof big, "0:00");
         std::snprintf(sub, sizeof sub, "sem música");
@@ -2256,7 +2302,8 @@ void TesterApp::drawHeader() {
             const int idx = std::clamp(barNow - sec->startBar, 0, len - 1);
             // "3 de 8" alinhado à direita, numa largura reservada para "88 de 88"
             char bt[32];
-            std::snprintf(bt, sizeof bt, "%d de %d", idx + 1, len);
+            if (len >= 9000) std::snprintf(bt, sizeof bt, "compasso %d", idx + 1);  // só click sem fim
+            else std::snprintf(bt, sizeof bt, "%d de %d", idx + 1, len);
             const float btW = textSize(uiFonts().label, "88 de 88").x + 8 * S;
             text(dl, uiFonts().label, ImVec2(x + blocksMax - textSize(uiFonts().label, bt).x, by - 5 * S), kMuted, bt);
             // faixa fixa das pílulas: largura = faixa / compassos (mínimo 4 px); senão, barra contínua
@@ -2513,8 +2560,18 @@ void TesterApp::drawHeader() {
     // CLICK livre (metrônomo): toque liga/desliga; segurar (ou botão direito) abre o andamento
     {
         const bool fc = engine_ && engine_->isFreeClickOn();
+        // música atual só de click: o bloco mostra e edita o BPM dela
+        Entry* ce = cur >= 0 && cur < int(songs_.size()) && songs_[size_t(cur)].isClick ? &songs_[size_t(cur)] : nullptr;
         char bpmTxt[16];
-        std::snprintf(bpmTxt, sizeof bpmTxt, "%g", std::round(freeBpm_ * 10) / 10);
+        std::snprintf(bpmTxt, sizeof bpmTxt, "%g", std::round((ce ? ce->master->bpm : freeBpm_) * 10) / 10);
+        if (ce) {
+            std::snprintf(tip, sizeof tip, "%s: %s BPM\nToque ou segure para editar o click desta música", ce->clickName.c_str(), bpmTxt);
+            const bool open0 = openClickPop_;
+            if (iconBtn("click", 0, IconWave, playing, kAccent, tip, bpmTxt) || (openClickPop_ && !open0)) {
+                openClickPop_ = false;
+                requestClickProject(cur, clickAt_[0], clickAt_[1], clickAt_[2], clickAt_[3]);
+            }
+        } else {
         std::snprintf(tip, sizeof tip, "Click livre %s BPM %s: %s\nSegure (ou botão direito) para escolher o tempo", bpmTxt, kMeterNames[freeMeter_],
                       fc ? "ligado" : "desligado");
         const bool warn = ImGui::GetTime() - clickWarnAt_ < 2.5;
@@ -2525,6 +2582,7 @@ void TesterApp::drawHeader() {
         }
         if (warn && !ImGui::IsPopupOpen("clickpop"))
             ImGui::SetTooltip("Pare a música para usar o click livre");
+        }
         drawClickPopup();
     }
     const bool loop = engine_ && engine_->isLoopEnabled();
@@ -2689,6 +2747,10 @@ void TesterApp::drawLive() {
     else drawMixer(e);
 }
 
+namespace {
+void drawMetronome(ImDrawList* dl, ImVec2 c, float s, ImU32 color, float th);  // (definido mais abaixo)
+}  // namespace
+
 void TesterApp::drawSongStrip() {
     const float S = ui();
     const float cardW = 232 * S, cardH = 64 * S, conW = 40 * S;
@@ -2716,8 +2778,17 @@ void TesterApp::drawSongStrip() {
         const bool cardFocus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
         if (cardFocus && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && engine_) engine_->goToSong(i);
         const float h = anim(ImGui::GetItemID(), hovered);
-        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && engine_) engine_->goToSong(i);
-        if (hovered) ImGui::SetTooltip("%s\nClique duplo: ir para esta música", s.title.c_str());
+        if (e.isClick) {  // só click: clique duplo edita; botão direito abre o menu
+            if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) requestClickProject(i, p.x, p.y, p.x + cardW, p.y + cardH);
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                clickMenuIdx_ = i;
+                openClickMenu_ = true;
+            }
+            if (hovered) ImGui::SetTooltip("%s (só click)\nClique: selecionar  ·  clique duplo: editar  ·  botão direito: editar, duplicar, excluir", s.title.c_str());
+        } else {
+            if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && engine_) engine_->goToSong(i);
+            if (hovered) ImGui::SetTooltip("%s\nClique duplo: ir para esta música", s.title.c_str());
+        }
         const ImVec2 q = p;
         const ImVec2 qb = q + ImVec2(cardW, cardH);
         const ImVec4 c = songColor(s.title);
@@ -2736,7 +2807,9 @@ void TesterApp::drawSongStrip() {
         const float cs = cardH - 16 * S;
         const ImVec2 ca(q.x + 8 * S, q.y + 8 * S), cb(ca.x + cs, ca.y + cs);
         gradRectDiag(dl, ca, cb, alpha(lighten(c, 0.18f), dim), alpha(darken(c, 0.45f), dim), 6 * S);
-        {
+        if (e.isClick) {
+            drawMetronome(dl, (ca + cb) * 0.5f, cs * 0.5f, col(1, 1, 1, 0.95f * dim), 2.0f * S);
+        } else {
             const std::string ini = initials(s.title);
             textCentered(dl, uiFonts().title, (ca + cb) * 0.5f, ImVec4(1, 1, 1, 0.95f * dim), ini.c_str());
         }
@@ -2748,13 +2821,15 @@ void TesterApp::drawSongStrip() {
         float cx = tx, w = 0;
         const float chy = qb.y - 28 * S;
         const ImVec4 chipBg(1, 1, 1, 0.06f), chipFg(kMuted.x, kMuted.y, kMuted.z, dim);
-        std::snprintf(tag, sizeof tag, "%s", s.key >= 0 ? kKeys[s.key] : "?");
+        std::snprintf(tag, sizeof tag, "%s", s.key >= 0 ? kKeys[s.key] : e.isClick ? "—" : "?");
         chip(dl, ImVec2(cx, chy), tag, chipBg, lighten(chipFg, 0.3f), &w);
         cx += w + 4 * S;
         std::snprintf(tag, sizeof tag, "%g BPM", s.bpm);
         chip(dl, ImVec2(cx, chy), tag, chipBg, lighten(chipFg, 0.3f), &w);
         cx += w + 4 * S;
-        if (e.temp)  // aberta da Biblioteca só para ouvir/editar
+        if (e.isClick && i != cur)
+            chip(dl, ImVec2(cx, chy), e.clickBars > 0 ? "só click" : "só click · sem fim", alpha(busColor(palco::BusClick), 0.16f), busColor(palco::BusClick), &w);
+        else if (e.temp)  // aberta da Biblioteca só para ouvir/editar
             chip(dl, ImVec2(cx, chy), "fora da setlist", alpha(kAmber, 0.16f), kAmber, &w);
         else if (i == cur)  // música atual: "tocando" (verde-água) ou "pronta" no lugar da duração
             chip(dl, ImVec2(cx, chy), playing ? "tocando" : "pronta", playing ? kAccent : ImVec4(1, 1, 1, 0.85f), kDarkText, &w);
@@ -2810,7 +2885,12 @@ void TesterApp::drawSongStrip() {
         dl->PathArcTo(sc, 11 * S, a0, a0 + 4.2f, 24);
         dl->PathStroke(col(kAccent), 0, 2.5f * S);
         const auto u = fs::u8path(loads_[k].source).filename().u8string();
-        const std::string name = loads_[k].source == "demo" ? "demo" : std::string(u.begin(), u.end());
+        std::string name = loads_[k].source == "demo" ? "demo" : std::string(u.begin(), u.end());
+        if (std::string cn; loads_[k].source.rfind("click|", 0) == 0) {
+            int m, b;
+            bool cnt;
+            if (parseClickSource(loads_[k].source, cn, m, b, cnt)) name = cn;
+        }
         text(dl, uiFonts().label, ImVec2(p.x + 52 * S, sc.y - 18 * S), kMuted, "carregando");
         dl->PushClipRect(p, p + ImVec2(cardW - 10 * S, cardH), true);
         text(dl, uiFonts().title, ImVec2(p.x + 52 * S, sc.y - 2 * S), kText, name.c_str());
@@ -2861,6 +2941,10 @@ void TesterApp::drawSongStrip() {
 }
 
 void TesterApp::drawTimeline(Entry& e) {
+    if (e.isClick) {  // música só de click: linha de compassos no lugar da onda
+        drawClickTimeline(e);
+        return;
+    }
     const float S = ui();
     const palco::Song& s = *e.master;
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3311,7 +3395,7 @@ void TesterApp::setSections(Entry& e, const std::vector<palco::Section>& secs) {
 // Grava o tom (transpose) no .palco: troca/acrescenta só a linha "transpose" e
 // mantém o resto. Sem .palco, cria o arquivo completo (o writeSongFile já inclui o tom).
 bool TesterApp::saveTranspose(Entry& e, std::string& err) {
-    if (e.source == "demo") return true;
+    if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
     fs::path palcoFile;
@@ -3366,7 +3450,7 @@ bool TesterApp::saveTranspose(Entry& e, std::string& err) {
 // Antes da primeira mudança guarda uma cópia do .palco como ".palco.antes-v30" (não sobrescreve
 // uma cópia que já exista). Sem .palco, cria o arquivo completo (o writeSongFile já inclui o pad_key).
 bool TesterApp::savePadKey(Entry& e, std::string& err) {
-    if (e.source == "demo") return true;
+    if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
     fs::path palcoFile;
@@ -3423,7 +3507,7 @@ bool TesterApp::savePadKey(Entry& e, std::string& err) {
 // Grava as seções no .palco. Se o .palco já existe, troca só as linhas "section" (mantém o
 // resto como está); senão cria o arquivo completo com writeSongFile.
 bool TesterApp::saveSections(Entry& e, std::string& err) {
-    if (e.source == "demo") return true;
+    if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(e.source);
     fs::path palcoFile;
     std::error_code ec;
@@ -3856,7 +3940,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
 // Arquivo: troca só as linhas dos arranjos no .palco (guarda uma cópia .palco.antes-v32 antes
 // da primeira mudança). Sem .palco, grava o arquivo completo.
 bool TesterApp::saveArrangements(Entry& e, std::string& err) {
-    if (e.source == "demo") return true;
+    if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
     fs::path palcoFile;
@@ -4001,7 +4085,7 @@ bool readDraft(const std::string& path, const palco::Song& s, Draft& d) {
 
 // O .palco da música (o que existe, ou o que seria criado ao salvar). "" = música de demonstração.
 std::string TesterApp::palcoPathFor(const Entry& e) const {
-    if (e.source == "demo" || !e.master) return {};
+    if (isVirtualSource(e.source) || !e.master) return {};
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
     if (src.extension() == ".palco") return u8of(src);
@@ -4174,6 +4258,34 @@ void TesterApp::drawGuards() {
         engine_->goToSong(editSong_ == 0 ? 1 : 0);
     }
     syncDraft();
+    if (openCpAtStart_ && loads_.empty()) {
+        openCpAtStart_ = false;
+        const ImVec2 cc = vp->GetCenter();
+        requestClickProject(-1, cc.x - 190 * S, cc.y - 300 * S, cc.x + 190 * S, cc.y - 260 * S);
+    }
+    {  // teste (PALCO_TESTE_SOCLICK=criar|excluir): cria ou apaga o item "Teste 100" pelo mesmo caminho da caixa
+        static std::string mode = [] { const char* v = std::getenv("PALCO_TESTE_SOCLICK"); return std::string(v ? v : ""); }();
+        if (!mode.empty() && loads_.empty() && ImGui::GetTime() > 2.0) {
+            if (mode == "criar") {
+                requestClickProject(-1, 0, 0, 10, 10);
+                openClickProj_ = false;
+                cpBpm_ = 100;
+                std::snprintf(cpName_, sizeof cpName_, "Teste 100");
+                cpEndless_ = false;
+                cpBars_ = 8;
+                cpKey_ = 7;
+                applyClickProject();
+            } else {
+                for (int i = 0; i < int(songs_.size()); ++i)
+                    if (songs_[size_t(i)].isClick && songs_[size_t(i)].clickName == "Teste 100") {
+                        removeSong(i);
+                        break;
+                    }
+            }
+            mode.clear();
+        }
+    }
+    drawClickProjectUi();
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * S, 18 * S));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * S);
@@ -4784,6 +4896,357 @@ void TesterApp::drawPickVeil() {
     dl->AddRect(a, b, col(kFieldLine), 12 * S);
     textCentered(dl, uiFonts().title, c, kText, msg);
     ImGui::End();
+}
+
+// ---------- Música só de click ----------
+
+namespace {
+// Ícone de metrônomo (contorno de trapézio, base e o braço inclinado).
+void drawMetronome(ImDrawList* dl, ImVec2 c, float s, ImU32 color, float th) {
+    const ImVec2 tl(c.x - s * 0.28f, c.y - s * 0.5f), tr(c.x + s * 0.28f, c.y - s * 0.5f);
+    const ImVec2 br(c.x + s * 0.5f, c.y + s * 0.5f), bl(c.x - s * 0.5f, c.y + s * 0.5f);
+    const ImVec2 pts[] = {tl, tr, br, bl};
+    dl->AddPolyline(pts, 4, color, ImDrawFlags_Closed, th);
+    dl->AddLine(ImVec2(c.x - s * 0.38f, c.y + s * 0.18f), ImVec2(c.x + s * 0.38f, c.y + s * 0.18f), color, th);
+    dl->AddLine(ImVec2(c.x, c.y + s * 0.18f), ImVec2(c.x + s * 0.34f, c.y - s * 0.62f), color, th);
+    dl->AddCircleFilled(ImVec2(c.x + s * 0.2f, c.y - s * 0.28f), th * 1.6f, color, 12);
+}
+}  // namespace
+
+void TesterApp::requestClickProject(int editIdx, float ax, float ay, float bx, float by) {
+    cpEdit_ = editIdx;
+    cpAt_[0] = ax, cpAt_[1] = ay, cpAt_[2] = bx, cpAt_[3] = by;
+    if (editIdx >= 0 && editIdx < int(songs_.size()) && songs_[size_t(editIdx)].isClick) {
+        const Entry& e = songs_[size_t(editIdx)];
+        std::snprintf(cpName_, sizeof cpName_, "%s", e.clickName.c_str());
+        cpBpm_ = e.master->bpm;
+        cpMeter_ = e.clickMeter;
+        cpEndless_ = e.clickBars <= 0;
+        cpBars_ = e.clickBars > 0 ? e.clickBars : 16;
+        cpCount_ = e.clickCount;
+        cpKey_ = e.master->key;
+    } else {
+        cpEdit_ = -1;
+        cpBpm_ = 72;
+        std::snprintf(cpName_, sizeof cpName_, "Click 72");
+        cpMeter_ = 2;
+        cpEndless_ = true;
+        cpBars_ = 16;
+        cpCount_ = true;
+        cpKey_ = -1;
+    }
+    std::snprintf(cpBpmBuf_, sizeof cpBpmBuf_, "%g", std::round(cpBpm_ * 10) / 10);
+    openClickProj_ = true;
+}
+
+// Recria a música só de click a partir do que está guardado (parado: o motor recebe a setlist de novo).
+void TesterApp::rebuildClickEntry(int idx) {
+    if (idx < 0 || idx >= int(songs_.size()) || !songs_[size_t(idx)].isClick) return;
+    Entry& old = songs_[size_t(idx)];
+    std::string err;
+    auto ne = makeEntry(old.source, old.demoBpm, old.demoKey, old.transition, err);
+    if (!ne) return;
+    old = std::move(*ne);
+    const int cur = engine_ ? engine_->currentSong() : -1;
+    pushSetlist();
+    if (engine_ && cur >= 0) engine_->goToSong(cur);
+}
+
+void TesterApp::applyClickProject() {
+    std::string name = cpName_;
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    if (name.empty()) name = "Click " + std::to_string(int(std::lround(cpBpm_)));
+    const int bars = cpEndless_ ? 0 : std::clamp(cpBars_, 1, 999);
+    const std::string src = clickSource(name, cpMeter_, bars, cpCount_);
+    if (cpEdit_ < 0) {  // novo: entra no fim da setlist
+        startLoad(src, cpBpm_, cpKey_, Transition{});
+        libMessage_ = name + " entrou na setlist.";
+        return;
+    }
+    if (cpEdit_ >= int(songs_.size())) return;
+    Entry& e = songs_[size_t(cpEdit_)];
+    const bool playingThis = engine_ && engine_->isPlaying() && engine_->currentSong() == cpEdit_;
+    const bool onlyTempo = src == e.source && cpKey_ == e.demoKey;
+    e.source = src;
+    e.demoBpm = cpBpm_;
+    e.demoKey = cpKey_;
+    if (playingThis) {
+        engine_->setSongTempo(cpBpm_);  // o andamento muda na hora; o resto vale quando parar
+        e.master->bpm = cpBpm_;
+        e.master->finalize();
+        if (!onlyTempo) clickRebuildIdx_ = cpEdit_;
+    } else {
+        rebuildClickEntry(cpEdit_);
+    }
+    saveSettings();
+}
+
+void TesterApp::removeSong(int idx) {
+    if (idx < 0 || idx >= int(songs_.size())) return;
+    songs_.erase(songs_.begin() + idx);
+    if (editSong_ == idx) editArr_ = false;
+    if (editSong_ > idx) --editSong_;
+    selected_ = std::min(selected_, int(songs_.size()) - 1);
+    pushSetlist();
+    saveSettings();
+}
+
+// Caixa de criar/editar, menu do item e confirmação de excluir (desenhados por cima de tudo).
+void TesterApp::drawClickProjectUi() {
+    const float S = ui();
+    // mudanças feitas enquanto tocava: aplica ao parar
+    if (clickRebuildIdx_ >= 0 && engine_ && !engine_->isPlaying()) {
+        rebuildClickEntry(clickRebuildIdx_);
+        clickRebuildIdx_ = -1;
+    }
+    if (openClickProj_) {
+        openClickProj_ = false;
+        ImGui::OpenPopup("clickproj");
+    }
+    const float w = 380 * S;
+    placePopup(ImVec2(cpAt_[0], cpAt_[1]), ImVec2(cpAt_[2], cpAt_[3]), ImVec2(w, 520 * S));
+    ImGui::SetNextWindowSize(ImVec2(w, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 14 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    ImGui::PushStyleColor(ImGuiCol_Border, kFieldLine);
+    if (ImGui::BeginPopup("clickproj")) {
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::TextUnformatted(cpEdit_ < 0 ? "Novo: só click" : "Editar click");
+        ImGui::PopFont();
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "Entra na setlist como uma música, sem arquivos de áudio.");
+        ImGui::PopFont();
+        textField("##cpname", "Nome", cpName_, sizeof cpName_, ImGui::GetContentRegionAvail().x);
+        // BPM
+        ImGui::PushFont(F(uiFonts().heavy));
+        ImGui::SetNextItemWidth(150 * S);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, kBtn);
+        ImGui::InputText("##cpbpm", cpBpmBuf_, sizeof cpBpmBuf_, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        auto setBpm = [&](double b) {
+            const bool autoName = std::string(cpName_) == "Click " + std::to_string(int(std::lround(cpBpm_)));
+            cpBpm_ = std::clamp(std::round(b * 10) / 10, 40.0, 240.0);
+            std::snprintf(cpBpmBuf_, sizeof cpBpmBuf_, "%g", cpBpm_);
+            if (autoName) std::snprintf(cpName_, sizeof cpName_, "Click %d", int(std::lround(cpBpm_)));
+        };
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            std::string t = cpBpmBuf_;
+            std::replace(t.begin(), t.end(), ',', '.');
+            if (std::atof(t.c_str()) > 0) setBpm(std::atof(t.c_str()));
+            else std::snprintf(cpBpmBuf_, sizeof cpBpmBuf_, "%g", cpBpm_);
+        }
+        ImGui::SameLine(0, 10 * S);
+        ImGui::BeginGroup();
+        ImGui::Dummy(ImVec2(0, 8 * S));
+        ImGui::PushFont(F(uiFonts().mid));
+        ImGui::TextColored(kMuted, "BPM");
+        ImGui::PopFont();
+        ImGui::EndGroup();
+        {
+            const float bw2 = (ImGui::GetContentRegionAvail().x - 3 * 6 * S) / 4;
+            const char* lab[] = {"−5", "−1", "+1", "+5"};
+            const double d[] = {-5, -1, 1, 5};
+            for (int k = 0; k < 4; ++k) {
+                if (k) ImGui::SameLine(0, 6 * S);
+                ImGui::PushID(k);
+                if (button(lab[k], BtnSecondary, ImVec2(bw2, 32 * S))) setBpm(cpBpm_ + d[k]);
+                ImGui::PopID();
+            }
+        }
+        // compasso
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "COMPASSO");
+        ImGui::PopFont();
+        {
+            const float bw2 = (ImGui::GetContentRegionAvail().x - 3 * 6 * S) / 4;
+            for (int m = 0; m < 4; ++m) {
+                if (m) ImGui::SameLine(0, 6 * S);
+                ImGui::PushID(m + 10);
+                if (button(kMeterNames[m], m == cpMeter_ ? BtnPrimary : BtnSecondary, ImVec2(bw2, 32 * S))) cpMeter_ = m;
+                ImGui::PopID();
+            }
+        }
+        // duração
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "DURAÇÃO");
+        ImGui::PopFont();
+        toggleSwitch("cpendless", "Sem fim (até apertar parar)", &cpEndless_);
+        if (!cpEndless_) {
+            ImGui::PushFont(F(uiFonts().mid));
+            ImGui::TextUnformatted("Compassos:");
+            ImGui::PopFont();
+            ImGui::SameLine(0, 10 * S);
+            stepper("cpbars", &cpBars_, 1, 999, "Quantos compassos o click toca (depois segue a transição da setlist)");
+        }
+        toggleSwitch("cpcount", "Contagem de 1 compasso antes", &cpCount_);
+        // tom do pad
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "TOM DO PAD");
+        ImGui::PopFont();
+        {
+            std::vector<std::string> keys = {"Sem tom"};
+            for (int k = 0; k < 12; ++k) keys.push_back(kKeys[k]);
+            int sel = cpKey_ + 1;
+            if (dropdown("cpkey", 160 * S, keys, &sel, "Se escolher um tom, o PAD acompanha este click")) cpKey_ = sel - 1;
+        }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (button(cpEdit_ < 0 ? "Criar" : "Salvar", BtnPrimary, ImVec2(140 * S, 38 * S))) {
+            applyClickProject();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 38 * S))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+
+    // menu do item (botão direito)
+    if (openClickMenu_) {
+        openClickMenu_ = false;
+        ImGui::OpenPopup("clickmenu");
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * S, 8 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (ImGui::BeginPopup("clickmenu")) {
+        const int i = clickMenuIdx_;
+        const bool ok = i >= 0 && i < int(songs_.size()) && songs_[size_t(i)].isClick;
+        if (!ok) ImGui::CloseCurrentPopup();
+        else {
+            const ImVec2 mp = ImGui::GetWindowPos();
+            if (button("Editar click", BtnSecondary, ImVec2(180 * S, 34 * S))) {
+                requestClickProject(i, mp.x, mp.y, mp.x + 180 * S, mp.y + 34 * S);
+                ImGui::CloseCurrentPopup();
+            }
+            if (button("Duplicar", BtnSecondary, ImVec2(180 * S, 34 * S))) {
+                const Entry& e = songs_[size_t(i)];
+                startLoad(clickSource(e.clickName + " (cópia)", e.clickMeter, e.clickBars, e.clickCount), e.demoBpm, e.demoKey, e.transition, 0, i + 1);
+                ImGui::CloseCurrentPopup();
+            }
+            if (button("Excluir", BtnDanger, ImVec2(180 * S, 34 * S))) {
+                clickDeleteIdx_ = i;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+
+    // confirmar exclusão
+    if (clickDeleteIdx_ >= 0 && !ImGui::IsPopupOpen("##clickdel")) ImGui::OpenPopup("##clickdel");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * S, 18 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (ImGui::BeginPopupModal("##clickdel", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+        const int i = clickDeleteIdx_;
+        const bool ok = i >= 0 && i < int(songs_.size()) && songs_[size_t(i)].isClick;
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::TextUnformatted("Excluir este click?");
+        ImGui::PopFont();
+        if (ok) ImGui::Text("\"%s\" sai da setlist e é apagado (não fica guardado em lugar nenhum).", songs_[size_t(i)].clickName.c_str());
+        const bool playingThis = ok && engine_ && engine_->isPlaying() && engine_->currentSong() == i;
+        if (playingThis) ImGui::TextColored(kAmber, "Pare a música antes de excluir.");
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        ImGui::BeginDisabled(!ok || playingThis);
+        if (button("Excluir", BtnDanger, ImVec2(130 * S, 34 * S))) {
+            removeSong(i);
+            clickDeleteIdx_ = -1;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(130 * S, 34 * S)) || !ok) {
+            clickDeleteIdx_ = -1;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
+
+// Ao vivo, música só de click: cabeçalho e uma linha de compassos (sem onda) com a agulha andando.
+void TesterApp::drawClickTimeline(Entry& e) {
+    const float S = ui();
+    const palco::Song& s = *e.master;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const int myIdx = int(&e - songs_.data());
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted(s.title.c_str());
+    ImGui::PopFont();
+    char tag[64];
+    ImGui::SameLine(0, 14 * S);
+    inlineChip("Só click", busColor(palco::BusClick));
+    ImGui::SameLine(0, 6 * S);
+    std::snprintf(tag, sizeof tag, "%g BPM", std::round(s.bpm * 10) / 10);
+    inlineChip(tag, kBlue);
+    ImGui::SameLine(0, 6 * S);
+    inlineChip(kMeterNames[std::clamp(e.clickMeter, 0, 3)], kMuted);
+    ImGui::SameLine(0, 6 * S);
+    if (e.clickBars > 0) std::snprintf(tag, sizeof tag, "%d compassos", e.clickBars);
+    else std::snprintf(tag, sizeof tag, "sem fim");
+    inlineChip(tag, kMuted);
+    if (s.key >= 0) {
+        ImGui::SameLine(0, 6 * S);
+        std::snprintf(tag, sizeof tag, "Pad em %s", kKeys[s.key]);
+        inlineChip(tag, kAccent);
+    }
+    ImGui::SameLine(0, 14 * S);
+    {
+        const ImVec2 bp = ImGui::GetCursorScreenPos() - ImVec2(0, 3 * S);
+        ImGui::SetCursorScreenPos(bp);
+        if (button("Editar click", BtnSecondary, ImVec2(0, 28 * S), "Nome, BPM, compasso, duração e tom do pad"))
+            requestClickProject(myIdx, ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+    }
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    // linha de compassos: janela de até 16 compassos que acompanha a música
+    const float w = ImGui::GetContentRegionAvail().x;
+    const float h = std::max(70.0f * S, ImGui::GetContentRegionAvail().y - 2 * S);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("cl", ImVec2(w, h));
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const bool hov = ImGui::IsItemHovered();
+    const ImVec2 b0 = p, b1(p.x + w, p.y + h - 16 * S);
+    dl->AddRectFilled(b0, b1, col(0.06f, 0.072f, 0.09f), 8 * S);
+    const double fpbar = s.framesPerBar();
+    const int64_t pos = engine_ && engine_->currentSong() == myIdx ? std::max<int64_t>(0, engine_->positionFrames()) : 0;
+    const int totalBars = s.sections.empty() ? 1 : s.sections.back().startBar + s.sections.back().lengthBars - 1;
+    const int barNow = int(std::floor(double(pos - s.gridOffset) / fpbar)) + 1;  // compasso atual (1…)
+    const int win = std::max(1, std::min(16, totalBars));
+    const int first = std::clamp(((barNow - 1) / win) * win + 1, 1, std::max(1, totalBars - win + 1));
+    const float bwid = w / float(win);
+    const int beats = std::max(1, s.beatsPerBar);
+    for (int k = 0; k < win; ++k) {
+        const int bar = first + k;
+        const float x0 = p.x + float(k) * bwid;
+        const bool isCount = e.clickCount && bar == 1;
+        const bool past = bar < barNow, now = bar == barNow;
+        const ImVec4 base = isCount ? kMuted : busColor(palco::BusClick);
+        dl->AddRectFilled(ImVec2(x0 + 1 * S, b0.y + 1 * S), ImVec2(x0 + bwid - 1 * S, b1.y - 1 * S), col(base, now ? 0.22f : past ? 0.10f : 0.05f), 6 * S);
+        for (int bt = 0; bt < beats; ++bt) {
+            const float bx = x0 + bwid * (float(bt) + 0.5f) / float(beats);
+            const bool acc = bt == 0 || (e.clickMeter == 3 && bt == 3);
+            const float th = (acc ? 26.0f : 14.0f) * S;
+            dl->AddLine(ImVec2(bx, (b0.y + b1.y) / 2 - th), ImVec2(bx, (b0.y + b1.y) / 2 + th), col(base, acc ? 0.9f : 0.5f), (acc ? 3.0f : 2.0f) * S);
+        }
+        char num[16];
+        if (isCount) std::snprintf(num, sizeof num, "contagem");
+        else std::snprintf(num, sizeof num, "%d", e.clickCount ? bar - 1 : bar);
+        text(dl, uiFonts().label, ImVec2(x0 + 6 * S, b1.y + 1 * S), kMuted, num);
+        if (clicked && engine_ && !engine_->isPlaying() && ImGui::GetIO().MousePos.x >= x0 && ImGui::GetIO().MousePos.x < x0 + bwid)
+            engine_->seek(s.barToFrame(bar));  // parado: escolhe de onde começar
+    }
+    // agulha
+    if (barNow >= first && barNow < first + win) {
+        const double inBar = (double(pos - s.gridOffset) / fpbar) - double(barNow - 1);
+        const float nx = p.x + (float(barNow - first) + float(std::clamp(inBar, 0.0, 1.0))) * bwid;
+        dl->AddLine(ImVec2(nx, b0.y), ImVec2(nx, b1.y), col(1, 1, 1, 0.9f), 2 * S);
+        dl->AddCircleFilled(ImVec2(nx, b0.y + 4 * S), 4 * S, col(1, 1, 1, 0.95f), 12);
+    }
+    if (hov) ImGui::SetTooltip("Parado: clique num compasso para começar dali");
 }
 
 // ---------- Click livre ----------
@@ -5411,6 +5874,10 @@ void TesterApp::drawLibrary() {
                     if (vsState(v) == "Novo") startPrepare(v.folder);
             ImGui::EndDisabled();
         }
+        ImGui::SameLine(0, 8 * S);
+        ImGui::SetCursorPosY(y0);
+        if (button("+ Só click", BtnSecondary, ImVec2(0, 40 * S), "Uma música só de click (sem arquivos), direto na setlist"))
+            requestClickProject(-1, ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         if (!libMessage_.empty()) {
             ImGui::SameLine(0, 16 * S);
             ImGui::SetCursorPosY(y0 + 11 * S);
@@ -5462,6 +5929,12 @@ void TesterApp::drawLibraryPicker(float ax, float ay, float bx, float by) {
         if (button("Abrir pasta…", BtnSecondary, ImVec2(0, 36 * S), "VS fora da biblioteca")) {
             ImGui::CloseCurrentPopup();
             startPick(1);
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Só click", BtnSecondary, ImVec2(0, 36 * S), "Uma música só de click (sem arquivos)")) {
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            ImGui::CloseCurrentPopup();
+            requestClickProject(-1, a.x, a.y, b.x, b.y);
         }
         ImGui::SameLine(0, 8 * S);
         if (button("Ver biblioteca", BtnSecondary, ImVec2(0, 36 * S))) {
@@ -5528,6 +6001,9 @@ void TesterApp::drawSetlistList() {
         drawLibraryPicker(a.x, a.y, b.x, b.y);
     }
     ImGui::SameLine(0, 8 * S);
+    if (button("+ Só click", BtnSecondary, ImVec2(0, 0), "Uma música só de click (sem arquivos), que fica na setlist até você excluir"))
+        requestClickProject(-1, ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+    ImGui::SameLine(0, 8 * S);
     if (button("+ Música demo", BtnSecondary)) {
         std::string err;
         static int k = 0;
@@ -5556,7 +6032,14 @@ void TesterApp::drawSetlistList() {
         const float w = ImGui::GetContentRegionAvail().x;
         if (ImGui::InvisibleButton("row", ImVec2(w, rowH))) selected_ = i;
         const bool hovered = ImGui::IsItemHovered();
-        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && engine_) engine_->goToSong(i);
+        if (e.isClick && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            clickMenuIdx_ = i;
+            openClickMenu_ = true;
+        }
+        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            if (e.isClick) requestClickProject(i, p.x, p.y, p.x + w, p.y + rowH);
+            else if (engine_) engine_->goToSong(i);
+        }
         const float h = anim(ImGui::GetItemID(), hovered);
         const bool sel = selected_ == i;
         dl->AddRectFilled(p, p + ImVec2(w, rowH), col(sel ? alpha(kAccent, 0.10f) : ImVec4(1, 1, 1, 0.03f * h)), 10 * S);
@@ -5564,8 +6047,12 @@ void TesterApp::drawSetlistList() {
         focusRing(p, p + ImVec2(w, rowH), 10 * S);
         const ImVec4 c = songColor(e.master->title);
         gradRectDiag(dl, p + ImVec2(10 * S, 9 * S), p + ImVec2(50 * S, 49 * S), lighten(c, 0.1f), darken(c, 0.4f), 9 * S);
-        const std::string ini = initials(e.master->title);
-        textCentered(dl, uiFonts().title, p + ImVec2(30 * S, 29 * S), ImVec4(1, 1, 1, 0.95f), ini.c_str());
+        if (e.isClick) {
+            drawMetronome(dl, p + ImVec2(30 * S, 29 * S), 20 * S, col(1, 1, 1, 0.95f), 2.0f * S);
+        } else {
+            const std::string ini = initials(e.master->title);
+            textCentered(dl, uiFonts().title, p + ImVec2(30 * S, 29 * S), ImVec4(1, 1, 1, 0.95f), ini.c_str());
+        }
         dl->PushClipRect(p, p + ImVec2(w - 150 * S, rowH), true);
         text(dl, uiFonts().title, p + ImVec2(62 * S, 9 * S), i == cur ? kAccent : kText, e.master->title.c_str());
         dl->PopClipRect();
@@ -5669,8 +6156,10 @@ void TesterApp::drawSongDetails() {
         changed = true;
     }
     ImGui::SameLine(0, 8 * S);
-    const bool remove = button("Tirar da setlist", BtnDanger);
-    if (remove) {
+    const bool remove = button("Tirar da setlist", BtnDanger, ImVec2(0, 0), e.isClick ? "Um item só de click é apagado ao sair da setlist" : nullptr);
+    if (remove && e.isClick) {
+        clickDeleteIdx_ = selected_;  // confirma: o click não fica guardado em outro lugar
+    } else if (remove) {
         songs_.erase(songs_.begin() + selected_);
         selected_ = std::min(selected_, int(songs_.size()) - 1);
         pushSetlist();
@@ -5685,7 +6174,7 @@ void TesterApp::drawSongDetails() {
     ImGui::TextColored(kMuted, "Mudar a setlist para a música que estiver tocando.");
     ImGui::PopFont();
 
-    if (e.source == "demo") return;
+    if (isVirtualSource(e.source)) return;
     ImGui::Dummy(ImVec2(0, 10 * S));
     sectionTitle("O que o Palco reconheceu");
     ImGui::PushFont(F(uiFonts().label));
