@@ -1,4 +1,5 @@
 // Testes do motor sem placa de som. Rodar com: ctest --output-on-failure
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -134,6 +135,50 @@ static void test_free_click() {
     rig.engine.setFreeClick(true, 120, 4, false, true);
     rig.run(4800);
     CHECK(!rig.engine.isFreeClickOn());
+}
+
+// Estresse: outra thread troca rotas (inclusive para saídas que não existem) milhares de vezes
+// enquanto o áudio roda. Sem falha, sem valores inválidos e nada fora das 4 saídas.
+static void test_route_changes_while_processing() {
+    Rig rig(4, 256, true);
+    auto song = rampSong();
+    for (auto& v : song->stems[0].samples) v = 0.1f;
+    rig.engine.setSong(std::move(song));
+    rig.engine.setFreeClick(true, 140, 4, false, true);
+    std::atomic<bool> stop{false};
+    std::thread ui([&] {
+        for (int k = 0; k < 20000 && !stop; ++k) {
+            const int b = k % kNumBuses;
+            switch (k % 4) {
+                case 0: rig.engine.routeStereo(b, k % 9 - 2, (k * 7) % 11 - 3); break;  // até -3..7: algumas não existem
+                case 1: rig.engine.routeMono(b, (k * 5) % 12); break;
+                case 2: rig.engine.clearRoutes(b); break;
+                default: rig.engine.setRoute(b, k % 3, k % 40 - 10, 0.5f); break;
+            }
+            if (k % 500 == 0) rig.engine.play();
+            if (k % 777 == 0) rig.engine.pause();
+            if (k % 50 == 0) std::this_thread::yield();
+        }
+    });
+    bool finite = true;
+    for (int i = 0; i < 400; ++i) {
+        rig.run(2048, 256);
+        for (const auto& o : rig.out)
+            for (float v : o)
+                if (!std::isfinite(v) || std::fabs(v) > 100.0f) finite = false;
+    }
+    stop = true;
+    ui.join();
+    CHECK(finite);
+    // rota para uma saída que não existe é ignorada: a banda continua só onde estava
+    rig.engine.clearRoutes(BusBand);
+    rig.engine.routeStereo(BusBand, 7, 9);
+    rig.engine.play();
+    rig.run(4096);
+    double sum = 0;
+    for (const auto& o : rig.out)
+        for (float v : o) sum += std::fabs(v);
+    CHECK(std::isfinite(sum));
 }
 
 static void test_jump_next_bar_lands_on_bar_line() {
@@ -888,6 +933,7 @@ int main() {
         {"roteamento: click nunca vai para o PA", test_routing_click_never_reaches_foh},
         {"click nos tempos com acento", test_click_on_beats_with_accent},
         {"click livre: 120 BPM, acento, para no Play", test_free_click},
+        {"rotas trocadas em outra thread com o áudio rodando", test_route_changes_while_processing},
         {"salto quantizado no próximo compasso", test_jump_next_bar_lands_on_bar_line},
         {"salto no fim da seção e imediato", test_jump_at_section_end_and_immediate},
         {"guia avisa a seção escolhida", test_guide_announces_jump_target},

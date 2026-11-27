@@ -115,6 +115,8 @@ if(WIN32)
   target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui ole32 shell32 uuid)
   if(MINGW)
     target_link_options(palco_tester PRIVATE -static -municode)
+  elseif(MSVC)
+    target_link_options(palco_tester PRIVATE /MAP)  # mapa de endereços: acha a função de um endereço de falha
   endif()
 endif()
 

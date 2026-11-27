@@ -126,6 +126,19 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     refreshDevices();
     loadSettings();
     std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
+    {  // a última execução caiu? (o main grava Documentos\Palco\falhas\ultima-falha.txt)
+        std::error_code ec;
+        fs::path root = fs::u8path(settingsPath_).parent_path();  // mesma regra do main: a pasta acima de "Versões"
+        if (root.parent_path().filename() == fs::u8path("Versões")) root = root.parent_path().parent_path();
+        const fs::path dir = root / "falhas";
+        const fs::path flag = dir / "ultima-falha.txt";
+        if (captureSpec_.empty() && fs::exists(flag, ec)) {
+            const auto u = dir.u8string();
+            crashNotice_ = std::string(u.begin(), u.end());
+            fs::rename(flag, dir / "ultima-falha-vista.txt", ec);
+            if (ec) fs::remove(flag, ec);
+        }
+    }
     if (songs_.empty() && loads_.empty() && missing_.empty()) {
         std::string err;
         addSource("demo", 90, 4, Transition{TransitionMode::Crossfade, 0, 4}, err);
@@ -182,6 +195,7 @@ void TesterApp::openAudio() {
         midi_.reset();
         prefetch_.reset();
         engine_ = std::make_unique<palco::Engine>(palco::EngineConfig{48000, outputs_, 1024, split_});
+        cbOutputs_ = engine_->config().numOutputs;  // a thread de áudio só usa este (não o outputs_ da tela, que muda a qualquer hora)
         prefetch_ = std::make_unique<palco::Prefetcher>(*engine_);
         midi_ = std::make_unique<palco::MidiController>(*engine_);
         std::string err;
@@ -191,6 +205,15 @@ void TesterApp::openAudio() {
     if (routesSaved_ && savedRoutesOutputs_ == outputs_)  // roteamento salvo (mesmo número de saídas)
         for (int b = 0; b < palco::kNumBuses; ++b)
             if (savedHas_[b]) routes_[b] = savedRoutes_[b];
+    // rota apontando para uma saída que não existe: desligada (com aviso)
+    for (int b = 0; b < palco::kNumBuses; ++b) {
+        Route& r = routes_[b];
+        if (r.mode == 2 || r.mode == 3) continue;
+        if (r.a < 0 || r.a >= outputs_ || (r.mode == 0 && (r.b < 0 || r.b >= outputs_))) {
+            r = Route{2, 0, 1};
+            message_ += std::string("Rota de ") + kBusNames[b] + " apontava para uma saída que não existe: ficou desligada.\n";
+        }
+    }
     applyBusGains();
     for (int i = 0; i < palco::kPadParamCount; ++i) engine_->setPadParam(i, padVals_[i]);
     pushSetlist();
@@ -214,7 +237,7 @@ void TesterApp::openAudio() {
         if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) cfg.playback.pDeviceID = &devices_[size_t(deviceIdx_)].id;
         if (ma_device_init(&ctx_, &cfg, &device_) != MA_SUCCESS) return false;
         devChannels_ = int(std::max<ma_uint32>(1, device_.playback.channels));
-        devScratch_.assign(size_t(std::max<ma_uint32>(4096, device_.playback.internalPeriodSizeInFrames * 4)) * size_t(outputs_), 0.0f);
+        devScratch_.assign(size_t(std::max<ma_uint32>(4096, device_.playback.internalPeriodSizeInFrames * 4)) * size_t(cbOutputs_), 0.0f);
         periodNs_ = 1e9 * double(std::max<ma_uint32>(1, device_.playback.internalPeriodSizeInFrames)) /
                     double(std::max<ma_uint32>(1, device_.playback.internalSampleRate));
         lastCbNs_ = 0;
@@ -301,8 +324,12 @@ void TesterApp::defaultRoutes() {
 }
 
 void TesterApp::applyRoutes() {
+    if (!engine_) return;
+    const int n = engine_->config().numOutputs;
     for (int b = 0; b < palco::kNumBuses; ++b) {
-        const Route& r = routes_[b].mode == 3 ? routes_[palco::BusBand] : routes_[b];  // 3 = igual à Banda
+        Route r = routes_[b].mode == 3 ? routes_[palco::BusBand] : routes_[b];  // 3 = igual à Banda
+        if (r.mode == 3) r.mode = 0;                                              // Banda nunca segue ela mesma
+        if (r.a < 0 || r.a >= n || ((r.mode == 0) && (r.b < 0 || r.b >= n))) r.mode = 2;  // saída que não existe: desligado
         if (r.mode == 0) engine_->routeStereo(b, r.a, r.b);
         else if (r.mode == 1) engine_->routeMono(b, r.a);
         else engine_->clearRoutes(b);
@@ -365,10 +392,13 @@ void TesterApp::renderAudio(float* out, int frames) {
     // A placa pode ter aberto com um número de canais diferente das saídas do Palco: o motor
     // gera as `outputs_` saídas num buffer próprio e só as que existem na placa passam
     // (as que faltam ficam mudas; nada é misturado nos canais que existem).
+    // Tudo aqui usa cbOutputs_ (as saídas do motor que está tocando), nunca outputs_: na tela Saídas o
+    // número de saídas muda na hora, antes de "Aplicar", e o motor/buffer ainda são os antigos.
+    const int outs = cbOutputs_;
     const int devCh = std::max(1, devChannels_);
-    const bool direct = devCh == outputs_;
+    const bool direct = devCh == outs;
     float* buf = direct ? out : devScratch_.data();
-    const int chunkMax = direct ? frames : int(devScratch_.size() / size_t(std::max(1, outputs_)));
+    const int chunkMax = direct ? frames : int(devScratch_.size() / size_t(std::max(1, outs)));
     if (!direct && chunkMax <= 0) {
         std::fill(out, out + size_t(frames) * size_t(devCh), 0.0f);
         return;
@@ -388,7 +418,7 @@ void TesterApp::renderAudio(float* out, int frames) {
         testPos_ = 0;
     }
     const int side = testSide_.load(std::memory_order_relaxed);
-    const int ch = outputs_;
+    const int ch = outs;
     const int total = 96000;
     for (int done = 0; done < frames;) {
         const int n = std::min(chunkMax, frames - done);
@@ -400,7 +430,7 @@ void TesterApp::renderAudio(float* out, int frames) {
                 const float env = std::min(1.0f, std::min(float(inBeep), float(12000 - inBeep)) / 240.0f);
                 buf[size_t(i) * size_t(ch) + size_t(side)] += 0.25f * env * std::sin(2.0f * 3.14159265f * 880.0f * float(testPos_) / 48000.0f);
             }
-        if (!direct) palco::Engine::mapToDevice(buf, outputs_, out + size_t(done) * size_t(devCh), devCh, n);
+        if (!direct) palco::Engine::mapToDevice(buf, outs, out + size_t(done) * size_t(devCh), devCh, n);
         done += n;
         if (direct) break;  // direto: o motor já escreveu tudo de uma vez
     }
@@ -1975,7 +2005,24 @@ void TesterApp::runCapture() {
 
 void TesterApp::draw() {
     collectLoads();
+    {  // teste de estresse (PALCO_TESTE_SAIDAS=segundos): muda saídas, rotas e reabre a placa sem parar
+        static const double until = [] { const char* v = std::getenv("PALCO_TESTE_SAIDAS"); return v ? std::atof(v) : 0.0; }();
+        static int step = 0;
+        if (until > 0 && ImGui::GetTime() > 3.0 && ImGui::GetTime() < 3.0 + until && engine_) {
+            static const int seq[] = {4, 2, 1, 8, 3, 16, 2, 4};
+            outputs_ = seq[step % 8];
+            Route& r = routes_[step % palco::kNumBuses];
+            r = Route{step % 4, (step * 7) % 20, (step * 3) % 20};
+            applyRoutes();
+            if (step % 25 == 24) openAudio();
+            ++step;
+        }
+    }
     pollPick();
+    if (std::getenv("PALCO_TESTE_FALHA") && ImGui::GetTime() > 2.0) {  // teste do relatório de falha
+        volatile int* p = nullptr;
+        *p = 1;
+    }
     pollLibrary();
     if (!captureSpec_.empty()) runCapture();
     if (engine_) {
@@ -4171,6 +4218,23 @@ void TesterApp::drawGuards() {
             } else if (why == 2 && engine_ && editValid) {
                 engine_->goToSong(editSong_);  // cancelar: volta para a música em edição
             }
+        }
+        ImGui::EndPopup();
+    }
+
+    // Aviso: a última execução fechou sozinha
+    if (!crashNotice_.empty() && !askUnsaved_ && !ImGui::IsPopupOpen("##falha")) ImGui::OpenPopup("##falha");
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("##falha", nullptr, mf)) {
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::TextUnformatted("O Palco fechou inesperadamente");
+        ImGui::PopFont();
+        ImGui::TextUnformatted("Um relatório foi salvo para encontrarmos a causa:");
+        ImGui::TextColored(kMuted, "%s", crashNotice_.c_str());
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        if (button("OK", BtnPrimary, ImVec2(130 * S, 34 * S))) {
+            crashNotice_.clear();
+            ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }

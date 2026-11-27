@@ -5,6 +5,9 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <shobjidl.h>
+#include <dbghelp.h>
+#include <shlobj.h>
+#pragma comment(lib, "dbghelp.lib")
 #include <string>
 
 #include "TesterApp.h"
@@ -52,6 +55,43 @@ std::string pickFolder(HWND owner) {
     }
     dlg->Release();
     return result;
+}
+
+// Falha inesperada: grava um minidump e um resumo em Documentos\Palco\falhas (nada no registro
+// nem no sistema). Na próxima abertura o Palco avisa ("O Palco fechou inesperadamente…").
+wchar_t g_crashDir[MAX_PATH] = {};
+
+LONG WINAPI onCrash(EXCEPTION_POINTERS* ep) {
+    if (!g_crashDir[0]) return EXCEPTION_CONTINUE_SEARCH;
+    SHCreateDirectoryExW(nullptr, g_crashDir, nullptr);
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t base[MAX_PATH];
+    swprintf_s(base, L"%s\\falha-%04d%02d%02d-%02d%02d%02d", g_crashDir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    wchar_t dmp[MAX_PATH], txt[MAX_PATH], flag[MAX_PATH];
+    swprintf_s(dmp, L"%s.dmp", base);
+    swprintf_s(txt, L"%s.txt", base);
+    swprintf_s(flag, L"%s\\ultima-falha.txt", g_crashDir);
+    HANDLE f = CreateFileW(dmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        MINIDUMP_EXCEPTION_INFORMATION mi{GetCurrentThreadId(), ep, FALSE};
+        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpWithThreadInfo, &mi, nullptr, nullptr);
+        CloseHandle(f);
+    }
+    const ULONG_PTR addr = ep && ep->ExceptionRecord ? ULONG_PTR(ep->ExceptionRecord->ExceptionAddress) : 0;
+    const ULONG_PTR rva = addr - ULONG_PTR(GetModuleHandleW(nullptr));
+    char line[256];
+    const int n = sprintf_s(line, "Palco fechou inesperadamente.\r\ncodigo 0x%08lX, endereco +0x%llX (palco_tester.exe), thread %lu\r\n",
+                            ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0, (unsigned long long)rva, GetCurrentThreadId());
+    for (const wchar_t* p : {txt, flag}) {
+        HANDLE t = CreateFileW(p, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (t != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            WriteFile(t, line, DWORD(n > 0 ? n : 0), &w, nullptr);
+            CloseHandle(t);
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 void createRenderTarget() {
@@ -181,6 +221,21 @@ void setupStyle() {
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    {  // relatórios de falha: <pasta Palco>\falhas (a pasta acima de "Versões"; senão, ao lado do programa)
+        wchar_t exePath[MAX_PATH];
+        GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::wstring d(exePath);
+        d = d.substr(0, d.find_last_of(L"\\/"));
+        const size_t up = d.find_last_of(L"\\/");
+        if (up != std::wstring::npos && _wcsicmp(d.substr(up + 1).c_str(), L"Vers\u00F5es") == 0) d = d.substr(0, up);
+        else if (up != std::wstring::npos) {
+            const std::wstring parent = d.substr(0, up);
+            const size_t up2 = parent.find_last_of(L"\\/");
+            if (up2 != std::wstring::npos && _wcsicmp(parent.substr(up2 + 1).c_str(), L"Vers\u00F5es") == 0) d = parent.substr(0, up2);
+        }
+        swprintf_s(g_crashDir, L"%s\\falhas", d.c_str());
+        SetUnhandledExceptionFilter(onCrash);
+    }
     ImGui_ImplWin32_EnableDpiAwareness();
     WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, wndProc, 0, 0, hInst, nullptr, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, L"PalcoTester", nullptr};
     RegisterClassExW(&wc);
@@ -237,6 +292,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     {
         TesterApp app([hwnd] { return pickFolder(hwnd); }, toUtf8((dir + L"palco_tester_config.txt").c_str()));
         g_app = &app;
+        SetUnhandledExceptionFilter(onCrash);  // de novo: bibliotecas iniciadas no caminho podem ter trocado o filtro
         bool done = false;
         while (!done) {
             MSG msg;
