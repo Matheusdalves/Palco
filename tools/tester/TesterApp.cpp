@@ -104,7 +104,13 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
             speechModel_ = true;
         }
     }
-    if (const char* v = std::getenv("PALCO_TELA")) view_ = std::clamp(std::atoi(v), 0, 5);  // abrir direto numa tela (testes)
+    if (const char* v = std::getenv("PALCO_TELA")) view_ = std::clamp(std::atoi(v), 0, 6);  // abrir direto numa tela (testes; 6 = Biblioteca)
+    if (const char* v = std::getenv("PALCO_BIBLIOTECA")) {  // testes: outra pasta de biblioteca, sem gravar no config
+        libraryDir_ = v;
+        libraryOverride_ = true;
+    }
+    if (const char* v = std::getenv("PALCO_TESTE_BIB")) testLibAdd_ = v;
+    if (const char* v = std::getenv("PALCO_ABRIR")) openPickerAtStart_ = std::string(v) == "seletor";
     if (const char* v = std::getenv("PALCO_CAPTURA")) {  // captura de tela: toca sem som e agenda um pulo
         captureSpec_ = v;
         silentOut_ = true;
@@ -114,7 +120,8 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
     refreshDevices();
     loadSettings();
-    if (songs_.empty() && loads_.empty()) {
+    std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
+    if (songs_.empty() && loads_.empty() && missing_.empty()) {
         std::string err;
         addSource("demo", 90, 4, Transition{TransitionMode::Crossfade, 0, 4}, err);
         addSource("demo", 120, 9, Transition{TransitionMode::AutoAdvance, 2, 0}, err);
@@ -558,12 +565,22 @@ bool TesterApp::addSource(const std::string& source, double bpm, int key, Transi
 }
 
 // Carrega em outra thread para a janela não travar enquanto decodifica os stems.
-void TesterApp::startLoad(const std::string& source, double bpm, int key, Transition t) {
+// LoadLowPrio: importação de VS novo (guia, seções…) com prioridade baixa, para não atrapalhar o áudio.
+void TesterApp::startLoad(const std::string& source, double bpm, int key, Transition t, int flags, int insertAt) {
     LoadJob job;
     job.source = source;
-    job.result = std::async(std::launch::async, [source, bpm, key, t] {
+    job.flags = flags;
+    job.insertAt = insertAt;
+    const bool low = (flags & LoadLowPrio) != 0;
+    job.result = std::async(std::launch::async, [source, bpm, key, t, low] {
+#ifdef _WIN32
+        if (low) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
         std::string err;
         auto e = makeEntry(source, bpm, key, t, err);
+#ifdef _WIN32
+        if (low) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+#endif
         return std::make_pair(std::move(e), err);
     });
     loads_.push_back(std::move(job));
@@ -571,12 +588,28 @@ void TesterApp::startLoad(const std::string& source, double bpm, int key, Transi
 
 void TesterApp::collectLoads() {
     bool added = false;
+    std::string goTo;  // música aberta da Biblioteca para ouvir: vai para ela quando a setlist for atualizada
     while (!loads_.empty() && loads_.front().result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto r = loads_.front().result.get();
+        const LoadJob& job = loads_.front();
         if (r.first) {
-            songs_.push_back(std::move(*r.first));
-            checkDraft(songs_.back());
-            selected_ = int(songs_.size()) - 1;
+            Entry& ne = *r.first;
+            ne.temp = (job.flags & LoadTemp) != 0;
+            // VS novo vindo da Biblioteca: grava o .palco na pasta (vira "Pronto" e abre rápido da próxima vez)
+            if ((job.flags & LoadWritePalco) && !ne.report.fromPalcoFile && ne.source != "demo") {
+                const std::string out = palco::defaultPalcoPath(*ne.master, ne.report);
+                std::error_code ec;
+                std::string err;
+                if (!fs::exists(fs::u8path(out), ec) && palco::writeSongFile(*ne.master, ne.report, out, err)) ne.report.fromPalcoFile = true;
+                libScanAt_ = -100;  // relê a biblioteca
+            }
+            int at = int(songs_.size());
+            if (job.insertAt >= 0 && !(engine_ && engine_->isPlaying())) at = std::clamp(job.insertAt, 0, int(songs_.size()));
+            songs_.insert(songs_.begin() + at, std::move(ne));
+            if (editSong_ >= at && at < int(songs_.size()) - 1) ++editSong_;
+            checkDraft(songs_[size_t(at)]);
+            selected_ = at;
+            if (job.flags & LoadGoTo) goTo = job.source;
             added = true;
         } else {
             message_ += "Não consegui abrir " + loads_.front().source + ": " + r.second + "\n";
@@ -587,6 +620,16 @@ void TesterApp::collectLoads() {
         pushSetlist();
         saveSettings();
     }
+    if (!goTo.empty() && engine_) {
+        if (!loads_.empty()) pushSetlist();
+        for (int i = int(songs_.size()) - 1; i >= 0; --i)
+            if (songs_[size_t(i)].source == goTo) {
+                if (!engine_->isPlaying()) engine_->goToSong(i);
+                selected_ = i;
+                view_ = 0;
+                break;
+            }
+    }
 }
 
 // ---------------- Configurações ----------------
@@ -594,6 +637,8 @@ void TesterApp::collectLoads() {
 void TesterApp::saveSettings() {
     std::ofstream f(fs::u8path(settingsPath_));
     if (!f) return;
+    // a biblioteca vem antes das músicas (elas são guardadas relativas a ela)
+    if (!libraryConfig_.empty()) f << "library " << libraryConfig_ << "\n";
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
     f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\n";
     if (routesSaved_) {
@@ -603,14 +648,31 @@ void TesterApp::saveSettings() {
     }
     for (int i = 0; i < palco::kPadParamCount; ++i) f << "padparam " << i << " " << padVals_[i] << "\n";
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
+    // Setlist: músicas carregadas, as que ainda estão carregando e as indisponíveis (na posição em que estavam).
+    const std::string root = libraryOverride_ ? (libraryConfig_.empty() ? defaultLibraryDir() : libraryConfig_) : libraryRoot();
+    std::vector<std::string> lines;
+    auto line = [&](const std::string& src, const Transition& t, double bpm, int key) {
+        std::ostringstream o;
+        o << "song\t" << palco::toSetlistPath(src, root) << "\t" << int(t.mode) << "\t" << t.gapSeconds << "\t" << t.crossfadeSeconds << "\t" << bpm
+          << "\t" << key;
+        return o.str();
+    };
     for (const auto& e : songs_)
-        f << "song\t" << e.source << "\t" << int(e.transition.mode) << "\t" << e.transition.gapSeconds << "\t"
-          << e.transition.crossfadeSeconds << "\t" << e.demoBpm << "\t" << e.demoKey << "\n";
+        if (!e.temp) lines.push_back(line(e.source, e.transition, e.demoBpm, e.demoKey));
+    for (const auto& l : loads_)
+        if (!(l.flags & LoadTemp)) lines.push_back(line(l.source, Transition{}, 90, 0));
+    for (const auto& m : missing_) {
+        std::ostringstream o;
+        o << "song\t" << m.stored << "\t" << int(m.t.mode) << "\t" << m.t.gapSeconds << "\t" << m.t.crossfadeSeconds << "\t" << m.demoBpm << "\t"
+          << m.demoKey;
+        lines.insert(lines.begin() + std::clamp(m.pos, 0, int(lines.size())), o.str());
+    }
+    for (const auto& l : lines) f << l << "\n";
 }
-
 void TesterApp::loadSettings() {
     std::ifstream f(fs::u8path(settingsPath_));
     std::string line;
+    std::vector<Missing> songLines;  // músicas: abertas depois de ler a pasta da biblioteca
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.rfind("song\t", 0) == 0) {
@@ -620,13 +682,19 @@ void TesterApp::loadSettings() {
             while (std::getline(ss, tok, '\t')) p.push_back(tok);
             if (p.size() < 7) continue;  // song, origem, modo, pausa, crossfade, bpm e tom da demo
             Transition t{TransitionMode(std::clamp(std::atoi(p[2].c_str()), 0, 2)), std::atof(p[3].c_str()), std::atof(p[4].c_str())};
-            startLoad(p[1], std::atof(p[5].c_str()), std::atoi(p[6].c_str()), t);
+            songLines.push_back({int(songLines.size()), p[1], t, std::atof(p[5].c_str()), std::atoi(p[6].c_str())});
             continue;
         }
         std::istringstream ss(line);
         std::string key;
         ss >> key;
-        if (key == "outputs") ss >> outputs_;
+        if (key == "library") {
+            std::string p;
+            std::getline(ss >> std::ws, p);
+            libraryConfig_ = p;
+            if (!libraryOverride_) libraryDir_ = p;
+        }
+        else if (key == "outputs") ss >> outputs_;
         else if (key == "split") ss >> split_;
         else if (key == "buffer") ss >> bufferIdx_;
         else if (key == "exclusive") ss >> exclusive_;
@@ -659,6 +727,17 @@ void TesterApp::loadSettings() {
     }
     outputs_ = std::clamp(outputs_, 1, 32);
     bufferIdx_ = std::clamp(bufferIdx_, 0, 4);
+    // Cada música é procurada primeiro na biblioteca atual ("lib:…", ou pelo nome da pasta).
+    // Se não estiver disponível (SSD desconectado), fica guardada e volta quando a pasta aparecer.
+    const std::string root = libraryRoot();
+    for (const auto& m : songLines) {
+        const std::string real = palco::fromSetlistPath(m.stored, root);
+        std::error_code ec;
+        if (real != "demo" && (real.rfind("lib:", 0) == 0 || !fs::exists(fs::u8path(real), ec)))
+            missing_.push_back(m);
+        else
+            startLoad(real, m.demoBpm, m.demoKey, m.t);
+    }
 }
 
 // ---------------- MIDI ----------------
@@ -758,7 +837,7 @@ const char* kBusShort[] = {"Banda", "Click", "Guia", "Pad"};
 // Ícones Segoe Fluent / MDL2
 const unsigned kIcoPlay = 0xE768, kIcoPause = 0xE769, kIcoStop = 0xE71A, kIcoPrev = 0xE892, kIcoNext = 0xE893,
                kIcoRepeat = 0xE8EE, kIcoAdd = 0xE710, kIcoFolder = 0xE838, kIcoList = 0xE8FD, kIcoSpeakers = 0xE7F5,
-               kIcoHelp = 0xE897, kIcoMusic = 0xE8D6, kIcoMidi = 0xE765, kIcoPad = 0xE706, kIcoMinus = 0xE738, kIcoPlusS = 0xE710;
+               kIcoHelp = 0xE897, kIcoMusic = 0xE8D6, kIcoMidi = 0xE765, kIcoPad = 0xE706, kIcoMinus = 0xE738, kIcoPlusS = 0xE710, kIcoLibrary = 0xE8F1;
 
 float ui() { return ImGui::GetFontSize() / 18.0f; }
 ImFont* F(ImFont* f) { return f ? f : ImGui::GetFont(); }
@@ -1879,6 +1958,7 @@ void TesterApp::runCapture() {
 
 void TesterApp::draw() {
     collectLoads();
+    pollLibrary();
     if (!captureSpec_.empty()) runCapture();
     if (engine_) {
         engine_->collectGarbage();
@@ -1951,6 +2031,7 @@ void TesterApp::draw() {
             drawOutputs();
             ImGui::EndChild();
             break;
+        case 6: drawLibrary(); break;
         case 4:
             ImGui::BeginChild("midi", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
             drawMidi();
@@ -1997,11 +2078,12 @@ void TesterApp::drawRail() {
     }
     textCentered(dl, uiFonts().label, ImVec2(lc.x, lc.y + 34 * S), kText, "PALCO");
 
-    struct Item { const char* label; unsigned cp; };
-    const Item items[] = {{"Ao vivo", kIcoMusic}, {"Setlist", kIcoList},  {"Pad", kIcoPad},
-                          {"Saídas", kIcoSpeakers}, {"MIDI", kIcoMidi}, {"Ajuda", kIcoHelp}};
+    struct Item { const char* label; unsigned cp; int view; };
+    const Item items[] = {{"Ao vivo", kIcoMusic, 0}, {"Setlist", kIcoList, 1},      {"Biblioteca", kIcoLibrary, 6}, {"Pad", kIcoPad, 2},
+                          {"Saídas", kIcoSpeakers, 3}, {"MIDI", kIcoMidi, 4}, {"Ajuda", kIcoHelp, 5}};
     float y = wp.y + 104 * S;
-    for (int i = 0; i < 6; ++i) {
+    for (int k = 0; k < 7; ++k) {
+        const int i = items[k].view;
         const ImVec2 a(wp.x + 8 * S, y), b(wp.x + W - 8 * S, y + 62 * S);
         ImGui::SetCursorScreenPos(a);
         char id[16];
@@ -2013,8 +2095,8 @@ void TesterApp::drawRail() {
         if (view_ == i) dl->AddRectFilled(ImVec2(wp.x, y + 14 * S), ImVec2(wp.x + 3 * S, b.y - 14 * S), col(kAccent), 2 * S);
         focusRing(a + ImVec2(3 * S, 3 * S), b - ImVec2(3 * S, 3 * S), 8 * S);
         const ImVec4 fc = view_ == i ? kAccent : mix(kMuted, kText, h);
-        icon(dl, items[i].cp, -1, ImVec2((a.x + b.x) / 2, y + 22 * S), fc);
-        textCentered(dl, uiFonts().label, ImVec2((a.x + b.x) / 2, y + 46 * S), view_ == i ? kText : fc, items[i].label);
+        icon(dl, items[k].cp, -1, ImVec2((a.x + b.x) / 2, y + 22 * S), fc);
+        textCentered(dl, uiFonts().label, ImVec2((a.x + b.x) / 2, y + 46 * S), view_ == i ? kText : fc, items[k].label);
         y += 68 * S;
     }
     ImGui::EndChild();
@@ -2521,7 +2603,7 @@ void TesterApp::drawSongStrip() {
     const float S = ui();
     const float cardW = 232 * S, cardH = 64 * S, conW = 40 * S;
     const float headH = FS(uiFonts().label) + 10 * S;
-    const float contentW = float(songs_.size()) * (cardW + conW) + float(loads_.size()) * (cardW + 16 * S) + 120 * S;
+    const float contentW = float(songs_.size()) * (cardW + conW) + float(loads_.size() + missing_.size()) * (cardW + 16 * S) + 120 * S;
     const bool overflow = contentW > ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().WindowPadding.x;
     const float stripH = cardH + headH + 2 * ImGui::GetStyle().WindowPadding.y + 2 * S +
                          (overflow ? ImGui::GetStyle().ScrollbarSize + 4 * S : 0);
@@ -2582,7 +2664,9 @@ void TesterApp::drawSongStrip() {
         std::snprintf(tag, sizeof tag, "%g BPM", s.bpm);
         chip(dl, ImVec2(cx, chy), tag, chipBg, lighten(chipFg, 0.3f), &w);
         cx += w + 4 * S;
-        if (i == cur)  // música atual: "tocando" (verde-água) ou "pronta" no lugar da duração
+        if (e.temp)  // aberta da Biblioteca só para ouvir/editar
+            chip(dl, ImVec2(cx, chy), "fora da setlist", alpha(kAmber, 0.16f), kAmber, &w);
+        else if (i == cur)  // música atual: "tocando" (verde-água) ou "pronta" no lugar da duração
             chip(dl, ImVec2(cx, chy), playing ? "tocando" : "pronta", playing ? kAccent : ImVec4(1, 1, 1, 0.85f), kDarkText, &w);
         else
             chip(dl, ImVec2(cx, chy), fmtTime(double(s.lengthFrames) / s.sampleRate).c_str(), chipBg, chipFg, &w);
@@ -2643,6 +2727,24 @@ void TesterApp::drawSongStrip() {
         dl->PopClipRect();
         ImGui::SameLine(0, 16 * S);
     }
+    // indisponíveis (biblioteca/SSD fora): ficam na setlist e voltam sozinhas
+    for (size_t k = 0; k < missing_.size(); ++k) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushID(int(k) + 100000);
+        ImGui::InvisibleButton("miss", ImVec2(cardW, cardH));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Indisponível: %s\nA biblioteca (%s) não está acessível. Conecte o disco ou escolha a pasta na Biblioteca.",
+                              missing_[k].stored.c_str(), libraryRoot().c_str());
+        ImGui::PopID();
+        dl->AddRectFilled(p, p + ImVec2(cardW, cardH), col(kBtn, 0.6f), 8 * S);
+        dl->AddRect(p, p + ImVec2(cardW, cardH), col(kAmber, 0.35f), 8 * S, 0, 1.2f * S);
+        std::string name = missing_[k].stored;
+        if (name.rfind("lib:", 0) == 0) name = name.substr(4);
+        if (const size_t sl = name.find_last_of("/\\"); sl != std::string::npos) name = name.substr(sl + 1);
+        text(dl, uiFonts().label, ImVec2(p.x + 14 * S, p.y + 12 * S), kAmber, "indisponível");
+        text(dl, uiFonts().title, ImVec2(p.x + 14 * S, p.y + 30 * S), kMuted, ellipsize(uiFonts().title, toNfc(name), cardW - 28 * S).c_str());
+        ImGui::SameLine(0, 16 * S);
+    }
     // adicionar
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -2657,8 +2759,13 @@ void TesterApp::drawSongStrip() {
         if (!uiFonts().icon) textCentered(dl, uiFonts().title, c, kText, "+");
         textCentered(dl, uiFonts().label, ImVec2(c.x, c.y + 32 * S), mix(kMuted, kText, h), "Adicionar");
         focusRing(p, p + sz, 8 * S);
-        if (pressed) view_ = 1;
-        if (hovered) ImGui::SetTooltip("Adicionar música (tela Setlist)");
+        if (pressed || (openPickerAtStart_ && loads_.empty())) {
+            openPickerAtStart_ = false;
+            libScanAt_ = -100;
+            ImGui::OpenPopup("libpicker");
+        }
+        if (hovered) ImGui::SetTooltip("Adicionar música da biblioteca");
+        drawLibraryPicker(p.x, p.y, p.x + sz.x, p.y + sz.y);
     }
     ImGui::EndChild();
 }
@@ -4474,6 +4581,564 @@ void TesterApp::drawArrangementEditor(Entry& e) {
     ImGui::EndChild();
 }
 
+// ---------- Biblioteca ----------
+
+std::string TesterApp::defaultLibraryDir() {
+#ifdef _WIN32
+    wchar_t buf[1024];
+    const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", buf, 1024);
+    if (n > 0 && n < 1024) {
+        const fs::path p = fs::path(std::wstring(buf, n)) / "Documents" / "Palco" / "VS";
+        const auto u = p.u8string();
+        return std::string(u.begin(), u.end());
+    }
+#endif
+    return "VS";
+}
+
+std::string TesterApp::libraryRoot() const { return libraryDir_.empty() ? defaultLibraryDir() : libraryDir_; }
+
+void TesterApp::setLibraryDir(const std::string& p0) {
+    std::string p = p0;
+    p.erase(std::remove(p.begin(), p.end(), '"'), p.end());
+    while (!p.empty() && (p.back() == ' ' || p.back() == '\\' || p.back() == '/')) p.pop_back();
+    while (!p.empty() && p.front() == ' ') p.erase(p.begin());
+    if (p.empty()) return;
+    if (p.size() == 2 && p[1] == ':') p += "\\";  // "E:" -> raiz do disco
+    libraryDir_ = p;
+    if (!libraryOverride_) libraryConfig_ = p;
+    std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", p.c_str());
+    lib_.clear();
+    libLoaded_ = false;
+    libScanAt_ = -100;
+    libCheckAt_ = -100;
+    missingCheckAt_ = 0;
+    saveSettings();
+}
+
+// Música da setlist que vem desta pasta de VS (-1 = nenhuma).
+int TesterApp::entryFor(const std::string& folder) const {
+    const std::string want = palco::foldForCompare(folder);
+    for (int i = 0; i < int(songs_.size()); ++i) {
+        const Entry& e = songs_[size_t(i)];
+        if (palco::foldForCompare(e.report.folder) == want || palco::foldForCompare(e.source) == want) return i;
+    }
+    return -1;
+}
+
+// "Pronto", "Novo", "Preparando…", "Na fila" ou "Verificar".
+std::string TesterApp::vsState(const palco::VsInfo& v) const {
+    const std::string k = palco::foldForCompare(v.folder);
+    if (prepActive_ && palco::foldForCompare(prepNow_) == k) return "Preparando…";
+    for (const auto& l : loads_)
+        if ((l.flags & LoadWritePalco) && palco::foldForCompare(l.source) == k) return "Preparando…";
+    for (const auto& q : prepQueue_)
+        if (palco::foldForCompare(q) == k) return "Na fila";
+    if (v.ready) return "Pronto";
+    if (!v.palcoFile.empty()) return "Verificar";
+    return "Novo";
+}
+
+void TesterApp::startPrepare(const std::string& folder) {
+    if (palco::foldForCompare(prepNow_) == palco::foldForCompare(folder) && prepActive_) return;
+    for (const auto& q : prepQueue_)
+        if (palco::foldForCompare(q) == palco::foldForCompare(folder)) return;
+    prepQueue_.push_back(folder);
+}
+
+// Uma vez por quadro: biblioteca (varredura em segundo plano), preparação e músicas indisponíveis.
+void TesterApp::pollLibrary() {
+    const double now = ImGui::GetTime();
+    const std::string root = libraryRoot();
+    std::error_code ec;
+    if (now - libCheckAt_ > 3.0) {
+        libCheckAt_ = now;
+        const bool was = libMissing_;
+        libMissing_ = !fs::is_directory(fs::u8path(palco::resolvePath(root)), ec);
+        if (was && !libMissing_) libScanAt_ = -100, missingCheckAt_ = 0;  // a pasta voltou (SSD reconectado)
+    }
+    // varredura: com a Biblioteca ou o seletor na tela, a cada 10 s (ou quando pedirem)
+    if (libScanning_ && libScan_.valid() && libScan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        lib_ = libScan_.get();
+        libScanning_ = false;
+        libLoaded_ = true;
+    }
+    const bool wantLib = view_ == 6 || ImGui::IsPopupOpen("libpicker", ImGuiPopupFlags_AnyPopupId) || !libLoaded_;
+    if (!libScanning_ && wantLib && now - libScanAt_ > 10.0) {
+        libScanAt_ = now;
+        if (libMissing_) {
+            lib_.clear();
+            libLoaded_ = true;
+        } else {
+            libScanning_ = true;
+            libScan_ = std::async(std::launch::async, [root] {
+#ifdef _WIN32
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+                auto r = palco::scanLibrary(root);
+#ifdef _WIN32
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+#endif
+                return r;
+            });
+        }
+    }
+    // "Preparar": um VS por vez, em segundo plano e com prioridade baixa
+    if (prepActive_ && prepJob_.valid() && prepJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const std::string err = prepJob_.get();
+        prepActive_ = false;
+        if (!err.empty()) {
+            const auto u = fs::u8path(prepNow_).filename().u8string();
+            libMessage_ = "Não consegui preparar " + std::string(u.begin(), u.end()) + ": " + err;
+        }
+        prepNow_.clear();
+        libScanAt_ = -100;
+    }
+    if (!prepActive_ && !prepQueue_.empty()) {
+        prepNow_ = prepQueue_.front();
+        prepQueue_.pop_front();
+        prepActive_ = true;
+        prepAt_ = now;
+        const std::string folder = prepNow_;
+        prepJob_ = std::async(std::launch::async, [folder] {
+#ifdef _WIN32
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#endif
+            std::string palcoPath, err;
+            const bool ok = palco::prepareVs(folder, 48000, palcoPath, err);
+#ifdef _WIN32
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+#endif
+            return ok ? std::string() : (err.empty() ? std::string("erro desconhecido") : err);
+        });
+    }
+    // teste automático (PALCO_TESTE_BIB="início do nome"): adiciona esse VS à setlist quando a lista estiver lida
+    if (!testLibAdd_.empty() && libLoaded_ && !libScanning_ && loads_.empty())
+        for (const auto& v : lib_)
+            if (palco::foldForCompare(v.title).rfind(palco::foldForCompare(testLibAdd_), 0) == 0) {
+                testLibAdd_.clear();
+                addVs(v, false);
+                break;
+            }
+    // músicas indisponíveis: voltam sozinhas quando a pasta aparecer (só com a música parada)
+    if (!missing_.empty() && now - missingCheckAt_ > 3.0 && !(engine_ && engine_->isPlaying())) {
+        missingCheckAt_ = now;
+        for (size_t i = 0; i < missing_.size();) {
+            const std::string real = palco::fromSetlistPath(missing_[i].stored, root);
+            if (real.rfind("lib:", 0) != 0 && fs::exists(fs::u8path(real), ec)) {
+                startLoad(real, missing_[i].demoBpm, missing_[i].demoKey, missing_[i].t, 0, missing_[i].pos);
+                missing_.erase(missing_.begin() + long(i));
+            } else {
+                ++i;
+            }
+        }
+    }
+}
+
+// Adiciona à setlist (ou abre só para ouvir/editar, temp). VS novo é importado em segundo plano e
+// ganha o .palco na pasta.
+void TesterApp::addVs(const palco::VsInfo& v, bool temp) {
+    const int have = entryFor(v.folder);
+    if (have >= 0 && songs_[size_t(have)].temp && !temp) {  // estava só ouvindo: passa a fazer parte da setlist
+        songs_[size_t(have)].temp = false;
+        saveSettings();
+        libMessage_ = v.title + " entrou na setlist.";
+        return;
+    }
+    if (temp && have >= 0) {  // já está aberta: só vai até ela
+        if (engine_ && !engine_->isPlaying()) engine_->goToSong(have);
+        selected_ = have;
+        view_ = 0;
+        return;
+    }
+    if (temp && !(engine_ && engine_->isPlaying())) {  // só uma música "ouvindo" por vez
+        for (int i = int(songs_.size()) - 1; i >= 0; --i)
+            if (songs_[size_t(i)].temp && !editingThis(songs_[size_t(i)])) {
+                songs_.erase(songs_.begin() + i);
+                if (editSong_ > i) --editSong_;
+            }
+        pushSetlist();
+    }
+    int flags = (temp ? (LoadTemp | LoadGoTo) : 0);
+    if (!v.ready) flags |= LoadWritePalco | LoadLowPrio;
+    startLoad(v.folder, 0, 0, Transition{}, flags);
+    libMessage_ = temp ? "Abrindo " + v.title + "…" : v.title + (v.ready ? " entrou na setlist." : " entrou na setlist (preparando…).");
+}
+
+namespace {
+struct LibCol { const char* name; float w; int sort; };
+}  // namespace
+
+// Lista dos VS (Biblioteca e seletor do "+ música"). picker: versão compacta, um clique adiciona.
+bool TesterApp::drawVsList(bool picker) {
+    const float S = ui();
+    bool added = false;
+    // filtro e ordem
+    const std::string q = palco::foldForCompare(libSearch_);
+    std::vector<int> idx;
+    for (int i = 0; i < int(lib_.size()); ++i) {
+        const auto& v = lib_[size_t(i)];
+        if (libOnlyNew_ && !picker && v.ready) continue;
+        if (!q.empty() && palco::foldForCompare(v.title + " " + v.artist).find(q) == std::string::npos) continue;
+        idx.push_back(i);
+    }
+    auto stateRank = [&](const palco::VsInfo& v) { return v.ready ? 1 : 0; };
+    std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) {
+        const auto& x = lib_[size_t(a)];
+        const auto& y = lib_[size_t(b)];
+        int c = 0;
+        switch (libSort_) {
+            case 2: c = palco::foldForCompare(x.artist).compare(palco::foldForCompare(y.artist)); break;
+            case 3: c = (x.key > y.key) - (x.key < y.key); break;
+            case 4: c = (x.bpm > y.bpm) - (x.bpm < y.bpm); break;
+            case 5: c = (x.beatsPerBar > y.beatsPerBar) - (x.beatsPerBar < y.beatsPerBar); break;
+            case 6: c = (x.seconds > y.seconds) - (x.seconds < y.seconds); break;
+            case 7: c = (x.stems > y.stems) - (x.stems < y.stems); break;
+            case 8: c = stateRank(x) - stateRank(y); break;
+            default: c = palco::foldForCompare(x.title).compare(palco::foldForCompare(y.title)); break;
+        }
+        if (c == 0) c = palco::foldForCompare(x.title).compare(palco::foldForCompare(y.title));
+        return libDesc_ ? c > 0 : c < 0;
+    });
+
+    // colunas
+    std::vector<LibCol> cols;
+    if (picker)
+        cols = {{"", 52, 0}, {"Nome", -1, 1}, {"Tom", 56, 3}, {"BPM", 64, 4}, {"Duração", 72, 6}, {"Estado", 112, 8}, {"", 100, 0}};
+    else
+        cols = {{"", 56, 0},       {"Nome", -1, 1},       {"Artista", 170, 2}, {"Tom", 56, 3},  {"BPM", 64, 4},
+                {"Compasso", 84, 5}, {"Duração", 76, 6}, {"Stems", 62, 7},   {"Estado", 118, 8}, {"", 200, 0}};
+    const float fullW = ImGui::GetContentRegionAvail().x;
+    float fixedW = 0;
+    for (const auto& c : cols)
+        if (c.w > 0) fixedW += c.w * S;
+    std::vector<float> cx(cols.size() + 1);
+    {
+        float x = 0;
+        for (size_t i = 0; i < cols.size(); ++i) {
+            cx[i] = x;
+            x += cols[i].w > 0 ? cols[i].w * S : std::max(160 * S, fullW - fixedW - 14 * S);
+        }
+        cx[cols.size()] = x;
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // cabeçalho (clique ordena)
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float hh = 28 * S;
+        for (size_t i = 0; i < cols.size(); ++i) {
+            if (!cols[i].name[0]) continue;
+            ImGui::SetCursorScreenPos(ImVec2(p.x + cx[i], p.y));
+            ImGui::PushID(int(i));
+            if (ImGui::InvisibleButton("h", ImVec2(cx[i + 1] - cx[i], hh)) && cols[i].sort) {
+                if (libSort_ == cols[i].sort) libDesc_ = !libDesc_;
+                else libSort_ = cols[i].sort, libDesc_ = false;
+            }
+            const bool hv = ImGui::IsItemHovered();
+            ImGui::PopID();
+            const bool on = libSort_ == cols[i].sort;
+            std::string label = cols[i].name;
+            if (on) label += libDesc_ ? "  \xE2\x86\x93" : "  \xE2\x86\x91";
+            text(dl, uiFonts().label, ImVec2(p.x + cx[i] + 6 * S, p.y + 7 * S), on ? kText : hv ? lighten(kMuted, 0.3f) : kMuted, label.c_str());
+        }
+        dl->AddLine(ImVec2(p.x, p.y + hh), ImVec2(p.x + fullW, p.y + hh), col(kLine));
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + hh + 4 * S));
+    }
+    ImGui::BeginChild(picker ? "pickrows" : "librows", ImVec2(0, 0), ImGuiChildFlags_None);
+    ImDrawList* rl = ImGui::GetWindowDrawList();
+    const float rowH = (picker ? 50 : 56) * S;
+    ImGuiListClipper clip;
+    clip.Begin(int(idx.size()), rowH + 2 * S);
+    while (clip.Step()) {
+        for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) {
+            const palco::VsInfo& v = lib_[size_t(idx[size_t(r)])];
+            ImGui::PushID(v.folder.c_str());
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float w = ImGui::GetContentRegionAvail().x;
+            const float actX = p.x + cx[cols.size() - 1];
+            ImGui::InvisibleButton("row", ImVec2(cx[cols.size() - 1], rowH));
+            const bool hovered = ImGui::IsItemHovered();
+            const bool sel = palco::foldForCompare(libSel_) == palco::foldForCompare(v.folder);
+            if (ImGui::IsItemClicked()) libSel_ = v.folder;
+            if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                if (picker) {
+                    addVs(v, false);
+                    added = true;
+                } else {
+                    addVs(v, true);  // abre para ouvir/editar, sem entrar na setlist
+                }
+            }
+            if (hovered)
+                ImGui::SetTooltip(picker ? "%s\nClique duplo ou \"+ Setlist\": adiciona"
+                                         : "%s\nClique duplo: abre para ouvir/editar (sem entrar na setlist)",
+                                  v.folder.c_str());
+            const float h = anim(ImGui::GetItemID(), hovered);
+            rl->AddRectFilled(p, p + ImVec2(w, rowH), col(sel ? alpha(kAccent, 0.09f) : ImVec4(1, 1, 1, 0.025f + 0.03f * h)), 8 * S);
+            if (sel) rl->AddRect(p, p + ImVec2(w, rowH), col(kAccent, 0.4f), 8 * S);
+            const float cyMid = p.y + rowH / 2;
+            // capa pelas iniciais
+            {
+                const ImVec4 c = songColor(v.title);
+                const float cs = rowH - 14 * S;
+                const ImVec2 ca(p.x + 8 * S, p.y + 7 * S);
+                gradRectDiag(rl, ca, ca + ImVec2(cs, cs), lighten(c, 0.12f), darken(c, 0.42f), 7 * S);
+                textCentered(rl, uiFonts().mid, ca + ImVec2(cs / 2, cs / 2), ImVec4(1, 1, 1, 0.95f), initials(v.title).c_str());
+            }
+            const int inSet = entryFor(v.folder);
+            auto cell = [&](size_t ci, const std::string& t, const ImVec4& c) {
+                const float cw = cx[ci + 1] - cx[ci] - 10 * S;
+                text(rl, uiFonts().mid, ImVec2(p.x + cx[ci] + 6 * S, cyMid - FS(uiFonts().mid) / 2 - 1 * S), c, ellipsize(uiFonts().mid, t, cw).c_str());
+            };
+            // nome (e artista embaixo, no seletor)
+            {
+                const float nx = p.x + cx[1] + 6 * S, nw = cx[2] - cx[1] - 12 * S;
+                const bool sub = picker && !v.artist.empty();
+                const float ty = sub ? p.y + 7 * S : cyMid - FS(uiFonts().title) / 2 - 1 * S;
+                const float chipW = inSet >= 0 ? 92 * S : 0;
+                const std::string nm = ellipsize(uiFonts().title, v.title, nw - chipW);
+                text(rl, uiFonts().title, ImVec2(nx, ty), kText, nm.c_str());
+                if (sub) text(rl, uiFonts().label, ImVec2(nx, p.y + 29 * S), kMuted, ellipsize(uiFonts().label, v.artist, nw).c_str());
+                if (inSet >= 0)
+                    chip(rl, ImVec2(nx + textSize(uiFonts().title, nm.c_str()).x + 10 * S, ty + 1 * S), songs_[size_t(inSet)].temp ? "ouvindo" : "na setlist",
+                         alpha(kAccent, 0.14f), lighten(kAccent, 0.1f));
+            }
+            char b[48];
+            size_t ci = 2;
+            if (!picker) {
+                cell(ci, v.artist.empty() ? "—" : v.artist, v.artist.empty() ? kMuted : lighten(kMuted, 0.25f));
+                ++ci;
+            }
+            cell(ci, v.key >= 0 ? kKeys[v.key] : "—", v.key >= 0 ? kText : kMuted);
+            ++ci;
+            std::snprintf(b, sizeof b, "%g", std::round(v.bpm * 10) / 10);
+            cell(ci, v.bpm > 0 ? b : "—", v.bpm > 0 ? kText : kMuted);
+            ++ci;
+            if (!picker) {
+                std::snprintf(b, sizeof b, "%d/4", v.beatsPerBar);
+                cell(ci, b, lighten(kMuted, 0.25f));
+                ++ci;
+            }
+            cell(ci, v.seconds > 0 ? fmtTime(v.seconds) : "—", v.seconds > 0 ? kText : kMuted);
+            ++ci;
+            if (!picker) {
+                std::snprintf(b, sizeof b, "%d", v.stems);
+                cell(ci, b, lighten(kMuted, 0.25f));
+                ++ci;
+            }
+            // estado
+            const std::string st = vsState(v);
+            {
+                const float sx = p.x + cx[ci] + 6 * S, sy = cyMid - 11 * S;
+                if (st == "Preparando…") {
+                    const ImVec2 sc(sx + 8 * S, cyMid);
+                    const float a0 = float(ImGui::GetTime()) * 5.0f;
+                    rl->PathArcTo(sc, 7 * S, a0, a0 + 4.2f, 20);
+                    rl->PathStroke(col(kAccent), 0, 2 * S);
+                    std::string t = "Preparando";
+                    if (prepActive_ && palco::foldForCompare(prepNow_) == palco::foldForCompare(v.folder)) t += " " + fmtTime(ImGui::GetTime() - prepAt_);
+                    text(rl, uiFonts().label, ImVec2(sx + 20 * S, cyMid - FS(uiFonts().label) / 2 - 1 * S), kAccent, t.c_str());
+                } else if (st == "Pronto") {
+                    chip(rl, ImVec2(sx, sy), "Pronto", alpha(kAccent, 0.16f), lighten(kAccent, 0.1f));
+                } else if (st == "Verificar") {
+                    chip(rl, ImVec2(sx, sy), "Verificar", alpha(kAmber, 0.16f), kAmber);
+                    if (ImGui::IsMouseHoveringRect(ImVec2(sx, sy), ImVec2(sx + 90 * S, sy + 22 * S))) ImGui::SetTooltip("%s", v.problem.c_str());
+                } else if (st == "Na fila") {
+                    chip(rl, ImVec2(sx, sy), "Na fila", ImVec4(1, 1, 1, 0.06f), kMuted);
+                } else {
+                    chip(rl, ImVec2(sx, sy), "Novo", alpha(kBlue, 0.16f), lighten(kBlue, 0.15f));
+                }
+            }
+            // ações
+            {
+                const float bh = 32 * S;
+                float bx = actX + 4 * S;
+                if (!picker) {
+                    if (st == "Novo") {
+                        ImGui::SetCursorScreenPos(ImVec2(bx, cyMid - bh / 2));
+                        if (button("Preparar", BtnSecondary, ImVec2(92 * S, bh), "Importa agora (seções, guia…) e grava o .palco na pasta, em segundo plano"))
+                            startPrepare(v.folder);
+                    }
+                    bx += 98 * S;
+                }
+                ImGui::SetCursorScreenPos(ImVec2(bx, cyMid - bh / 2));
+                const bool onlyListening = inSet >= 0 && songs_[size_t(inSet)].temp;
+                if (button(onlyListening ? "Manter" : "+ Setlist", BtnPrimary, ImVec2(94 * S, bh),
+                           onlyListening ? "Esta música está aberta só para ouvir: coloca na setlist"
+                                         : "Coloca no fim da setlist (a mesma música pode entrar mais de uma vez)")) {
+                    addVs(v, false);
+                    added = true;
+                }
+            }
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rowH + 2 * S));
+            ImGui::Dummy(ImVec2(0, 0));
+            ImGui::PopID();
+        }
+    }
+    clip.End();
+    if (idx.empty()) {
+        ImGui::Dummy(ImVec2(0, 10 * S));
+        ImGui::PushFont(F(uiFonts().mid));
+        if (libMissing_)
+            ImGui::TextColored(kMuted, "Sem biblioteca no momento.");
+        else if (!libLoaded_ || libScanning_)
+            ImGui::TextColored(kMuted, "Lendo a pasta…");
+        else if (lib_.empty())
+            ImGui::TextColored(kMuted, "Nenhum VS nesta pasta. Coloque cada VS numa subpasta (o nome da pasta vira o nome da música).");
+        else
+            ImGui::TextColored(kMuted, "Nada encontrado com esse filtro.");
+        ImGui::PopFont();
+    }
+    ImGui::EndChild();
+    return added;
+}
+
+void TesterApp::drawLibrary() {
+    const float S = ui();
+    ImGui::BeginChild("library", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    int nNew = 0, nReady = 0;
+    for (const auto& v : lib_) {
+        nReady += v.ready ? 1 : 0;
+        nNew += vsState(v) == "Novo" ? 1 : 0;
+    }
+    // título
+    {
+        ImGui::PushFont(F(uiFonts().section));
+        ImGui::TextUnformatted("Biblioteca");
+        ImGui::PopFont();
+        ImGui::SameLine(0, 14 * S);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8 * S);
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "%d VS  ·  %d pronto(s)  ·  %d novo(s)", int(lib_.size()), nReady, int(lib_.size()) - nReady);
+        ImGui::PopFont();
+    }
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    // pasta da biblioteca (colar/digitar ou escolher)
+    {
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "PASTA DA BIBLIOTECA  ·  um VS por subpasta; pode ser um SSD externo");
+        ImGui::PopFont();
+        const float bw = 120 * S;
+        const bool enter = textField("##libpath", "Cole ou digite o caminho (ex.: E:\\VS)", libPathBuf_, sizeof libPathBuf_,
+                                     ImGui::GetContentRegionAvail().x - 2 * bw - 16 * S, ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool leftField = ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SameLine(0, 8 * S);
+        if (button("Escolher…", BtnSecondary, ImVec2(bw, 40 * S), "Escolher a pasta onde ficam todos os VS (um por subpasta)")) {
+            const std::string folder = pickFolder_ ? pickFolder_() : std::string();
+            if (!folder.empty()) setLibraryDir(folder);
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Atualizar", BtnSecondary, ImVec2(bw, 40 * S), "Ler a pasta de novo agora")) libScanAt_ = -100, libCheckAt_ = -100;
+        if ((enter || leftField) && std::string(libPathBuf_) != libraryRoot()) setLibraryDir(libPathBuf_);
+        if (libMissing_) {
+            ImGui::PushFont(F(uiFonts().mid));
+            ImGui::TextColored(kAmber, "Biblioteca não encontrada: %s. Conecte o disco ou escolha a pasta.", libraryRoot().c_str());
+            ImGui::PopFont();
+        }
+        if (!missing_.empty()) {
+            ImGui::PushFont(F(uiFonts().label));
+            ImGui::TextColored(kAmber, "%d música(s) da setlist indisponível(is): voltam sozinhas quando a pasta aparecer.", int(missing_.size()));
+            ImGui::PopFont();
+        }
+    }
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    // busca, filtro e "Preparar todos"
+    {
+        textField("##libsearch", "Buscar por nome ou artista", libSearch_, sizeof libSearch_, 360 * S);
+        ImGui::SameLine(0, 16 * S);
+        const float y0 = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosY(y0 + 7 * S);
+        toggleSwitch("onlynew", "Só novos", &libOnlyNew_, "Mostrar só os VS que ainda não foram preparados");
+        const bool busy = prepActive_ || !prepQueue_.empty();
+        ImGui::SameLine(0, 18 * S);
+        ImGui::SetCursorPosY(y0);
+        if (busy) {
+            char t[64];
+            std::snprintf(t, sizeof t, "Cancelar preparação (%d na fila)", int(prepQueue_.size()));
+            if (button(t, BtnSecondary, ImVec2(0, 40 * S), "Esvazia a fila; o VS que está sendo preparado agora termina")) prepQueue_.clear();
+        } else {
+            char t[64];
+            std::snprintf(t, sizeof t, "Preparar todos os novos (%d)", nNew);
+            ImGui::BeginDisabled(nNew == 0);
+            if (button(t, BtnSecondary, ImVec2(0, 40 * S), "Um por vez, em segundo plano, sem atrapalhar o áudio"))
+                for (const auto& v : lib_)
+                    if (vsState(v) == "Novo") startPrepare(v.folder);
+            ImGui::EndDisabled();
+        }
+        if (!libMessage_.empty()) {
+            ImGui::SameLine(0, 16 * S);
+            ImGui::SetCursorPosY(y0 + 11 * S);
+            ImGui::PushFont(F(uiFonts().label));
+            ImGui::TextColored(kMuted, "%s", libMessage_.c_str());
+            ImGui::PopFont();
+        }
+    }
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    drawVsList(false);
+    ImGui::EndChild();
+}
+
+// Seletor do "+ música": a mesma lista, com busca; sempre dentro da janela.
+void TesterApp::drawLibraryPicker(float ax, float ay, float bx, float by) {
+    const float S = ui();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float w = std::min(780 * S, vp->WorkSize.x - 32 * S);
+    const float h = std::min(560 * S, vp->WorkSize.y - 48 * S);
+    placePopup(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(w, h));
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 14 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    ImGui::PushStyleColor(ImGuiCol_Border, kFieldLine);
+    if (ImGui::BeginPopup("libpicker", ImGuiWindowFlags_NoScrollbar)) {
+        const float innerH = ImGui::GetContentRegionAvail().y;
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::TextUnformatted("Adicionar música");
+        ImGui::PopFont();
+        ImGui::SameLine(0, 10 * S);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 3 * S);
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "%s", ellipsize(uiFonts().label, "Biblioteca: " + libraryRoot(), w - 260 * S).c_str());
+        ImGui::PopFont();
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        textField("##picksearch", "Buscar por nome ou artista", libSearch_, sizeof libSearch_, ImGui::GetContentRegionAvail().x);
+        if (libMissing_) {
+            ImGui::PushFont(F(uiFonts().label));
+            ImGui::TextColored(kAmber, "Biblioteca não encontrada: %s. Conecte o disco ou escolha a pasta.", libraryRoot().c_str());
+            ImGui::PopFont();
+        }
+        const float footH = 50 * S;
+        const float bodyH = std::max(120 * S, innerH - (ImGui::GetCursorPosY() - ImGui::GetStyle().WindowPadding.y) - footH);
+        ImGui::BeginChild("pickbody", ImVec2(0, bodyH), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+        const bool added = drawVsList(true);
+        ImGui::EndChild();
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        if (button("Abrir pasta…", BtnSecondary, ImVec2(0, 36 * S), "VS fora da biblioteca")) {
+            const std::string folder = pickFolder_ ? pickFolder_() : std::string();
+            if (!folder.empty()) {
+                message_.clear();
+                startLoad(folder, 0, 0, Transition{});
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Ver biblioteca", BtnSecondary, ImVec2(0, 36 * S))) {
+            view_ = 6;
+            ImGui::CloseCurrentPopup();
+        }
+        if (!libMessage_.empty()) {
+            ImGui::SameLine(0, 14 * S);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8 * S);
+            ImGui::PushFont(F(uiFonts().label));
+            ImGui::TextColored(kMuted, "%s", libMessage_.c_str());
+            ImGui::PopFont();
+        }
+        if (added) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+}
+
 // ---------- Setlist ----------
 
 void TesterApp::drawSetlistView() {
@@ -4513,6 +5178,15 @@ void TesterApp::drawSetlistList() {
             message_.clear();
             startLoad(folder, 0, 0, Transition{});
         }
+    }
+    ImGui::SameLine(0, 8 * S);
+    {
+        if (button("Da biblioteca…", BtnPrimary, ImVec2(0, 0), "Escolher na lista de todos os VS")) {
+            libScanAt_ = -100;
+            ImGui::OpenPopup("libpicker");
+        }
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        drawLibraryPicker(a.x, a.y, b.x, b.y);
     }
     ImGui::SameLine(0, 8 * S);
     if (button("+ Música demo", BtnSecondary)) {
