@@ -37,6 +37,9 @@ public:
 
     void onMidi(const unsigned char* data, size_t size);  // chamado pela thread do MIDI
     void renderAudio(float* out, int frames);             // chamado pela thread de áudio
+    // Fechar a janela (X, Alt+F4): false = há edição não salva; a pergunta aparece na tela.
+    bool requestClose();
+    bool closeApproved() const { return closeApproved_; }
 
 private:
     // Teste de lado (bip numa saída só), gerado no callback de áudio, fora do motor.
@@ -119,6 +122,27 @@ private:
     char arrNameBuf_[96] = {};
     bool capAddSec_ = false;     // captura: abrir o popup "+ Seção"
     std::string unsavedNew_;     // cópia do Original criada agora e ainda não salva
+    // Proteção contra perda: pergunta ao fechar/trocar de música e rascunho automático ao lado do .palco.
+    std::string testAnswer_;     // PALCO_TESTE_RESPOSTA
+    double testAnswerAt_ = -1;
+    double testSwitchAt_ = -1;   // PALCO_TESTE_TROCA
+    char takeTestAnswer();
+    std::string testEdit_;       // PALCO_TESTE_EDICAO (teste da proteção)
+    int askUnsaved_ = 0;         // 1 fechar o programa, 2 trocou de música, 3 fechar o editor
+    bool closeApproved_ = false;
+    bool saveFailed_ = false;
+    double songMismatchAt_ = -1; // desde quando a música atual não é a do editor
+    std::string draftPath_, lastDraft_;
+    std::vector<std::string> recoverQueue_;  // músicas (source) com rascunho para recuperar
+    std::string palcoPathFor(const Entry& e) const;
+    std::string flagPath() const;
+    void checkDraft(const Entry& e);
+    void syncDraft();
+    void drawGuards();
+    bool saveEdit(Entry& e);
+    void discardEdit(Entry& e);
+    void requestCloseEditor(Entry& e);
+    bool editingThis(const Entry& e) const;
     std::vector<int> timelineOrder(const Entry& e) const;
     void drawArrangedLane(Entry& e, const std::vector<int>& order);
     bool saveArrangements(Entry& e, std::string& err);
