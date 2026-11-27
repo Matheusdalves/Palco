@@ -138,6 +138,16 @@ bool Engine::cancelJump() { Command c; c.type = CmdType::Jump; c.a = -1; return 
 bool Engine::setLoopSection(bool e) { Command c; c.type = CmdType::Loop; c.a = e; return send(c); }
 bool Engine::setStopAtSectionEnd(bool e) { Command c; c.type = CmdType::StopAtEnd; c.a = e; return send(c); }
 bool Engine::setPadEnabled(bool e) { Command c; c.type = CmdType::Pad; c.a = e; return send(c); }
+bool Engine::setFreeClick(bool on, double bpm, int beatsPerBar, bool compound, bool accent) {
+    Command c;
+    c.type = CmdType::FreeClick;
+    c.a = on;
+    c.b = beatsPerBar;
+    c.c = (compound ? 1 : 0) | (accent ? 2 : 0);
+    c.value = float(bpm);
+    return send(c);
+}
+
 bool Engine::setPadKey(int key) { Command c; c.type = CmdType::PadKey; c.a = key < 0 ? -1 : key % 12; return send(c); }
 bool Engine::setTranspose(int st) { Command c; c.type = CmdType::Transpose; c.a = std::clamp(st, -12, 12); return send(c); }
 bool Engine::fadeIn(double sec) { Command c; c.type = CmdType::Fade; c.a = 1; c.value = float(std::max(0.0, sec)); return send(c); }
@@ -375,6 +385,25 @@ void Engine::applyCommand(const Command& c) {
             song->padKey = c.a;
             pad_.setKey(padKey());
             break;
+        case CmdType::FreeClick: {
+            const double bpm = std::clamp(double(c.value), 40.0, 240.0);
+            freeCompound_ = (c.c & 1) != 0;
+            freeAccent_ = (c.c & 2) != 0;
+            freeBeats_ = freeCompound_ ? 6 : std::clamp(c.b, 1, 12);
+            if (c.a && !playing_) {
+                if (!freeOn_) {  // começa já, no tempo 1
+                    freeNext_ = 0.0;
+                    freeBeatIdx_ = 0;
+                } else if (bpm != freeBpm_) {
+                    freeNext_ *= freeBpm_ / bpm;  // muda o andamento sem pular
+                }
+                freeOn_ = true;
+            } else {
+                freeOn_ = false;  // o click que está soando termina o decaimento (sem estalo)
+            }
+            freeBpm_ = bpm;
+            break;
+        }
         case CmdType::Pad: {
             padEnabled_ = c.a != 0;
             if (song) pad_.setKey(padKey());
@@ -729,6 +758,40 @@ void Engine::renderClick(int offset, int n) {
     }
 }
 
+// Click livre: mesmo som do click do Palco (40 ms, 1600 Hz no acento, 1000 Hz nos outros).
+void Engine::renderFreeClick(int n) {
+    if (!freeOn_ && freeAge_ >= (1 << 29)) return;
+    const double sr = config_.sampleRate;
+    const int64_t clickLen = int64_t(sr * 0.04);
+    const double period = sr * 60.0 / freeBpm_;
+    float* L = bus(BusClick, 0);
+    float* R = bus(BusClick, 1);
+    for (int i = 0; i < n; ++i) {
+        if (freeOn_) {
+            if (freeNext_ <= 0.0) {
+                const int k = freeBeatIdx_ % freeBeats_;
+                const bool strong = k == 0, medium = freeCompound_ && k == 3;
+                freeFreq_ = !freeAccent_ ? 1000.0 : strong ? 1600.0 : medium ? 1300.0 : 1000.0;
+                freeLast_ = k;
+                freeAge_ = 0;
+                ++freeBeatIdx_;
+                freeNext_ += period;
+            }
+            freeNext_ -= 1.0;
+        }
+        if (freeAge_ < clickLen) {
+            const double t = double(freeAge_) / sr;
+            const float v = float(std::sin(2.0 * kPi * freeFreq_ * t) * std::exp(-t / 0.01) * 0.6);
+            L[i] += v;
+            R[i] += v;
+            ++freeAge_;
+        } else if (!freeOn_) {
+            freeAge_ = 1 << 30;
+            break;
+        }
+    }
+}
+
 void Engine::setPadParam(int param, float value) {
     if (param >= 0 && param < kPadParamCount) padParams_[param].store(PadParams::clampValue(param, value), std::memory_order_relaxed);
 }
@@ -742,6 +805,7 @@ void Engine::processBlock(float* const* outputs, int n) {
     while (commands_.pop(c)) applyCommand(c);
 
     std::fill(busBuffers_.begin(), busBuffers_.end(), 0.0f);
+    if (playing_ && freeOn_) freeOn_ = false;  // a música começou: o click livre para (o da música assume)
     updateDestinations();  // roteamento/volume podem ter mudado com os comandos acima
     const bool shifting = playing_ && main_.song && transpose_ != 0;
     if (shifting) {
@@ -807,6 +871,7 @@ void Engine::processBlock(float* const* outputs, int n) {
         master_ = m;
         if ((masterStep_ > 0.0f && master_ >= 1.0f) || (masterStep_ < 0.0f && master_ <= 0.0f)) masterStep_ = 0.0f;
     }
+    renderFreeClick(n);  // fora do fade da música
     {
         PadParams pp;
         for (int i = 0; i < kPadParamCount; ++i) pp.v[i] = padParams_[i].load(std::memory_order_relaxed);
@@ -851,6 +916,8 @@ void Engine::processBlock(float* const* outputs, int n) {
     loopPub_.store(loopSection_, std::memory_order_relaxed);
     stopAtEndPub_.store(stopAtSectionEnd_, std::memory_order_relaxed);
     padPub_.store(padEnabled_, std::memory_order_relaxed);
+    freeOnPub_.store(freeOn_, std::memory_order_relaxed);
+    freeBeatPub_.store(freeLast_, std::memory_order_relaxed);
     padKeyPub_.store(main_.song ? padKey() : 0, std::memory_order_relaxed);
     xfadePub_.store(out_.active, std::memory_order_relaxed);
     transposePub_.store(transpose_, std::memory_order_relaxed);

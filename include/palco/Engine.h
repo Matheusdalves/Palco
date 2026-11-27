@@ -75,6 +75,10 @@ public:
     // fadeOut: desce até o silêncio e a música continua tocando por baixo, sem som.
     bool fadeIn(double seconds);
     bool fadeOut(double seconds);
+    // Click livre (metrônomo, sem música): sai pelo barramento do Click, com o mesmo som do click.
+    // bpm 40..240; beatsPerBar 2/3/4/6; compound = 6/8 (acento no 1 e no 4); accent = tempo 1 mais agudo.
+    // Ligar começa na hora, no tempo 1. Com a música tocando não liga; se a música começar, ele para.
+    bool setFreeClick(bool on, double bpm, int beatsPerBar, bool compound, bool accent);
     // Knobs do pad (qualquer thread; vale no próximo bloco). Ver PadSynth.h.
     void setPadParam(int param, float value);
     float padParam(int param) const;
@@ -99,6 +103,8 @@ public:
     bool isLoopEnabled() const { return loopPub_.load(std::memory_order_relaxed); }
     bool isStopAtSectionEnd() const { return stopAtEndPub_.load(std::memory_order_relaxed); }
     bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
+    bool isFreeClickOn() const { return freeOnPub_.load(std::memory_order_relaxed); }
+    int freeClickBeat() const { return freeBeatPub_.load(std::memory_order_relaxed); }  // tempo do compasso que soou por último
     int padKeyNow() const { return padKeyPub_.load(std::memory_order_relaxed); }  // tom em que o pad está (0..11)
     bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
     int transpose() const { return transposePub_.load(std::memory_order_relaxed); }  // da música atual
@@ -172,7 +178,7 @@ private:
     };
     enum class CmdType {
         SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad, PadKey, Transpose, Fade,
-        StemGain, StemMute, BusGain, Route, ClearRoutes
+        StemGain, StemMute, BusGain, Route, ClearRoutes, FreeClick
     };
     struct Command {
         CmdType type{};
@@ -282,6 +288,14 @@ private:
     std::atomic<bool> loopPub_{false};
     std::atomic<bool> stopAtEndPub_{false};
     std::atomic<bool> padPub_{false};
+    std::atomic<bool> freeOnPub_{false};
+    std::atomic<int> freeBeatPub_{0};
+    // click livre (só a thread de áudio)
+    bool freeOn_ = false, freeCompound_ = false, freeAccent_ = true;
+    double freeBpm_ = 120.0, freeNext_ = 0.0, freeFreq_ = 1000.0;
+    int freeBeats_ = 4, freeBeatIdx_ = 0, freeLast_ = 0;
+    int64_t freeAge_ = 1 << 30;
+    void renderFreeClick(int n);
     std::atomic<int> padKeyPub_{0};
     std::atomic<bool> xfadePub_{false};
     std::atomic<int> transposePub_{0};

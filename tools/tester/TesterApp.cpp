@@ -42,6 +42,7 @@ const int kBuffers[] = {64, 128, 240, 480, 960};  // 240 = 5 ms e 480 = 10 ms a 
 const char* kBufferNames[] = {"64 (1,3 ms)", "128 (2,7 ms)", "240 (5 ms)", "480 (10 ms)", "960 (20 ms)"};
 const char* kQuantNames[] = {"Agora", "Próximo tempo", "Próximo compasso", "Fim da seção"};
 const char* kTransNames[] = {"Parar", "Automático", "Crossfade"};
+const char* kMeterNames[] = {"2/4", "3/4", "4/4", "6/8"};  // compasso do click livre
 
 const char* kDefaultMap =
     "# Uma regra por linha: <note|cc|program> <número|*> <ação> [argumento] [ch N]\n"
@@ -110,7 +111,10 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
         libraryOverride_ = true;
     }
     if (const char* v = std::getenv("PALCO_TESTE_BIB")) testLibAdd_ = v;
-    if (const char* v = std::getenv("PALCO_ABRIR")) openPickerAtStart_ = std::string(v) == "seletor";
+    if (const char* v = std::getenv("PALCO_ABRIR")) {
+        openPickerAtStart_ = std::string(v) == "seletor";
+        openClickPop_ = std::string(v) == "click";  // capturas: abrir a caixa do CLICK
+    }
     if (const char* v = std::getenv("PALCO_CAPTURA")) {  // captura de tela: toca sem som e agenda um pulo
         captureSpec_ = v;
         silentOut_ = true;
@@ -642,6 +646,7 @@ void TesterApp::saveSettings() {
     if (!libraryConfig_.empty()) f << "library " << libraryConfig_ << "\n";
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
     f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\n";
+    f << "freeclick " << freeBpm_ << " " << freeMeter_ << " " << (freeAccent_ ? 1 : 0) << "\n";
     if (routesSaved_) {
         f << "routes_outputs " << outputs_ << "\n";
         for (int b = 0; b < palco::kNumBuses; ++b)
@@ -694,6 +699,15 @@ void TesterApp::loadSettings() {
             std::getline(ss >> std::ws, p);
             libraryConfig_ = p;
             if (!libraryOverride_) libraryDir_ = p;
+        }
+        else if (key == "freeclick") {
+            double b = 120;
+            int m = 2, a = 1;
+            if (ss >> b >> m >> a) {
+                freeBpm_ = std::clamp(b, 40.0, 240.0);
+                freeMeter_ = std::clamp(m, 0, 3);
+                freeAccent_ = a != 0;
+            }
         }
         else if (key == "outputs") ss >> outputs_;
         else if (key == "split") ss >> split_;
@@ -2157,7 +2171,7 @@ void TesterApp::drawHeader() {
 
     const float rS = 26 * S, rP = 32 * S, gap = 12 * S;  // anterior/parar/próxima com 52 px; tocar com 64
     const float groupW = rS * 2 * 2 + rP * 2 + gap * 2;  // anterior · tocar/parar · próxima
-    const float rightW = 4 * 64 * S + 3 * 6 * S;  // 4 blocos de 64 px
+    const float rightW = 4 * 64 * S + 3 * 6 * S;  // largura fixa da área dos blocos (o Play não anda)
 
     // Seção atual: nome, um bloco por compasso e o cartão "a seguir"
     const float leftEnd = x + 240 * S + 18 * S + 180 * S + 16 * S;  // fixo: com ou sem música, o transporte não anda
@@ -2304,7 +2318,7 @@ void TesterApp::drawHeader() {
 
     // Controles da música: blocos de 64×52 (raio 10, 6 px entre eles) com ícone de 24 px,
     // alinhados à direita numa linha, no meio da altura do topo. O nome e o estado ficam na dica.
-    const float bw = 64 * S, bh = 52 * S, bgap = 6 * S;
+    const float bgap = 6 * S, bw = std::floor((rightW - 4 * bgap) / 5), bh = 52 * S;  // 5 blocos: PAD, CLICK, repetir, parar no fim, fade
     float rx = wp.x + ws.x - 20 * S - rightW;
     const float by = std::floor(cy - bh / 2);
     // fundo do bloco: #202630 -> #191E26 com borda #2B333E; ligado, mistura a cor do controle
@@ -2319,29 +2333,36 @@ void TesterApp::drawHeader() {
         const float h = anim(ImGui::GetItemID(), hovered);
         blockBg(p, q, h, ImGui::IsItemActive(), on, ac);
         float holdT = 0;
-        if (std::strcmp(id, "pad") == 0) {
-            // segurar ~0,5 s (ou botão direito) abre a escolha do tom; o clique rápido liga/desliga
+        const bool isPad = std::strcmp(id, "pad") == 0, isClick = std::strcmp(id, "click") == 0;
+        if (isPad || isClick) {
+            // segurar ~0,5 s (ou botão direito) abre a caixa de opções; o clique rápido liga/desliga
+            bool& hold = isPad ? padHold_ : clickHold_;
+            bool& open = isPad ? openPadKey_ : openClickPop_;
             const bool act = ImGui::IsItemActive();
             if (act) holdT = std::min(1.0f, ImGui::GetIO().MouseDownDuration[0] / 0.5f);
-            if (act && !padHold_ && holdT >= 1.0f) {
-                padHold_ = true;
-                openPadKey_ = true;
+            if (act && !hold && holdT >= 1.0f) {
+                hold = true;
+                open = true;
             }
-            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) openPadKey_ = true;
-            if (pressed && padHold_) pressed = false;  // soltar depois de segurar não liga/desliga
-            if (!act) padHold_ = false;
-            padKeyAtX_ = p.x;
-            padKeyAtY_ = q.y + 6 * S;
-            if (holdT > 0.25f && !padHold_)  // barrinha mostrando o tempo de segurar
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) open = true;
+            if (pressed && hold) pressed = false;  // soltar depois de segurar não liga/desliga
+            if (!act) hold = false;
+            if (isPad) {
+                padKeyAtX_ = p.x;
+                padKeyAtY_ = q.y + 6 * S;
+            } else {
+                clickAt_[0] = p.x, clickAt_[1] = p.y, clickAt_[2] = q.x, clickAt_[3] = q.y;
+            }
+            if (holdT > 0.25f && !hold)  // barrinha mostrando o tempo de segurar
                 dl->AddRectFilled(ImVec2(p.x + 6 * S, q.y - 4 * S), ImVec2(p.x + 6 * S + (bw - 12 * S) * holdT, q.y - 2 * S), col(kAccent), 1 * S);
         }
         focusRing(p, q, 6 * S);
         const ImVec4 ic = on ? ac : mix(lighten(kMuted, 0.35f), kText, h);
-        if (std::strcmp(id, "pad") == 0) {
-            // PAD em texto (semibold 13 px, letras um pouco espaçadas) e o tom pequeno embaixo
+        if (isPad || isClick) {
+            // PAD / CLICK em texto (semibold 13 px, letras um pouco espaçadas) e o tom/BPM pequeno embaixo
             ImFont* lf = uiFonts().label;
-            const char* word = "PAD";
-            const float sp = 1.5f * S;
+            const char* word = isPad ? "PAD" : "CLICK";
+            const float sp = (isPad ? 1.5f : 0.8f) * S;
             float tw = 0;
             for (const char* k = word; *k; ++k) tw += textSize(lf, std::string(1, *k).c_str()).x + (k[1] ? sp : 0);
             float tx = std::floor((p.x + q.x - tw) / 2);
@@ -2438,6 +2459,23 @@ void TesterApp::drawHeader() {
     }
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
+    // CLICK livre (metrônomo): toque liga/desliga; segurar (ou botão direito) abre o andamento
+    {
+        const bool fc = engine_ && engine_->isFreeClickOn();
+        char bpmTxt[16];
+        std::snprintf(bpmTxt, sizeof bpmTxt, "%g", std::round(freeBpm_ * 10) / 10);
+        std::snprintf(tip, sizeof tip, "Click livre %s BPM %s: %s\nSegure (ou botão direito) para escolher o tempo", bpmTxt, kMeterNames[freeMeter_],
+                      fc ? "ligado" : "desligado");
+        const bool warn = ImGui::GetTime() - clickWarnAt_ < 2.5;
+        if (iconBtn("click", 0, IconWave, fc, kAccent, warn ? "Pare a música para usar o click livre" : tip, bpmTxt) && engine_) {
+            if (fc) applyFreeClick(false);
+            else if (playing) clickWarnAt_ = ImGui::GetTime();
+            else applyFreeClick(true);
+        }
+        if (warn && !ImGui::IsPopupOpen("clickpop"))
+            ImGui::SetTooltip("Pare a música para usar o click livre");
+        drawClickPopup();
+    }
     const bool loop = engine_ && engine_->isLoopEnabled();
     std::snprintf(tip, sizeof tip, "Repetir seção: %s", loop ? "ligado" : "desligado");
     if (iconBtn("loop", kIcoRepeat, IconLoop, loop, kAccent, tip) && engine_) engine_->setLoopSection(!loop);
@@ -4580,6 +4618,149 @@ void TesterApp::drawArrangementEditor(Entry& e) {
     }
     (void)dl;
     ImGui::EndChild();
+}
+
+// ---------- Click livre ----------
+
+void TesterApp::applyFreeClick(bool on) {
+    if (!engine_) return;
+    static const int beats[] = {2, 3, 4, 6};
+    engine_->setFreeClick(on, freeBpm_, beats[std::clamp(freeMeter_, 0, 3)], freeMeter_ == 3, freeAccent_);
+}
+
+// Caixa do CLICK: BPM (digitar, ±1, ±5, Tap), compasso, acento e "Usar BPM da música".
+void TesterApp::drawClickPopup() {
+    const float S = ui();
+    if (openClickPop_) {
+        openClickPop_ = false;
+        std::snprintf(bpmBuf_, sizeof bpmBuf_, "%g", std::round(freeBpm_ * 10) / 10);
+        taps_.clear();
+        ImGui::OpenPopup("clickpop");
+    }
+    const float w = 340 * S;
+    placePopup(ImVec2(clickAt_[0], clickAt_[1]), ImVec2(clickAt_[2], clickAt_[3]), ImVec2(w, 400 * S));
+    ImGui::SetNextWindowSize(ImVec2(w, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * S, 12 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    ImGui::PushStyleColor(ImGuiCol_Border, kFieldLine);
+    if (ImGui::BeginPopup("clickpop")) {
+        const bool fc = engine_ && engine_->isFreeClickOn();
+        const bool playing = engine_ && engine_->isPlaying();
+        bool changed = false;
+        auto setBpm = [&](double b) {
+            freeBpm_ = std::clamp(std::round(b * 10) / 10, 40.0, 240.0);
+            std::snprintf(bpmBuf_, sizeof bpmBuf_, "%g", freeBpm_);
+            changed = true;
+        };
+        // título + ligar/desligar
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::TextUnformatted("Click livre");
+        ImGui::PopFont();
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - 110 * S);
+        ImGui::BeginDisabled(playing && !fc);
+        if (button(fc ? "Desligar" : "Ligar", fc ? BtnSecondary : BtnPrimary, ImVec2(110 * S, 32 * S),
+                   playing ? "Pare a música para usar o click livre" : nullptr))
+            applyFreeClick(!fc);
+        ImGui::EndDisabled();
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, playing ? "Pare a música para usar o click livre" : "Sai pela saída e pelo fader do Click");
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        // BPM grande, digitável
+        {
+            ImGui::PushFont(F(uiFonts().heavy));
+            ImGui::SetNextItemWidth(150 * S);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, kBtn);
+            ImGui::InputText("##bpm", bpmBuf_, sizeof bpmBuf_, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                std::string t = bpmBuf_;
+                std::replace(t.begin(), t.end(), ',', '.');
+                const double v = std::atof(t.c_str());
+                if (v > 0) setBpm(v);
+                else std::snprintf(bpmBuf_, sizeof bpmBuf_, "%g", freeBpm_);
+            }
+            ImGui::SameLine(0, 10 * S);
+            ImGui::BeginGroup();
+            ImGui::Dummy(ImVec2(0, 6 * S));
+            ImGui::PushFont(F(uiFonts().mid));
+            ImGui::TextColored(kMuted, "BPM");
+            ImGui::PopFont();
+            // tempo do compasso piscando
+            static const int beatsOf[] = {2, 3, 4, 6};
+            const int nb = beatsOf[std::clamp(freeMeter_, 0, 3)];
+            const int cb = fc && engine_ ? engine_->freeClickBeat() : -1;
+            ImDrawList* pl = ImGui::GetWindowDrawList();
+            const ImVec2 d0 = ImGui::GetCursorScreenPos() + ImVec2(5 * S, 8 * S);
+            for (int k = 0; k < nb; ++k) {
+                const bool acc = freeAccent_ && (k == 0 || (freeMeter_ == 3 && k == 3));
+                pl->AddCircleFilled(d0 + ImVec2(float(k) * 14 * S, 0), (acc ? 5.0f : 4.0f) * S, col(k == cb ? kAccent : ImVec4(1, 1, 1, 0.12f)), 16);
+            }
+            ImGui::Dummy(ImVec2(float(nb) * 14 * S, 16 * S));
+            ImGui::EndGroup();
+        }
+        // −5 −1 +1 +5
+        {
+            const float bw2 = (ImGui::GetContentRegionAvail().x - 3 * 6 * S) / 4;
+            if (button("−5", BtnSecondary, ImVec2(bw2, 34 * S))) setBpm(freeBpm_ - 5);
+            ImGui::SameLine(0, 6 * S);
+            if (button("−1", BtnSecondary, ImVec2(bw2, 34 * S))) setBpm(freeBpm_ - 1);
+            ImGui::SameLine(0, 6 * S);
+            if (button("+1", BtnSecondary, ImVec2(bw2, 34 * S))) setBpm(freeBpm_ + 1);
+            ImGui::SameLine(0, 6 * S);
+            if (button("+5", BtnSecondary, ImVec2(bw2, 34 * S))) setBpm(freeBpm_ + 5);
+        }
+        // Tap: média dos últimos 4 intervalos
+        if (button("Tap", BtnSecondary, ImVec2(-1, 40 * S), "Toque no ritmo; o BPM é a média dos últimos toques")) {
+            const double now = ImGui::GetTime();
+            if (!taps_.empty() && now - taps_.back() > 2.0) taps_.clear();
+            taps_.push_back(now);
+            if (taps_.size() > 5) taps_.erase(taps_.begin());
+            if (taps_.size() >= 2) setBpm(60.0 * double(taps_.size() - 1) / (taps_.back() - taps_.front()));
+        }
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        // compasso
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "COMPASSO");
+        ImGui::PopFont();
+        {
+            const float bw2 = (ImGui::GetContentRegionAvail().x - 3 * 6 * S) / 4;
+            for (int m = 0; m < 4; ++m) {
+                if (m) ImGui::SameLine(0, 6 * S);
+                ImGui::PushID(m);
+                if (button(kMeterNames[m], m == freeMeter_ ? BtnPrimary : BtnSecondary, ImVec2(bw2, 34 * S),
+                           m == 3 ? "6 colcheias por compasso, acento a cada 3" : nullptr)) {
+                    freeMeter_ = m;
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+        }
+        if (toggleSwitch("accent", "Acento no tempo 1", &freeAccent_)) changed = true;
+        // usar o andamento da música atual
+        {
+            const int cur = engine_ ? engine_->currentSong() : -1;
+            const palco::Song* s = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master.get() : nullptr;
+            char lab[64];
+            if (s) std::snprintf(lab, sizeof lab, "Usar BPM da música (%g, %d/4)", std::round(s->bpm * 10) / 10, s->beatsPerBar);
+            else std::snprintf(lab, sizeof lab, "Usar BPM da música");
+            ImGui::BeginDisabled(!s);
+            if (button(lab, BtnSecondary, ImVec2(-1, 36 * S)) && s) {
+                setBpm(s->bpm);
+                freeMeter_ = s->beatsPerBar == 2 ? 0 : s->beatsPerBar == 3 ? 1 : s->beatsPerBar == 6 ? 3 : 2;
+            }
+            ImGui::EndDisabled();
+        }
+        if (changed) {
+            if (fc) applyFreeClick(true);  // tocando: muda na hora, sem reiniciar
+            saveSettings();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
 }
 
 // ---------- Biblioteca ----------
