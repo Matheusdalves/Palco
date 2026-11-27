@@ -109,6 +109,8 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
         captureSpec_ = v;
         silentOut_ = true;
     }
+    if (const char* v = std::getenv("PALCO_TESTE_EDICAO")) testEdit_ = v;
+    if (const char* v = std::getenv("PALCO_TESTE_RESPOSTA")) testAnswer_ = v;  // teste: respostas às perguntas (s/n/c, r/d/a)  // teste: abre o editor e faz uma mudança
     ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
     refreshDevices();
     loadSettings();
@@ -551,6 +553,7 @@ bool TesterApp::addSource(const std::string& source, double bpm, int key, Transi
     auto e = makeEntry(source, bpm, key, t, err);
     if (!e) return false;
     songs_.push_back(std::move(*e));
+    checkDraft(songs_.back());
     return true;
 }
 
@@ -572,6 +575,7 @@ void TesterApp::collectLoads() {
         auto r = loads_.front().result.get();
         if (r.first) {
             songs_.push_back(std::move(*r.first));
+            checkDraft(songs_.back());
             selected_ = int(songs_.size()) - 1;
             added = true;
         } else {
@@ -1961,6 +1965,7 @@ void TesterApp::draw() {
     ImGui::EndChild();
     drawFooter();
     ImGui::EndChild();
+    drawGuards();
     ImGui::End();
 
     // Atalho: barra de espaço toca/pausa quando nenhum campo de texto está ativo.
@@ -2505,11 +2510,10 @@ void TesterApp::drawLive() {
         return;
     }
     Entry& e = songs_[size_t(cur)];
-    if (editArr_ && editSong_ != cur) closeArrangementEditor(songs_[size_t(std::clamp(editSong_, 0, int(songs_.size()) - 1))]);
     ImGui::BeginChild("timeline", ImVec2(0, 186 * S), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     drawTimeline(e);
     ImGui::EndChild();
-    if (editArr_) drawArrangementEditor(e);  // editor de arranjo no lugar do mixer
+    if (editingThis(e)) drawArrangementEditor(e);  // editor de arranjo no lugar do mixer
     else drawMixer(e);
 }
 
@@ -2736,7 +2740,7 @@ void TesterApp::drawTimeline(Entry& e) {
         ImGui::BeginDisabled(playingNow && !editArr_);
         if (button(editArr_ ? "Fechar editor" : "Editar arranjo", editArr_ ? BtnPrimary : BtnSecondary, ImVec2(0, 28 * S),
                    playingNow ? "Pare a música para editar" : "Mudar a ordem das seções, duplicar, excluir… (o Original não muda)")) {
-            if (editArr_) closeArrangementEditor(e);
+            if (editArr_) requestCloseEditor(e);
             else {
                 openArrangementEditor(e);
                 editSong_ = engine_ ? engine_->currentSong() : -1;
@@ -3444,7 +3448,7 @@ void TesterApp::drawMixer(Entry& e) {
 // (Original/"ver original": a linha do tempo linear de sempre).
 std::vector<int> TesterApp::timelineOrder(const Entry& e) const {
     std::vector<int> o;
-    if (editArr_) {
+    if (editingThis(e)) {
         for (const auto& it : editItems_) o.push_back(it.section);
         if (editName_.empty() && !editDirty_) o.clear();  // Original sem mudanças: linear
         return o;
@@ -3508,7 +3512,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
     const ImVec2 b0(p.x, p.y), b1(p.x + w, p.y + h - rulerH);
     dl->AddRectFilled(b0, b1, col(0.06f, 0.072f, 0.09f), 8 * S);
     const bool playing = engine_->isPlaying();
-    const bool live = !editArr_;  // no editor, a faixa é só a prévia do que está sendo editado
+    const bool live = !editingThis(e);  // no editor, a faixa é só a prévia do que está sendo editado
     // posição do cursor no arranjo
     const int64_t pos = std::max<int64_t>(0, engine_->positionFrames());
     const int itemNow = live ? engine_->currentItem() : -2;
@@ -3626,7 +3630,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
         if (g.item < 0) ImGui::SetTooltip("Contagem (toca antes do 1º item do arranjo)");
         else {
             const auto& sec = s.sections[size_t(g.section)];
-            const std::string& lab = editArr_ ? editItems_[size_t(g.item)].label
+            const std::string& lab = !live ? editItems_[size_t(g.item)].label
                                               : (s.findArrangement(s.activeArrangement) ? s.findArrangement(s.activeArrangement)->items[size_t(g.item)].label : std::string());
             const char* act = !live ? "Clique: selecionar no editor"
                               : playing ? (badgeHover >= 0 ? "Clique no selo: pular para este item" : "Pare para mover; tocando, só os selos pulam")
@@ -3749,6 +3753,339 @@ void TesterApp::closeArrangementEditor(Entry& e) {
     }
 }
 
+// ---------- Proteção contra perda de edição ----------
+
+namespace {
+std::string u8of(const fs::path& p) {
+    const auto u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+std::string draftQuote(const std::string& s) {
+    std::string r = s;
+    for (char& ch : r)
+        if (ch == '"' || ch == '\n' || ch == '\r') ch = '\'';
+    return r;
+}
+// Lê o texto entre a primeira e a última aspa da linha.
+std::string draftUnquote(const std::string& line) {
+    const size_t a = line.find('"'), b = line.rfind('"');
+    return (a == std::string::npos || b <= a) ? std::string() : line.substr(a + 1, b - a - 1);
+}
+struct Draft {
+    std::string name;
+    bool isNew = false;
+    std::vector<palco::ArrangementItem> items;
+};
+// Rascunho: "draft_name", "draft_new" e "item índice compasso "rótulo"" (itens achados pelo compasso).
+bool readDraft(const std::string& path, const palco::Song& s, Draft& d) {
+    std::ifstream in(fs::u8path(path));
+    if (!in) return false;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("draft_name ", 0) == 0) d.name = draftUnquote(line);
+        else if (line.rfind("draft_new ", 0) == 0) d.isNew = line.size() > 10 && line[10] == '1';
+        else if (line.rfind("item ", 0) == 0) {
+            int idx = -1, bar = 0;
+            if (std::sscanf(line.c_str() + 5, "%d %d", &idx, &bar) < 1) continue;
+            int sec = -1;
+            for (int i = 0; i < int(s.sections.size()) && bar > 0; ++i)
+                if (s.sections[size_t(i)].startBar == bar) {
+                    sec = i;
+                    break;
+                }
+            if (sec < 0 && bar <= 0 && idx >= 0 && idx < int(s.sections.size())) sec = idx;
+            if (sec >= 0) d.items.push_back({sec, draftUnquote(line)});
+        }
+    }
+    return !d.name.empty() && !d.items.empty();
+}
+}  // namespace
+
+// O .palco da música (o que existe, ou o que seria criado ao salvar). "" = música de demonstração.
+std::string TesterApp::palcoPathFor(const Entry& e) const {
+    if (e.source == "demo" || !e.master) return {};
+    const fs::path src = fs::u8path(palco::resolvePath(e.source));
+    std::error_code ec;
+    if (src.extension() == ".palco") return u8of(src);
+    const fs::path folder = e.report.folder.empty() ? src : fs::u8path(e.report.folder);
+    if (fs::is_directory(folder, ec))
+        for (const auto& it : fs::directory_iterator(folder, ec))
+            if (it.is_regular_file() && it.path().extension() == ".palco") return u8of(it.path());
+    return u8of(folder / fs::u8path(e.master->title + ".palco"));
+}
+
+// Arquivo de estado ao lado do config: existe enquanto há edição de arranjo não salva.
+std::string TesterApp::flagPath() const {
+    const fs::path p = fs::u8path(settingsPath_);
+    return u8of(p.parent_path() / "edicao-nao-salva.txt");
+}
+
+bool TesterApp::editingThis(const Entry& e) const {
+    return editArr_ && editSong_ >= 0 && editSong_ < int(songs_.size()) && &songs_[size_t(editSong_)] == &e;
+}
+
+// Ao abrir a música: rascunho mais novo que o .palco entra na fila para perguntar.
+void TesterApp::checkDraft(const Entry& e) {
+    if (!captureSpec_.empty()) return;
+    const std::string p = palcoPathFor(e);
+    if (p.empty()) return;
+    std::error_code ec;
+    const fs::path d = fs::u8path(p + ".rascunho");
+    if (!fs::exists(d, ec)) return;
+    if (fs::exists(fs::u8path(p), ec) && fs::last_write_time(d, ec) < fs::last_write_time(fs::u8path(p), ec)) return;
+    recoverQueue_.push_back(e.source);
+}
+
+// A cada quadro: com edição pendente, grava o rascunho quando muda; ao salvar/descartar, apaga.
+void TesterApp::syncDraft() {
+    if (!captureSpec_.empty()) return;
+    const bool pending = editArr_ && editDirty_ && editSong_ >= 0 && editSong_ < int(songs_.size());
+    std::error_code ec;
+    if (pending) {
+        const Entry& e = songs_[size_t(editSong_)];
+        const palco::Song& s = *e.master;
+        std::string body = "# Rascunho do Palco: edição de arranjo ainda não salva (o Palco apaga ao salvar ou descartar)\n";
+        body += "draft_name \"" + draftQuote(editName_) + "\"\n";
+        body += std::string("draft_new ") + (!unsavedNew_.empty() && unsavedNew_ == editName_ ? "1" : "0") + "\n";
+        for (const auto& it : editItems_) {
+            const int bar = it.section >= 0 && it.section < int(s.sections.size()) ? s.sections[size_t(it.section)].startBar : 0;
+            body += "item " + std::to_string(it.section) + " " + std::to_string(bar) + " \"" + draftQuote(it.label) + "\"\n";
+        }
+        if (body == lastDraft_) return;
+        const std::string p = palcoPathFor(e);
+        if (!p.empty()) {
+            draftPath_ = p + ".rascunho";
+            std::ofstream o(fs::u8path(draftPath_), std::ios::trunc);
+            o << body;
+        }
+        std::ofstream f(fs::u8path(flagPath()), std::ios::trunc);
+        f << "Edição de arranjo não salva\nmúsica: " << s.title << "\narranjo: " << editName_ << "\nrascunho: " << draftPath_ << "\n";
+        lastDraft_ = body;
+    } else if (!lastDraft_.empty() && !saveFailed_) {
+        if (!draftPath_.empty()) fs::remove(fs::u8path(draftPath_), ec);
+        fs::remove(fs::u8path(flagPath()), ec);
+        lastDraft_.clear();
+        draftPath_.clear();
+    }
+}
+
+bool TesterApp::saveEdit(Entry& e) {
+    palco::Song& s = *e.master;
+    for (auto& a : s.arrangements)
+        if (a.name == editName_) a.items = editItems_;
+    std::string err;
+    saveFailed_ = !saveArrangements(e, err);
+    if (saveFailed_) {
+        message_ = "Não consegui gravar o arranjo: " + err;
+        return false;
+    }
+    unsavedNew_.clear();
+    editDirty_ = false;
+    return true;
+}
+
+void TesterApp::discardEdit(Entry& e) {
+    palco::Song& s = *e.master;
+    if (!unsavedNew_.empty())  // a cópia do Original criada agora (nunca salva) sai da música
+        for (size_t i = 0; i < s.arrangements.size(); ++i)
+            if (s.arrangements[i].name == unsavedNew_) {
+                s.arrangements.erase(s.arrangements.begin() + long(i));
+                if (editName_ == unsavedNew_) editName_.clear();
+                break;
+            }
+    unsavedNew_.clear();
+    loadEditItems(e);
+    undo_.clear();
+    redo_.clear();
+    editDirty_ = false;
+    saveFailed_ = false;  // descartar apaga o rascunho mesmo se o último salvar falhou
+}
+
+void TesterApp::requestCloseEditor(Entry& e) {
+    if (editDirty_) askUnsaved_ = 3;
+    else closeArrangementEditor(e);
+}
+
+bool TesterApp::requestClose() {
+    if (closeApproved_ || !captureSpec_.empty() || !(editArr_ && editDirty_)) return true;
+    askUnsaved_ = 1;
+    return false;
+}
+
+// Teste: a próxima resposta automática (1 s depois de a pergunta aparecer), ou 0.
+char TesterApp::takeTestAnswer() {
+    if (testAnswer_.empty()) return 0;
+    if (testAnswerAt_ < 0) testAnswerAt_ = ImGui::GetTime();
+    if (ImGui::GetTime() - testAnswerAt_ < 1.0) return 0;
+    testAnswerAt_ = -1;
+    const char a = testAnswer_[0];
+    testAnswer_.erase(0, 1);
+    return a;
+}
+
+// Perguntas que valem em qualquer tela: edição não salva (fechar / trocar de música / fechar o
+// editor) e recuperar um rascunho encontrado ao abrir a música.
+void TesterApp::drawGuards() {
+    const float S = ui();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const double now = ImGui::GetTime();
+    const bool editValid = editSong_ >= 0 && editSong_ < int(songs_.size());
+    static bool flagChecked = false;  // sobra de uma execução que caiu: o rascunho continua, o aviso não
+    if (!flagChecked && captureSpec_.empty()) {
+        flagChecked = true;
+        std::error_code ec;
+        fs::remove(fs::u8path(flagPath()), ec);
+    }
+    // trocou de música com o editor aberto (o motor troca alguns ms depois: espera 0,3 s firme)
+    if (engine_ && editArr_ && !askUnsaved_) {
+        if (engine_->currentSong() != editSong_) {
+            if (songMismatchAt_ < 0) songMismatchAt_ = now;
+            if (now - songMismatchAt_ > 0.3) {
+                songMismatchAt_ = -1;
+                if (editDirty_ && editValid) askUnsaved_ = 2;
+                else if (editValid) closeArrangementEditor(songs_[size_t(editSong_)]);
+                else editArr_ = false;
+            }
+        } else {
+            songMismatchAt_ = -1;
+        }
+    }
+    // teste automático (PALCO_TESTE_EDICAO="início do nome da música"): editor aberto com 1 item duplicado
+    auto lowerAscii = [](std::string t) {
+        for (char& c : t)
+            if (static_cast<unsigned char>(c) < 128) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return t;
+    };
+    if (!testEdit_.empty() && engine_ && loads_.empty() && recoverQueue_.empty())
+        for (int i = 0; i < int(songs_.size()); ++i)
+            if (lowerAscii(songs_[size_t(i)].master->title).rfind(lowerAscii(testEdit_), 0) == 0) {
+                testEdit_.clear();
+                Entry& te = songs_[size_t(i)];
+                engine_->goToSong(i);
+                view_ = 0;
+                editSong_ = i;
+                openArrangementEditor(te);
+                beginEdit(te);
+                editItems_.insert(editItems_.begin() + 1, editItems_[1]);
+                editSel_ = 2;
+                if (const char* tr = std::getenv("PALCO_TESTE_TROCA"); tr && int(songs_.size()) > 1) testSwitchAt_ = ImGui::GetTime() + 1.5;
+                break;
+            }
+    if (testSwitchAt_ > 0 && now > testSwitchAt_ && engine_) {  // teste: troca de música com edição pendente
+        testSwitchAt_ = -1;
+        engine_->goToSong(editSong_ == 0 ? 1 : 0);
+    }
+    syncDraft();
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * S, 18 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * S, 10 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4(0, 0, 0, 0.55f));
+    const ImGuiWindowFlags mf = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove;
+
+    if (askUnsaved_ && !ImGui::IsPopupOpen("##naosalvo")) ImGui::OpenPopup("##naosalvo");
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("##naosalvo", nullptr, mf)) {
+        Entry* ee = editValid ? &songs_[size_t(editSong_)] : nullptr;
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::TextUnformatted("Salvar o arranjo antes?");
+        ImGui::PopFont();
+        ImGui::Text("Há mudanças não salvas no arranjo \"%s\"%s%s.", editName_.c_str(), ee ? " da música " : "", ee ? ee->master->title.c_str() : "");
+        ImGui::TextColored(kMuted, "%s", askUnsaved_ == 1   ? "O Palco vai fechar."
+                                         : askUnsaved_ == 2 ? "Você trocou de música. \"Cancelar\" volta para ela."
+                                                            : "O editor vai fechar.");
+        if (saveFailed_ && !message_.empty()) ImGui::TextColored(kAmber, "%s", message_.c_str());
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        int done = 0;  // 1 seguir, 2 cancelar
+        const char ta = takeTestAnswer();
+        if ((button("Salvar", BtnPrimary, ImVec2(130 * S, 34 * S)) || ta == 's') && ee && saveEdit(*ee)) done = 1;
+        ImGui::SameLine(0, 8 * S);
+        if (button("Não salvar", BtnDanger, ImVec2(130 * S, 34 * S)) || ta == 'n') {
+            if (ee) discardEdit(*ee);
+            else editDirty_ = false;
+            done = 1;
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(130 * S, 34 * S)) || ImGui::IsKeyPressed(ImGuiKey_Escape) || ta == 'c') done = 2;
+        if (done) {
+            const int why = askUnsaved_;
+            askUnsaved_ = 0;
+            ImGui::CloseCurrentPopup();
+            if (done == 1) {
+                if (ee) closeArrangementEditor(*ee);
+                else editArr_ = false;
+                syncDraft();  // apaga o rascunho já (ao fechar o programa não há próximo quadro)
+                if (why == 1) closeApproved_ = true;
+            } else if (why == 2 && engine_ && editValid) {
+                engine_->goToSong(editSong_);  // cancelar: volta para a música em edição
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    // Recuperar rascunho (só parado e sem outra edição pendente)
+    const bool canAsk = !askUnsaved_ && !(editArr_ && editDirty_) && !(engine_ && engine_->isPlaying());
+    if (canAsk && !recoverQueue_.empty() && !ImGui::IsPopupOpen("##recuperar")) ImGui::OpenPopup("##recuperar");
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("##recuperar", nullptr, mf)) {
+        int idx = -1;
+        if (!recoverQueue_.empty())
+            for (int i = 0; i < int(songs_.size()); ++i)
+                if (songs_[size_t(i)].source == recoverQueue_.front()) idx = i;
+        Draft d;
+        const std::string dp = idx >= 0 ? palcoPathFor(songs_[size_t(idx)]) + ".rascunho" : std::string();
+        if (idx < 0 || !readDraft(dp, *songs_[size_t(idx)].master, d)) {
+            if (!recoverQueue_.empty()) recoverQueue_.erase(recoverQueue_.begin());
+            ImGui::CloseCurrentPopup();
+        } else {
+            Entry& re = songs_[size_t(idx)];
+            ImGui::PushFont(F(uiFonts().title));
+            ImGui::TextUnformatted("Recuperar edição não salva?");
+            ImGui::PopFont();
+            ImGui::Text("%s: arranjo \"%s\" com %d itens, que não chegou a ser salvo.", re.master->title.c_str(), d.name.c_str(), int(d.items.size()));
+            ImGui::TextColored(kMuted, "O Original e os arranjos salvos não mudam até você clicar em Salvar.");
+            ImGui::Dummy(ImVec2(0, 2 * S));
+            int done = 0;
+            const char ta = takeTestAnswer();
+            if (button("Recuperar", BtnPrimary, ImVec2(130 * S, 34 * S)) || ta == 'r') {
+                if (engine_) engine_->goToSong(idx);
+                view_ = 0;
+                editSong_ = idx;
+                openArrangementEditor(re);
+                if (!re.master->findArrangement(d.name)) {  // cópia nunca salva: volta a existir só na memória
+                    re.master->arrangements.push_back({d.name, d.items, 0});
+                    unsavedNew_ = d.name;
+                }
+                editName_ = d.name;
+                editItems_ = d.items;
+                editSel_ = 0;
+                editDirty_ = true;
+                draftPath_ = dp;
+                lastDraft_.clear();
+                songMismatchAt_ = -1;
+                done = 1;
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("Descartar", BtnDanger, ImVec2(130 * S, 34 * S)) || ta == 'd') {
+                std::error_code ec;
+                fs::remove(fs::u8path(dp), ec);
+                done = 1;
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("Agora não", BtnSecondary, ImVec2(130 * S, 34 * S)) || ta == 'a') done = 1;
+            if (done) {
+                recoverQueue_.erase(recoverQueue_.begin());
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
 void TesterApp::drawArrangementEditor(Entry& e) {
     const float S = ui();
     palco::Song& s = *e.master;
@@ -3758,7 +4095,8 @@ void TesterApp::drawArrangementEditor(Entry& e) {
     const bool playing = engine_->isPlaying();
     std::string err;
     auto saveFile = [&] {
-        if (!saveArrangements(e, err)) message_ = "Não consegui gravar o arranjo: " + err;
+        saveFailed_ = !saveArrangements(e, err);
+        if (saveFailed_) message_ = "Não consegui gravar o arranjo: " + err;
         unsavedNew_.clear();
     };
     auto commitToSong = [&] {  // grava os itens editados no arranjo da música (memória)
@@ -3848,8 +4186,7 @@ void TesterApp::drawArrangementEditor(Entry& e) {
         // fechar, à direita
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 90 * S);
         if (button("Fechar", BtnSecondary, ImVec2(90 * S, 30 * S))) {
-            if (editDirty_) ImGui::OpenPopup("arrclose");
-            else closeArrangementEditor(e);
+            requestCloseEditor(e);
         }
         // popups
         if (ImGui::BeginPopup("arrsaveas")) {
@@ -3898,33 +4235,6 @@ void TesterApp::drawArrangementEditor(Entry& e) {
             }
             ImGui::SameLine(0, 8 * S);
             if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
-        if (ImGui::BeginPopup("arrclose")) {
-            ImGui::Text("Há mudanças não salvas em \"%s\".", editName_.c_str());
-            if (button("Salvar e fechar", BtnPrimary, ImVec2(150 * S, 0))) {
-                commitToSong();
-                saveFile();
-                editDirty_ = false;
-                ImGui::CloseCurrentPopup();
-                closeArrangementEditor(e);
-            }
-            ImGui::SameLine(0, 8 * S);
-            if (button("Descartar", BtnDanger, ImVec2(120 * S, 0))) {
-                // descarta: a cópia do Original criada agora (nunca salva) sai da música
-                if (!unsavedNew_.empty())
-                    for (size_t i = 0; i < s.arrangements.size(); ++i)
-                        if (s.arrangements[i].name == unsavedNew_) {
-                            s.arrangements.erase(s.arrangements.begin() + long(i));
-                            break;
-                        }
-                unsavedNew_.clear();
-                editDirty_ = false;
-                ImGui::CloseCurrentPopup();
-                closeArrangementEditor(e);
-            }
-            ImGui::SameLine(0, 8 * S);
-            if (button("Continuar editando", BtnSecondary, ImVec2(170 * S, 0))) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
     }

@@ -96,6 +96,8 @@ void cleanupDevice() {
     if (g_device) { g_device->Release(); g_device = nullptr; }
 }
 
+TesterApp* g_app = nullptr;
+
 LRESULT WINAPI wndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
     switch (msg) {
@@ -106,6 +108,9 @@ LRESULT WINAPI wndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_SYSCOMMAND:
             if ((wParam & 0xfff0) == SC_KEYMENU) return 0;  // Alt não abre menu
+            break;
+        case WM_CLOSE:  // X, Alt+F4: com arranjo não salvo, o Palco pergunta antes (Salvar / Não salvar / Cancelar)
+            if (g_app && !g_app->requestClose()) return 0;
             break;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -231,6 +236,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
     {
         TesterApp app([hwnd] { return pickFolder(hwnd); }, toUtf8((dir + L"palco_tester_config.txt").c_str()));
+        g_app = &app;
         bool done = false;
         while (!done) {
             MSG msg;
@@ -256,7 +262,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             g_context->ClearRenderTargetView(g_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
             g_swapChain->Present(1, 0);
+            if (app.closeApproved()) DestroyWindow(hwnd);  // respondeu à pergunta de fechar
         }
+        g_app = nullptr;
     }
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
