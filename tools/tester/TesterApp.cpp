@@ -1303,6 +1303,26 @@ void drawCheck(ImDrawList* dl, ImVec2 c, float r, const ImVec4& color) {
     dl->AddLine({c.x - r * 0.3f, c.y + r * 0.7f}, {c.x + r, c.y - r * 0.6f}, col(color), 2 * S);
 }
 
+// Posição de um popup preso a um controle (a..b): embaixo se couber, senão do lado com mais espaço
+// (em cima, perto da borda de baixo); sempre dentro da janela. A altura máxima é o espaço − 16 px
+// (o resto rola dentro do popup). size = tamanho que o conteúdo quer.
+void placePopup(ImVec2 a, ImVec2 b, ImVec2 size) {
+    const float S = ui();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float top = vp->WorkPos.y, bottom = vp->WorkPos.y + vp->WorkSize.y;
+    const float left = vp->WorkPos.x + 8 * S, right = vp->WorkPos.x + vp->WorkSize.x - 8 * S;
+    const float gap = 4 * S;
+    const float below = bottom - (b.y + gap) - 16 * S, above = (a.y - gap) - top - 16 * S;
+    const bool down = size.y <= below || below >= above;
+    const float maxH = std::max(80 * S, down ? below : above);
+    const float h = std::min(size.y, maxH);
+    const float w = size.x + (size.y > maxH ? ImGui::GetStyle().ScrollbarSize : 0);
+    const float x = std::clamp(a.x, left, std::max(left, right - w));
+    const float y = down ? b.y + gap : a.y - gap - h;
+    ImGui::SetNextWindowPos(ImVec2(x, y));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(size.x, right - left), 0), ImVec2(std::max(w, right - left), maxH));
+}
+
 // Dropdown desenhado: caixa de 28 px (ou h), raio 9, fundo #12171D, borda #2B333E, chevron; lista no mesmo estilo.
 bool dropdown(const char* id, float w, const std::vector<std::string>& items, int* cur, const char* tip = nullptr, float h = 0) {
     const float S = ui();
@@ -1330,15 +1350,18 @@ bool dropdown(const char* id, float w, const std::vector<std::string>& items, in
     bool changed = false;
     float iw = w - 12 * S;
     for (const auto& it : items) iw = std::max(iw, f->CalcTextSizeA(fs, FLT_MAX, 0, it.c_str()).x + 48 * S);
-    ImGui::SetNextWindowPos(ImVec2(p.x, p.y + h + 4 * S));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0), ImVec2(FLT_MAX, 420 * S));
+    const float rh = std::max(30 * S, fs + 14 * S);
+    {
+        const float n = float(items.size());
+        const float wantH = std::min(n * rh + std::max(0.0f, n - 1) * 2 * S + 12 * S, 420 * S);
+        placePopup(p, p + ImVec2(w, h), ImVec2(std::max(w, iw + 12 * S), wantH));
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * S);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6 * S, 6 * S));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 2 * S));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
     ImGui::PushStyleColor(ImGuiCol_Border, kFieldLine);
     if (ImGui::BeginPopup("list")) {
-        const float rh = std::max(30 * S, fs + 14 * S);
         for (int i = 0; i < int(items.size()); ++i) {
             ImGui::PushID(i);
             const ImVec2 q = ImGui::GetCursorScreenPos();
@@ -1786,7 +1809,7 @@ void TesterApp::runCapture() {
     };
     const double now = ImGui::GetTime();
     // 4ª parte "arranjo" ou "editor": usa o arranjo de exemplo "Teste" (criado e gravado se não existir)
-    const bool wantArr = part.size() > 3 && (part[3] == "arranjo" || part[3] == "editor");
+    const bool wantArr = part.size() > 3 && (part[3] == "arranjo" || part[3] == "editor" || part[3] == "secao");
     if (captureStage_ == 0) {
         if (wantArr) {
             Entry& ce = songs_[size_t(song)];
@@ -1817,6 +1840,11 @@ void TesterApp::runCapture() {
                 editName_ = "Teste";
                 loadEditItems(ce);
                 editSel_ = 3;
+                if (part[3] == "secao") {  // popup "+ Seção" aberto, com muitos itens (barra de rolagem)
+                    const auto base = editItems_;
+                    for (int k = 0; k < 2; ++k) editItems_.insert(editItems_.end(), base.begin(), base.end());
+                    capAddSec_ = true;
+                }
                 captureStage_ = 3;
                 return;
             }
@@ -3939,7 +3967,13 @@ void TesterApp::drawArrangementEditor(Entry& e) {
         bw[i] = std::clamp(float(sec.lengthBars) * 11 * S, 96 * S, 200 * S);
         rowW += bw[i] + gap;
     }
-    ImGui::BeginChild("arrblocks", ImVec2(0, blockH + 22 * S), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    // barra de rolagem dos blocos mais grossa (fácil de pegar com muitos itens)
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 10 * S);
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, kSurf2);
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, lighten(kBtnHover, 0.15f));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, lighten(kBtnHover, 0.3f));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, kAccent);
+    ImGui::BeginChild("arrblocks", ImVec2(0, blockH + 26 * S), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     {
         ImDrawList* bl = ImGui::GetWindowDrawList();
         const ImVec2 o = ImGui::GetCursorScreenPos();
@@ -4005,6 +4039,8 @@ void TesterApp::drawArrangementEditor(Entry& e) {
         ImGui::Dummy(ImVec2(rowW, blockH));
     }
     ImGui::EndChild();
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar();
     // Linha 4: ações no item selecionado
     const bool hasSel = editSel_ >= 0 && editSel_ < int(editItems_.size());
     ImGui::BeginDisabled(playing);
@@ -4037,23 +4073,66 @@ void TesterApp::drawArrangementEditor(Entry& e) {
         ++editSel_;
     }
     ImGui::SameLine(0, 18 * S);
-    {
-        std::vector<std::string> secNames = {"+ Seção…"};
-        for (int i = 0; i < int(s.sections.size()); ++i) {
-            char b[160];
-            std::snprintf(b, sizeof b, "%s  (compasso %d, %d comp.)", s.sections[size_t(i)].name.c_str(), s.sections[size_t(i)].startBar,
-                          s.sections[size_t(i)].lengthBars);
-            secNames.push_back(b);
-        }
-        int pick = 0;
-        if (dropdown("addsec", 260 * S, secNames, &pick, "Insere qualquer seção do original depois do item selecionado", 32 * S) && pick > 0) {
-            beginEdit(e);
-            const int at = hasSel ? editSel_ + 1 : int(editItems_.size());
-            editItems_.insert(editItems_.begin() + at, palco::ArrangementItem{pick - 1, ""});
-            editSel_ = at;
-        }
-    }
+    const bool addSec = button("+ Seção", BtnSecondary, ImVec2(0, 32 * S), "Escolha uma seção do original para inserir depois do item selecionado");
+    const ImVec2 addA = ImGui::GetItemRectMin(), addB = ImGui::GetItemRectMax();
+    if (addSec || capAddSec_) ImGui::OpenPopup("addsec");
+    capAddSec_ = false;
     ImGui::EndDisabled();
+    // Popup "+ Seção": seções do Original em grade, como os blocos do editor; um clique insere.
+    {
+        const int n = int(s.sections.size());
+        const float cw = 160 * S, ch = 62 * S, cg = 6 * S, pad = 10 * S, headH = 28 * S;
+        const int cols = std::clamp(n, 1, 5);
+        const int rows = (n + cols - 1) / std::max(1, cols);
+        placePopup(addA, addB, ImVec2(cols * cw + (cols - 1) * cg + 2 * pad, headH + rows * ch + std::max(0, rows - 1) * cg + 2 * pad));
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * S);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+        ImGui::PushStyleColor(ImGuiCol_Border, kFieldLine);
+        if (ImGui::BeginPopup("addsec")) {
+            ImGui::PushFont(F(uiFonts().label));
+            if (hasSel)
+                ImGui::TextColored(kMuted, "Inserir depois do item %d", editSel_ + 1);
+            else
+                ImGui::TextColored(kMuted, "Inserir no fim do arranjo");
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(1, headH - ImGui::GetItemRectSize().y - ImGui::GetStyle().ItemSpacing.y));
+            const ImVec2 o = ImGui::GetCursorScreenPos();
+            ImDrawList* pl = ImGui::GetWindowDrawList();
+            int pick = -1;
+            for (int i = 0; i < n; ++i) {
+                const auto& sec = s.sections[size_t(i)];
+                const ImVec2 a(o.x + float(i % cols) * (cw + cg), o.y + float(i / cols) * (ch + cg)), b = a + ImVec2(cw, ch);
+                ImGui::SetCursorScreenPos(a);
+                ImGui::PushID(i);
+                if (ImGui::InvisibleButton("sec", ImVec2(cw, ch))) pick = i;
+                const float hA = anim(ImGui::GetItemID(), ImGui::IsItemHovered());
+                const ImVec4 c = sectionColor(sec.name);
+                pl->AddRectFilled(a, b, col(mix(mix(kBtn, kBtnHover, hA), c, 0.16f + 0.08f * hA)), 8 * S);
+                pl->AddRectFilled(a, ImVec2(b.x, a.y + 5 * S), col(c), 8 * S, ImDrawFlags_RoundCornersTop);
+                if (hA > 0.01f) pl->AddRect(a + ImVec2(1, 1), b - ImVec2(1, 1), col(kAccent, hA), 7 * S, 0, 1.5f * S);
+                focusRing(a, b, 8 * S);
+                text(pl, uiFonts().mid, ImVec2(a.x + 10 * S, a.y + 14 * S), kText, ellipsize(uiFonts().mid, sec.name, cw - 20 * S).c_str());
+                char info[64];
+                std::snprintf(info, sizeof info, "compasso %d · %d comp.", sec.startBar, sec.lengthBars);
+                text(pl, uiFonts().label, ImVec2(a.x + 10 * S, a.y + 38 * S), kMuted, ellipsize(uiFonts().label, info, cw - 20 * S).c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", sec.name.c_str(), info);
+                ImGui::PopID();
+            }
+            ImGui::SetCursorScreenPos(o);
+            ImGui::Dummy(ImVec2(cols * cw + (cols - 1) * cg, rows * ch + std::max(0, rows - 1) * cg));
+            if (pick >= 0 && !playing) {
+                beginEdit(e);
+                const int at = hasSel ? editSel_ + 1 : int(editItems_.size());
+                editItems_.insert(editItems_.begin() + at, palco::ArrangementItem{pick, ""});
+                editSel_ = at;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+    }
     ImGui::SameLine(0, 18 * S);
     if (!playing) {
         if (button("Prévia daqui", BtnPrimary, ImVec2(0, 32 * S), "Toca o arranjo editado a partir do item selecionado") && hasSel) {

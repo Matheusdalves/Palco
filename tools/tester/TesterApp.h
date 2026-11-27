@@ -117,6 +117,7 @@ private:
     int dragItem_ = -1;
     bool viewOriginal_ = false;  // Ao vivo: ver o áudio original em vez do arranjo ativo
     char arrNameBuf_[96] = {};
+    bool capAddSec_ = false;     // captura: abrir o popup "+ Seção"
     std::string unsavedNew_;     // cópia do Original criada agora e ainda não salva
     std::vector<int> timelineOrder(const Entry& e) const;
     void drawArrangedLane(Entry& e, const std::vector<int>& order);
