@@ -635,6 +635,7 @@ void TesterApp::collectLoads() {
 // ---------------- Configurações ----------------
 
 void TesterApp::saveSettings() {
+    if (libraryOverride_) return;  // PALCO_BIBLIOTECA (testes/capturas): nunca mexe no config de verdade
     std::ofstream f(fs::u8path(settingsPath_));
     if (!f) return;
     // a biblioteca vem antes das músicas (elas são guardadas relativas a ela)
