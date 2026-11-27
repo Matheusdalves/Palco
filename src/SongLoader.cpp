@@ -8,6 +8,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -623,6 +625,268 @@ std::unique_ptr<Song> openSong(const std::string& rawPath, double sampleRate, st
     } catch (const std::exception& e) {
         error = "caminho inválido (" + std::string(e.what()) + "): " + rawPath;
         return nullptr;
+    }
+}
+
+// ---------------- Biblioteca ----------------
+
+namespace {
+
+// Duração de um WAV pelo cabeçalho (RIFF/RF64): só lê os blocos "fmt " e "data".
+double wavSeconds(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return 0;
+    auto u32 = [&](uint32_t& v) {
+        unsigned char b[4];
+        if (!in.read(reinterpret_cast<char*>(b), 4)) return false;
+        v = uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+        return true;
+    };
+    char id[4];
+    uint32_t sz = 0;
+    if (!in.read(id, 4) || !u32(sz)) return 0;
+    const bool rf64 = std::memcmp(id, "RF64", 4) == 0;
+    if (std::memcmp(id, "RIFF", 4) != 0 && !rf64) return 0;
+    if (!in.read(id, 4) || std::memcmp(id, "WAVE", 4) != 0) return 0;
+    uint32_t rate = 0, blockAlign = 0;
+    uint64_t dataSize = 0, ds64 = 0;
+    for (int guard = 0; guard < 64 && in.read(id, 4) && u32(sz); ++guard) {
+        const std::streamoff next = std::streamoff(in.tellg()) + std::streamoff(sz) + (sz & 1);
+        if (std::memcmp(id, "fmt ", 4) == 0) {
+            unsigned char f[16];
+            if (sz < 16 || !in.read(reinterpret_cast<char*>(f), 16)) return 0;
+            rate = uint32_t(f[4]) | uint32_t(f[5]) << 8 | uint32_t(f[6]) << 16 | uint32_t(f[7]) << 24;
+            blockAlign = uint32_t(f[12]) | uint32_t(f[13]) << 8;
+        } else if (std::memcmp(id, "ds64", 4) == 0) {
+            unsigned char f[16];
+            if (sz >= 16 && in.read(reinterpret_cast<char*>(f), 16))
+                for (int i = 7; i >= 0; --i) ds64 = (ds64 << 8) | f[8 + i];
+        } else if (std::memcmp(id, "data", 4) == 0) {
+            dataSize = (rf64 && sz == 0xFFFFFFFFu) ? ds64 : sz;
+            break;
+        }
+        in.seekg(next);
+    }
+    if (!rate || !blockAlign || !dataSize) return 0;
+    return double(dataSize / blockAlign) / rate;
+}
+
+// Pasta de zip extraído com uma pasta dentro da outra: desce enquanto só houver uma subpasta.
+fs::path vsContentDir(fs::path dir) {
+    std::error_code ec;
+    for (int depth = 0; depth < 3; ++depth) {
+        std::vector<fs::path> subdirs;
+        bool hasAudio = false;
+        for (const auto& e : fs::directory_iterator(dir, ec)) {
+            if (e.is_directory(ec) && utf8(e.path().filename()) != "__MACOSX") subdirs.push_back(e.path());
+            else if (isAudioFile(e.path()) || e.path().extension() == ".palco") hasAudio = true;
+        }
+        if (hasAudio || subdirs.size() != 1) break;
+        dir = subdirs.front();
+    }
+    return dir;
+}
+
+std::string trimSpaces(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    size_t k = 0;
+    while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
+    return s.substr(k);
+}
+
+}  // namespace
+
+void splitTitleArtist(const std::string& text, std::string& title, std::string& artist) {
+    static const std::regex onlyKey(R"(^([Tt]om\s*)?[A-G][#b]?m?$)");
+    const std::string clean = cleanTitle(text);
+    title = clean;
+    artist.clear();
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+        const size_t d = clean.find(" - ", at);
+        parts.push_back(trimSpaces(clean.substr(at, d == std::string::npos ? std::string::npos : d - at)));
+        if (d == std::string::npos) break;
+        at = d + 3;
+    }
+    if (parts.size() < 2) return;
+    title = parts[0];
+    for (size_t i = 1; i < parts.size(); ++i) {
+        const std::string p = trimSpaces(cleanTitle(parts[i]));
+        if (p.empty() || std::regex_match(p, onlyKey) || bpmFromText(parts[i]) > 0) continue;
+        artist = artist.empty() ? p : artist + " - " + p;
+    }
+    if (title.empty()) title = clean;
+}
+
+bool scanVs(const std::string& folder, VsInfo& out) {
+    out = VsInfo{};
+    std::error_code ec;
+    const fs::path dir = vsContentDir(pathFromUtf8(folder));
+    std::vector<fs::path> audio, palcos;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        const std::string name = utf8(e.path().filename());
+        if (name.rfind("._", 0) == 0) continue;
+        if (isAudioFile(e.path())) audio.push_back(e.path());
+        else if (e.path().extension() == ".palco") palcos.push_back(e.path());
+    }
+    if (audio.empty() && palcos.empty()) return false;
+    out.folder = utf8(dir);
+    const std::string folderName = composeAccents(utf8(dir.filename()));
+    std::string nameText = folderName;
+    // tom e BPM pelo nome da pasta (ou dos arquivos), como na importação
+    out.key = keyFromText(folderName);
+    out.bpm = bpmFromText(folderName);
+    for (size_t i = 0; i < audio.size() && (out.key < 0 || out.bpm <= 0); ++i) {
+        const std::string st = utf8(audio[i].stem());
+        if (out.key < 0) out.key = keyFromText(st);
+        if (out.bpm <= 0) out.bpm = bpmFromText(st);
+    }
+    out.stems = int(audio.size());
+    for (const auto& a : audio)
+        if (utf8(a.extension()) == ".wav" || utf8(a.extension()) == ".WAV") out.seconds = std::max(out.seconds, wavSeconds(a));
+    if (!palcos.empty()) {
+        std::error_code tec;
+        const fs::path chosen = *std::max_element(palcos.begin(), palcos.end(), [&](const fs::path& a, const fs::path& b) {
+            return fs::last_write_time(a, tec) < fs::last_write_time(b, tec);
+        });
+        out.palcoFile = utf8(chosen);
+        std::ifstream in(chosen);
+        std::string line;
+        int stemLines = 0, missing = 0;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
+            std::istringstream ss(line);
+            std::string k;
+            if (!(ss >> k)) continue;
+            if (k == "title") {
+                std::string t;
+                std::getline(ss >> std::ws, t);
+                if (!trimSpaces(t).empty()) nameText = composeAccents(trimSpaces(t));
+            } else if (k == "bpm") {
+                double b = 0;
+                if (ss >> b && b > 0) out.bpm = b;
+            } else if (k == "beats") {
+                int b = 0;
+                if (ss >> b && b > 0) out.beatsPerBar = b;
+            } else if (k == "key") {
+                std::string t;
+                ss >> t;
+                if (parseKey(t) >= 0) out.key = parseKey(t);
+            } else if (k == "stem") {
+                std::string f;
+                if (!readToken(ss, f)) continue;
+                ++stemLines;
+                if (!fs::exists(chosen.parent_path() / pathFromUtf8(f), ec)) ++missing;
+            }
+        }
+        if (stemLines == 0) out.problem = "o .palco não tem stems";
+        else if (missing > 0) out.problem = std::to_string(missing) + " arquivo(s) de áudio do .palco não estão na pasta";
+        else {
+            out.ready = true;
+            out.stems = stemLines;
+        }
+    }
+    splitTitleArtist(nameText, out.title, out.artist);
+    if (out.artist.empty() && nameText != folderName) {  // título do .palco sem artista: tenta o nome da pasta
+        std::string t2, a2;
+        splitTitleArtist(folderName, t2, a2);
+        out.artist = a2;
+    }
+    return true;
+}
+
+std::vector<VsInfo> scanLibrary(const std::string& root) {
+    std::vector<VsInfo> list;
+    std::error_code ec;
+    const fs::path dir = pathFromUtf8(resolvePath(root));
+    std::vector<fs::path> subs;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+        if (e.is_directory(ec) && utf8(e.path().filename()) != "__MACOSX" && utf8(e.path().filename()).rfind('.', 0) != 0)
+            subs.push_back(e.path());
+    for (const auto& s : subs) {
+        VsInfo v;
+        try {
+            if (scanVs(utf8(s), v)) list.push_back(std::move(v));
+        } catch (const std::exception&) {
+        }
+    }
+    std::sort(list.begin(), list.end(), [](const VsInfo& a, const VsInfo& b) { return foldForCompare(a.title) < foldForCompare(b.title); });
+    return list;
+}
+
+std::string defaultPalcoPath(const Song& song, const ImportReport& report) {
+    std::string name = song.title.empty() ? std::string("musica") : song.title;
+    for (char& ch : name)
+        if (std::strchr("\\/:*?\"<>|", ch) || static_cast<unsigned char>(ch) < 32) ch = '_';
+    return utf8(pathFromUtf8(report.folder) / pathFromUtf8(name + ".palco"));
+}
+
+bool prepareVs(const std::string& folder, double sampleRate, std::string& palcoPath, std::string& error) {
+    try {
+        ImportReport report;
+        auto song = importFolder(folder, sampleRate, error, &report);
+        if (!song) return false;
+        const fs::path dir = pathFromUtf8(report.folder);
+        std::error_code ec;
+        if (report.fromPalcoFile) {
+            for (const auto& e : fs::directory_iterator(dir, ec))
+                if (e.is_regular_file(ec) && e.path().extension() == ".palco") palcoPath = utf8(e.path());
+            return true;
+        }
+        palcoPath = defaultPalcoPath(*song, report);
+        if (!writeSongFile(*song, report, palcoPath, error)) return false;
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+}
+
+std::string toSetlistPath(const std::string& source, const std::string& libraryRoot) {
+    if (libraryRoot.empty() || source.empty() || source == "demo" || source.rfind("lib:", 0) == 0) return source;
+    try {
+        const fs::path src = pathFromUtf8(source).lexically_normal(), root = pathFromUtf8(libraryRoot).lexically_normal();
+        std::vector<fs::path> a, b;
+        for (const auto& p : src)
+            if (!p.empty() && utf8(p) != "\\" && utf8(p) != "/") a.push_back(p);
+        for (const auto& p : root)
+            if (!p.empty() && utf8(p) != "\\" && utf8(p) != "/") b.push_back(p);
+        if (b.empty() || a.size() <= b.size()) return source;
+        for (size_t i = 0; i < b.size(); ++i)
+            if (foldForCompare(utf8(a[i])) != foldForCompare(utf8(b[i]))) return source;
+        fs::path rel;
+        for (size_t i = b.size(); i < a.size(); ++i) rel /= a[i];
+        std::string r = utf8(rel);
+        std::replace(r.begin(), r.end(), '\\', '/');
+        return "lib:" + r;
+    } catch (const std::exception&) {
+        return source;
+    }
+}
+
+std::string fromSetlistPath(const std::string& stored, const std::string& libraryRoot) {
+    if (stored == "demo") return stored;
+    try {
+        std::error_code ec;
+        if (stored.rfind("lib:", 0) == 0) {
+            if (libraryRoot.empty()) return stored;
+            const fs::path p = pathFromUtf8(libraryRoot) / pathFromUtf8(stored.substr(4));
+            return resolvePath(utf8(p.lexically_normal()));
+        }
+        const std::string direct = resolvePath(stored);
+        if (fs::exists(pathFromUtf8(direct), ec) || libraryRoot.empty()) return direct;
+        // caminho antigo (outro PC, outra letra do SSD): procura a pasta do VS na biblioteca atual
+        fs::path last = pathFromUtf8(stored);
+        while (!last.empty() && last.filename().empty()) last = last.parent_path();
+        if (last.extension() == ".palco") last = last.parent_path();  // .palco: procura a pasta dele
+        if (!last.has_filename()) return direct;
+        const std::string inLib = resolvePath(utf8(pathFromUtf8(libraryRoot) / last.filename()));
+        if (fs::exists(pathFromUtf8(inLib), ec)) return inLib;
+        return direct;
+    } catch (const std::exception&) {
+        return stored;
     }
 }
 

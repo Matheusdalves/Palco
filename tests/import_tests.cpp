@@ -668,8 +668,113 @@ static void test_logic_export_with_tempo_marker() {
     }
     { std::error_code ec; fs::remove_all(base, ec); }
 }
+// Lista de arquivos com tamanho e data: para ver que a varredura não grava nada.
+static std::vector<std::string> snapshot(const fs::path& base) {
+    std::vector<std::string> v;
+    for (const auto& e : fs::recursive_directory_iterator(base)) {
+        std::error_code ec;
+        const auto t = fs::last_write_time(e.path(), ec).time_since_epoch().count();
+        const auto u = e.path().u8string();
+        v.push_back(std::string(u.begin(), u.end()) + "|" + (e.is_regular_file() ? std::to_string(e.file_size()) : "d") + "|" +
+                    std::to_string(t));
+    }
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+static void test_library_scan() {
+    const fs::path base = fs::temp_directory_path() / "palco_library_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    const double sr = 48000;
+    std::vector<float> tone(size_t(sr * 6), 0.05f);
+    // 1) VS já importado (.palco válido)
+    const fs::path a = base / fs::u8path("Água Viva [D] 90bpm");
+    fs::create_directories(a);
+    writeWav(a / "Bateria.wav", tone, sr);
+    writeWav(a / "Click.wav", tone, sr);
+    {
+        std::ofstream p(a / "Água Viva.palco");
+        p << "title Água Viva\nbpm 90\nbeats 3\nkey D\nsection Intro 1 2\nstem Bateria.wav band\nstem Click.wav click\n";
+    }
+    // 2) VS novo com artista no nome, 3) VS novo com tom e BPM separados por " - "
+    makeVsFolder(base, "Rio de Graça - Banda Exemplo [E] 72bpm", true);  // pasta dentro de pasta (zip)
+    const fs::path c = base / fs::u8path("Canção Nova - G - 120 BPM");
+    fs::create_directories(c);
+    writeWav(c / "Guia.wav", tone, sr);
+    fs::create_directories(base / "__MACOSX");  // lixo de zip: ignorado
+
+    const auto before = snapshot(base);
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<VsInfo> lib = scanLibrary(base.u8string());
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(snapshot(base) == before);  // nada gravado
+    CHECK(ms < 2000);
+    CHECK(lib.size() == 3);
+    auto find = [&](const char* t) -> const VsInfo* {
+        for (const auto& v : lib)
+            if (v.title == t) return &v;
+        return nullptr;
+    };
+    const VsInfo* va = find("Água Viva");
+    const VsInfo* vb = find("Rio de Graça");
+    const VsInfo* vc = find("Canção Nova");
+    CHECK(va && vb && vc);
+    if (va) {
+        CHECK(va->ready);
+        CHECK(va->key == 2 && va->bpm == 90 && va->beatsPerBar == 3 && va->stems == 2);
+        CHECK(std::fabs(va->seconds - 6.0) < 0.01);
+    }
+    if (vb) {
+        CHECK(!vb->ready && vb->palcoFile.empty());
+        CHECK(vb->artist == "Banda Exemplo");
+        CHECK(vb->key == 4 && vb->bpm == 72 && vb->stems == 5);
+        CHECK(std::fabs(vb->seconds - 12.0) < 0.01);
+    }
+    if (vc) {
+        CHECK(!vc->ready && vc->artist.empty() && vc->key == 7 && vc->bpm == 120);
+        // preparar: importa e grava o .palco; na próxima varredura está "Pronto"
+        std::string palcoPath, err;
+        CHECK(prepareVs(vc->folder, sr, palcoPath, err));
+        CHECK(fs::exists(fs::u8path(palcoPath)));
+        VsInfo again;
+        CHECK(scanVs(vc->folder, again) && again.ready && again.title == "Canção Nova");
+    }
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
+
+static void test_setlist_paths_portable() {
+    const fs::path base = fs::temp_directory_path() / "palco_portable_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    const fs::path lib1 = base / "SSD_E" / "VS", lib2 = base / "SSD_F" / "Meus VS";
+    const std::string song = "Estações - C - 76 BPM";
+    fs::create_directories(lib1 / fs::u8path(song));
+    fs::create_directories(lib2 / fs::u8path(song));
+    const std::string abs1 = (lib1 / fs::u8path(song)).u8string();
+    // dentro da biblioteca: relativo; fora: absoluto
+    const std::string stored = toSetlistPath(abs1, lib1.u8string());
+    CHECK(stored == "lib:" + song);
+    CHECK(toSetlistPath((base / "outra").u8string(), lib1.u8string()) == (base / "outra").u8string());
+    CHECK(toSetlistPath("demo", lib1.u8string()) == "demo");
+    // outra letra / outro PC: a mesma música é achada na biblioteca nova
+    const std::string back = fromSetlistPath(stored, lib2.u8string());
+    CHECK(fs::equivalent(fs::u8path(back), lib2 / fs::u8path(song)));
+    // setlist antiga com caminho absoluto que não existe mais: procura pelo nome na biblioteca
+    fs::remove_all(lib1);
+    const std::string back2 = fromSetlistPath(abs1, lib2.u8string());
+    CHECK(fs::exists(fs::u8path(back2)) && fs::equivalent(fs::u8path(back2), lib2 / fs::u8path(song)));
+    // biblioteca ausente (SSD desconectado): devolve um caminho que não existe, sem exceção
+    const std::string gone = fromSetlistPath(stored, (base / "Z_desconectado").u8string());
+    CHECK(!fs::exists(fs::u8path(gone)));
+    CHECK(scanLibrary((base / "Z_desconectado").u8string()).empty());
+    std::string err;
+    CHECK(!openSong(gone, 48000, err));
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
+        {"biblioteca: varredura leve, estados, preparar", test_library_scan},
+        {"setlist portátil: caminho relativo à biblioteca", test_setlist_paths_portable},
         {"reconhece stems pelo nome", test_classify_names},
         {"tom e BPM pelo nome", test_key_and_bpm_from_names},
         {"BPM, início e compasso pelo click", test_analyze_click},
