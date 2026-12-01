@@ -125,6 +125,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     if (const char* v = std::getenv("PALCO_TESTE_RESPOSTA")) testAnswer_ = v;  // teste: respostas às perguntas (s/n/c, r/d/a)  // teste: abre o editor e faz uma mudança
     ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
     reloadProfiles();
+    reloadCatalog();
     refreshDevices();
     loadSettings();
     std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
@@ -147,6 +148,10 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
         addSource("demo", 120, 9, Transition{TransitionMode::AutoAdvance, 2, 0}, err);
     }
     openAudio();
+    if (const char* v = std::getenv("PALCO_ABRIR")) {  // capturas: catálogo ou caixa de saídas da interface ativa
+        if (std::string(v) == "catalogo") catOpen_ = true;
+        if (std::string(v) == "saidas" && activeProfile_ >= 0) openOutputsBox(activeProfile_);
+    }
     refreshMidiPorts();
 }
 
@@ -1036,7 +1041,7 @@ void TesterApp::loadSettings() {
                 if (devices_[i].name == name) deviceIdx_ = int(i);
         }
     }
-    outputs_ = std::clamp(outputs_, 1, 32);
+    outputs_ = std::clamp(outputs_, 1, 64);
     bufferIdx_ = std::clamp(bufferIdx_, 0, 4);
     // Cada música é procurada primeiro na biblioteca atual ("lib:…", ou pelo nome da pasta).
     // Se não estiver disponível (SSD desconectado), fica guardada e volta quando a pasta aparecer.
@@ -4639,6 +4644,8 @@ void TesterApp::drawGuards() {
     }
     drawRouteWizard();
     drawMakeProfile();
+    drawCatalog();
+    drawOutputsBox();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(3);
 }
@@ -6657,6 +6664,418 @@ void TesterApp::drawPad() {
     ImGui::PopFont();
 }
 
+namespace {
+// Ilustração vetorial genérica por formato (sem foto nem logo de fabricante):
+// interface de mesa, interface de rack 1U, mesa digital (faders e tela) e mesa analógica com USB.
+void drawDeviceArt(ImDrawList* dl, ImVec2 ia, ImVec2 ib, const std::string& kind, int nPorts, int channels, ImU32 led, float dim) {
+    const float S = ui();
+    const ImVec2 c = (ia + ib) * 0.5f;
+    const float W = ib.x - ia.x, H = ib.y - ia.y;
+    auto jack = [&](ImVec2 p, float r) {
+        dl->AddCircleFilled(p, r, col(darken(kBg, 0.2f), dim));
+        dl->AddCircle(p, r, col(lighten(kMuted, 0.1f), 0.8f * dim), 0, 1.3f * S);
+        dl->AddCircleFilled(p, r * 0.34f, col(kMuted, dim));
+    };
+    if (kind == "rack") {  // 1U: caixa larga e baixa, com orelhas de rack
+        const float bw = std::min(W - 16 * S, 172 * S), bh = 26 * S;
+        const ImVec2 ba = c - ImVec2(bw / 2, bh / 2), bb = c + ImVec2(bw / 2, bh / 2);
+        dl->AddRectFilled(ImVec2(ba.x - 7 * S, ba.y), ImVec2(ba.x, bb.y), col(kFieldLine, dim), 2 * S);
+        dl->AddRectFilled(ImVec2(bb.x, ba.y), ImVec2(bb.x + 7 * S, bb.y), col(kFieldLine, dim), 2 * S);
+        gradRect(dl, ba, bb, alpha(lighten(kSurf, 0.10f), dim), alpha(kSurf2, dim), 3 * S);
+        dl->AddRect(ba, bb, col(kFieldLine, dim), 3 * S);
+        dl->AddCircleFilled(ImVec2(ba.x + 9 * S, c.y), 3 * S, led);
+        const int shown = std::min(nPorts * 2, 12);
+        const float step = (bw - 30 * S) / float(std::max(1, shown));
+        for (int q = 0; q < shown; ++q) jack(ImVec2(ba.x + 22 * S + step * (float(q) + 0.5f), c.y), std::min(5.0f * S, step * 0.38f));
+        return;
+    }
+    if (kind == "mesa" || kind == "mesa_analogica") {
+        const bool digital = kind == "mesa";
+        const float bw = std::min(W, 160 * S), bh = std::min(H, 56 * S);
+        const ImVec2 ba = c - ImVec2(bw / 2, bh / 2), bb = c + ImVec2(bw / 2, bh / 2);
+        gradRect(dl, ba, bb, alpha(lighten(kSurf, 0.10f), dim), alpha(kSurf2, dim), 6 * S);
+        dl->AddRect(ba, bb, col(kFieldLine, dim), 6 * S);
+        const float faderArea = digital ? bw * 0.62f : bw - 16 * S;
+        const int nf = digital ? 6 : 8;
+        const float fs = (faderArea - 12 * S) / float(nf);
+        const float top = digital ? ba.y + 10 * S : ba.y + 22 * S, bot = bb.y - 8 * S;
+        for (int q = 0; q < nf; ++q) {
+            const float x = ba.x + 10 * S + fs * (float(q) + 0.5f);
+            if (!digital) {  // botões (knobs) em cima dos faders
+                dl->AddCircleFilled(ImVec2(x, ba.y + 11 * S), 3.4f * S, col(darken(kBg, 0.1f), dim));
+                dl->AddCircle(ImVec2(x, ba.y + 11 * S), 3.4f * S, col(kMuted, 0.7f * dim), 0, 1.1f * S);
+            }
+            dl->AddLine(ImVec2(x, top), ImVec2(x, bot), col(darken(kBg, 0.2f), dim), 2.2f * S);
+            const float cy = top + (bot - top) * (0.25f + 0.5f * float((q * 37) % 7) / 7.0f);
+            dl->AddRectFilled(ImVec2(x - 4 * S, cy - 2.5f * S), ImVec2(x + 4 * S, cy + 2.5f * S), col(lighten(kMuted, 0.3f), dim), 1.2f * S);
+        }
+        if (digital) {  // tela
+            const ImVec2 sa(ba.x + faderArea + 2 * S, ba.y + 9 * S), sb(bb.x - 9 * S, ba.y + bh * 0.55f);
+            dl->AddRectFilled(sa, sb, col(darken(kBg, 0.3f), dim), 3 * S);
+            dl->AddRect(sa, sb, col(alpha(kAccent, 0.35f), dim), 3 * S);
+            for (int q = 0; q < 3; ++q)
+                dl->AddLine(ImVec2(sa.x + 4 * S, sa.y + (5.0f + 5.0f * float(q)) * S), ImVec2(sb.x - (6.0f + 6.0f * float(q)) * S, sa.y + (5.0f + 5.0f * float(q)) * S),
+                            col(kAccent, 0.45f * dim), 1.4f * S);
+        }
+        dl->AddCircleFilled(ImVec2(bb.x - 10 * S, bb.y - 9 * S), 3 * S, led);
+        char usb[24];
+        std::snprintf(usb, sizeof usb, "USB %d", channels);
+        ImGui::PushFont(F(uiFonts().label));
+        const ImVec2 ts = ImGui::CalcTextSize(usb);
+        if (digital) dl->AddText(ImVec2(bb.x - 9 * S - ts.x - 10 * S, bb.y - 9 * S - ts.y / 2), col(kMuted, dim), usb);
+        ImGui::PopFont();
+        return;
+    }
+    // interface de mesa (pequena): caixa com as portas na frente
+    const int shown = std::min(nPorts, 7);
+    const float bw = std::min(150 * S, 34 * S + float(shown) * 18 * S), bh = 38 * S;
+    const ImVec2 ba = c - ImVec2(bw / 2, bh / 2), bb = c + ImVec2(bw / 2, bh / 2);
+    gradRect(dl, ba, bb, alpha(lighten(kSurf, 0.10f), dim), alpha(kSurf2, dim), 6 * S);
+    dl->AddRect(ba, bb, col(kFieldLine, dim), 6 * S);
+    dl->AddCircleFilled(ImVec2(ba.x + 12 * S, c.y), 3.5f * S, led);
+    for (int q = 0; q < shown; ++q) jack(ImVec2(ba.x + 30 * S + float(q) * 18 * S, c.y), 6.5f * S);
+}
+}  // namespace
+
+void TesterApp::reloadCatalog() {
+    // perfis\catalogo.txt: fácil de ampliar; criado com o catálogo padrão se não existir
+    std::error_code ec;
+    const fs::path f = fs::u8path(profilesDir()) / "catalogo.txt";
+    if (!fs::exists(f, ec)) {
+        fs::create_directories(f.parent_path(), ec);
+        std::ofstream o(f, std::ios::binary);
+        o << palco::defaultCatalogText();
+    }
+    std::ifstream in(f, std::ios::binary);
+    std::stringstream buf;
+    buf << in.rdbuf();
+    catalog_ = palco::parseCatalog(buf.str());
+    if (catalog_.empty()) catalog_ = palco::parseCatalog(palco::defaultCatalogText());
+}
+
+void TesterApp::chooseCatalog(int ci) {
+    if (ci < 0 || ci >= int(catalog_.size())) return;
+    const palco::CatalogEntry& e = catalog_[size_t(ci)];
+    int dev = -1;
+    for (int k = 0; k < int(devices_.size()) && dev < 0; ++k)
+        if (palco::profileMatches(e.profile, devices_[size_t(k)].hwId, devices_[size_t(k)].name)) dev = k;
+    // já existe? (mesmo nome, ou o perfil que já reconhece essa interface conectada)
+    std::string name;
+    for (const auto& p : profiles_)
+        if (p.name == e.profile.name) name = p.name;
+    if (name.empty() && dev >= 0) {
+        const int pi = profileForDevice(dev);
+        if (pi >= 0) name = profiles_[size_t(pi)].name;
+    }
+    if (name.empty()) {
+        palco::InterfaceProfile p = e.profile;
+        std::string err;
+        const auto file = (fs::u8path(profilesDir()) / fs::u8path(palco::profileFileName(p.name))).u8string();
+        if (!palco::saveProfile(std::string(file.begin(), file.end()), p, err)) {
+            message_ += "Perfil: " + err + "\n";
+            return;
+        }
+        reloadProfiles();
+        name = p.name;
+    }
+    if (dev >= 0) {
+        const int pi = profileForDevice(dev);
+        if (pi < 0 || profiles_[size_t(pi)].name != name || !deviceOpen_ || deviceLost_ || openKey_ != devices_[size_t(dev)].key) openProfileDevice(dev);
+    }
+    for (int q = 0; q < int(profiles_.size()); ++q)
+        if (profiles_[size_t(q)].name == name) openOutputsBox(q);
+}
+
+void TesterApp::drawCatalog() {
+    if (!catOpen_) return;
+    const float S = ui();
+    if (!ImGui::IsPopupOpen("##catalogo")) ImGui::OpenPopup("##catalogo");
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x - 80 * S, 1000 * S), std::min(vp->WorkSize.y - 80 * S, 660 * S)));
+    if (!ImGui::BeginPopupModal("##catalogo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize)) return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted(catOther_ ? "Outro dispositivo" : "Adicionar interface ou mesa");
+    ImGui::PopFont();
+    ImGui::SameLine(0, 0);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 120 * S);
+    if (button("Fechar", BtnSecondary, ImVec2(120 * S, 32 * S))) {
+        catOpen_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    if (catOther_) {  // lista crua do Windows + "Criar perfil"
+        ImGui::TextColored(kMuted, "Dispositivos de áudio que o Windows mostra agora. Ao escolher, o Palco cria o perfil com um bip por canal.");
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        for (int k = 0; k < int(devices_.size()); ++k) {
+            const Device& d = devices_[size_t(k)];
+            const bool has = profileForDevice(k) >= 0;
+            char lab[360];
+            std::snprintf(lab, sizeof lab, "%s  ·  %u canais%s##d%d", d.name.c_str(), d.maxChannels, has ? "  ·  já na lista" : "", k);
+            if (ImGui::Selectable(lab, false, 0, ImVec2(0, 32 * S))) {
+                catOpen_ = false;
+                ImGui::CloseCurrentPopup();
+                addDevice(k);
+            }
+        }
+        if (devices_.empty()) ImGui::TextColored(kMuted, "Nenhum dispositivo encontrado.");
+        ImGui::Dummy(ImVec2(0, 6 * S));
+        if (button("Voltar ao catálogo", BtnSecondary, ImVec2(0, 34 * S))) catOther_ = false;
+        ImGui::EndPopup();
+        return;
+    }
+    textField("##catbusca", "Buscar (ex.: Scarlett, X32, Yamaha)", catSearch_, sizeof catSearch_, 360 * S);
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    // conectados agora primeiro
+    std::string q = catSearch_;
+    for (char& ch : q) ch = char(std::tolower((unsigned char)ch));
+    std::vector<std::pair<int, int>> order;  // (conectada, índice)
+    for (int i = 0; i < int(catalog_.size()); ++i) {
+        std::string nm = catalog_[size_t(i)].profile.name;
+        for (char& ch : nm) ch = char(std::tolower((unsigned char)ch));
+        if (!q.empty() && nm.find(q) == std::string::npos) continue;
+        int dev = -1;
+        for (int k = 0; k < int(devices_.size()) && dev < 0; ++k)
+            if (palco::profileMatches(catalog_[size_t(i)].profile, devices_[size_t(k)].hwId, devices_[size_t(k)].name)) dev = k;
+        order.push_back({dev, i});
+    }
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return (a.first >= 0) > (b.first >= 0); });
+    ImGui::BeginChild("catgrid", ImVec2(0, 0), ImGuiChildFlags_None);
+    dl = ImGui::GetWindowDrawList();
+    const ImVec2 cs(180 * S, 150 * S);
+    const float gap = 14 * S;
+    const int perRow = std::max(1, int((ImGui::GetContentRegionAvail().x + gap) / (cs.x + gap)));
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const int n = int(order.size()) + 1;
+    int pick = -1;
+    for (int s = 0; s < n; ++s) {
+        const ImVec2 p0 = origin + ImVec2(float(s % perRow) * (cs.x + gap), float(s / perRow) * (cs.y + gap));
+        const ImVec2 p1 = p0 + cs;
+        ImGui::SetCursorScreenPos(p0);
+        ImGui::PushID(s);
+        const bool clicked = ImGui::InvisibleButton("c", cs);
+        const bool hov = ImGui::IsItemHovered();
+        const float a = anim(ImGui::GetItemID(), hov);
+        if (s == n - 1) {  // "Outro dispositivo…"
+            dl->AddRectFilled(p0, p1, col(mix(kSurf2, kSurf, a)), 10 * S);
+            dashedRect(dl, p0, p1, 10 * S, col(mix(kDash, kFieldLine, a)), 1.2f * S);
+            textCentered(dl, uiFonts().mid, ImVec2((p0.x + p1.x) / 2, (p0.y + p1.y) / 2 - 8 * S), mix(kMuted, kText, a), "Outro dispositivo…");
+            textCentered(dl, uiFonts().label, ImVec2((p0.x + p1.x) / 2, (p0.y + p1.y) / 2 + 14 * S), kMuted, "lista do Windows");
+            if (clicked) catOther_ = true;
+            ImGui::PopID();
+            continue;
+        }
+        const auto& e = catalog_[size_t(order[size_t(s)].second)];
+        const bool conn = order[size_t(s)].first >= 0;
+        dl->AddRectFilled(p0, p1, col(mix(kPanelV29, kSurf, 0.35f + 0.4f * a)), 10 * S);
+        dl->AddRect(p0, p1, col(conn ? alpha(kAccent, 0.7f) : mix(kLine, kFieldLine, a)), 10 * S, 0, conn ? 1.6f * S : 1.0f * S);
+        drawDeviceArt(dl, p0 + ImVec2(10 * S, 10 * S), ImVec2(p1.x - 10 * S, p0.y + 76 * S), e.profile.kind, int(e.profile.ports.size()),
+                      e.profile.channels, col(conn ? kAccent : kMuted), 1.0f);
+        ImGui::PushFont(F(uiFonts().mid));
+        const std::string nm = ellipsize(uiFonts().mid, e.profile.name, cs.x - 20 * S);
+        dl->AddText(ImVec2(p0.x + 10 * S, p0.y + 84 * S), col(kText), nm.c_str());
+        ImGui::PopFont();
+        ImGui::PushFont(F(uiFonts().label));
+        char info[64];
+        if (e.mixer()) std::snprintf(info, sizeof info, "Mesa · %d canais USB", e.profile.channels);
+        else std::snprintf(info, sizeof info, "Interface · %d saídas", e.profile.channels);
+        dl->AddText(ImVec2(p0.x + 10 * S, p0.y + 106 * S), col(lighten(kMuted, 0.1f)), info);
+        if (conn) {
+            dl->AddCircleFilled(ImVec2(p0.x + 14 * S, p0.y + 132 * S), 3.5f * S, col(kAccent));
+            dl->AddText(ImVec2(p0.x + 22 * S, p0.y + 125 * S), col(kAccent), "conectada");
+        } else if (e.verified) {
+            dl->AddText(ImVec2(p0.x + 10 * S, p0.y + 125 * S), col(kMuted), "mapa medido");
+        }
+        ImGui::PopFont();
+        if (hov) ImGui::SetTooltip("%s\n%s", e.profile.name.c_str(), e.note.empty() ? "" : e.note.c_str());
+        if (clicked) pick = order[size_t(s)].second;
+        ImGui::PopID();
+    }
+    const int rows = (n + perRow - 1) / perRow;
+    ImGui::SetCursorScreenPos(origin + ImVec2(0, float(rows) * (cs.y + gap)));
+    ImGui::Dummy(ImVec2(0, 0));
+    ImGui::EndChild();
+    if (pick >= 0) {
+        catOpen_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+    if (pick >= 0) chooseCatalog(pick);
+}
+
+void TesterApp::openOutputsBox(int pi) {
+    if (pi < 0 || pi >= int(profiles_.size())) return;
+    const auto& p = profiles_[size_t(pi)];
+    const auto outs = palco::physicalOutputs(p);
+    std::vector<palco::BusRoute> r(static_cast<size_t>(palco::kNumBuses));
+    for (int b = 0; b < palco::kNumBuses; ++b) r[size_t(b)] = {b >= palco::BusDrums ? 3 : 2, 0, 1};
+    if (pi == activeProfile_) {
+        for (int b = 0; b < palco::kNumBuses; ++b) r[size_t(b)] = {routes_[b].mode, routes_[b].a, routes_[b].b};
+    } else {
+        for (const auto& pr : p.routes)
+            for (int b = 0; b < palco::kNumBuses; ++b)
+                if (pr.bus == kBusKeys[b]) r[size_t(b)] = {pr.mode, pr.a, pr.b};
+    }
+    boxAssign_ = palco::assignFromRoutes(outs, r);
+    boxUsed_.assign(outs.size(), true);
+    for (size_t i = 0; i < outs.size(); ++i) boxUsed_[i] = !p.isUnused(outs[i].channel);
+    boxProf_ = pi;
+    boxAskLeak_ = false;
+    openBox_ = true;
+    routeWizard_ = false;  // a caixa substitui o assistente de rotas
+}
+
+void TesterApp::drawOutputsBox() {
+    if (boxProf_ < 0) return;
+    if (boxProf_ >= int(profiles_.size())) {
+        boxProf_ = -1;
+        return;
+    }
+    const float S = ui();
+    if (openBox_ && !ImGui::IsPopupOpen("##saidasbox")) ImGui::OpenPopup("##saidasbox");
+    openBox_ = false;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(760 * S, 0));
+    if (!ImGui::BeginPopupModal("##saidasbox", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    palco::InterfaceProfile& p = profiles_[size_t(boxProf_)];
+    const auto outs = palco::physicalOutputs(p);
+    if (boxAssign_.size() != outs.size()) boxAssign_.resize(outs.size(), 0);
+    if (boxUsed_.size() != outs.size()) boxUsed_.resize(outs.size(), true);
+    auto close = [&] {
+        boxProf_ = -1;
+        ImGui::CloseCurrentPopup();
+    };
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::Text("Saídas da %s", p.name.c_str());
+    ImGui::PopFont();
+    ImGui::TextColored(kMuted, "Marque as saídas que você vai usar e escolha o que vai em cada uma. Confira depois com os bips (Teste).");
+    for (int k = 0; k < int(devices_.size()); ++k)
+        if (palco::profileMatches(p, devices_[size_t(k)].hwId, devices_[size_t(k)].name) && int(devices_[size_t(k)].maxChannels) < p.channels)
+            ImGui::TextColored(kAmber, "O Windows só mostra %u canais; para usar todos pode ser necessário ASIO.", devices_[size_t(k)].maxChannels);
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    static const char* kShort[] = {"Banda", "Click", "Guia", "Pad", "Bateria", "Percussão", "Baixo", "Guitarras", "Teclas", "Vozes"};
+    const float rowH = 40 * S;
+    ImGui::BeginChild("rows", ImVec2(0, std::min(float(outs.size()) * rowH + 8 * S, 440 * S)), ImGuiChildFlags_None);
+    for (size_t i = 0; i < outs.size(); ++i) {
+        ImGui::PushID(int(i));
+        const ImVec2 rp = ImGui::GetCursorScreenPos();
+        bool used = boxUsed_[i];
+        ImGui::SetCursorScreenPos(rp + ImVec2(0, 8 * S));
+        if (ImGui::Checkbox("##usar", &used)) {
+            boxUsed_[i] = used;
+            if (!used) boxAssign_[i] = 0;  // desmarcada: sem sinal
+            boxAskLeak_ = false;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Usar esta saída");
+        ImGui::SetCursorScreenPos(rp + ImVec2(34 * S, 10 * S));
+        ImGui::TextColored(used ? kText : kMuted, "%s", outs[i].label.c_str());
+        ImGui::SetCursorScreenPos(rp + ImVec2(200 * S, 12 * S));
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(lighten(kMuted, 0.15f), "canal %d", outs[i].channel + 1);
+        ImGui::PopFont();
+        // "o que vai aqui"
+        std::string what;
+        for (int b = 0; b < palco::kNumBuses; ++b)
+            if (boxAssign_[i] & (1u << b)) what += (what.empty() ? "" : " + ") + std::string(kShort[b]);
+        if (what.empty()) what = used ? "nada" : "sem uso";
+        ImGui::SetCursorScreenPos(rp + ImVec2(270 * S, 3 * S));
+        ImGui::BeginDisabled(!used);
+        if (button(what.c_str(), BtnSecondary, ImVec2(260 * S, 32 * S), "O que vai aqui (pode marcar mais de uma parte)")) ImGui::OpenPopup("##oque");
+        ImGui::EndDisabled();
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+        if (ImGui::BeginPopup("##oque")) {
+            if (ImGui::Selectable("nada", boxAssign_[i] == 0)) {
+                boxAssign_[i] = 0;
+                boxAskLeak_ = false;
+            }
+            ImGui::Separator();
+            for (int b = 0; b < palco::kNumBuses; ++b) {
+                if (b == palco::BusDrums) ImGui::Separator();
+                const bool on = (boxAssign_[i] & (1u << b)) != 0;
+                if (ImGui::Selectable(kShort[b], on, ImGuiSelectableFlags_DontClosePopups)) {
+                    boxAssign_[i] ^= 1u << b;
+                    boxAskLeak_ = false;
+                }
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleColor();
+        // atalho "par estéreo": a próxima saída recebe o mesmo (esta = Esq, a próxima = Dir)
+        bool paired = false;  // alguma parte desta saída já está em outra (já é estéreo)
+        for (size_t k = 0; k < outs.size(); ++k)
+            if (k != i && (boxAssign_[k] & boxAssign_[i])) paired = true;
+        if (i + 1 < outs.size() && used && boxAssign_[i] != 0 && boxAssign_[i + 1] == 0 && !paired) {
+            ImGui::SetCursorScreenPos(rp + ImVec2(542 * S, 3 * S));
+            if (button("par estéreo", BtnSecondary, ImVec2(130 * S, 32 * S), "Faz desta saída e da próxima um par estéreo (esta = esquerda)")) {
+                boxAssign_[i + 1] = boxAssign_[i];
+                boxUsed_[i + 1] = true;
+                boxAskLeak_ = false;
+            }
+        }
+        ImGui::SetCursorScreenPos(rp + ImVec2(0, rowH));
+        ImGui::Dummy(ImVec2(0, 0));
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    // validação
+    std::vector<uint32_t> eff = boxAssign_;
+    for (size_t i = 0; i < eff.size(); ++i)
+        if (!boxUsed_[i]) eff[i] = 0;
+    std::vector<palco::BusRoute> r;
+    std::string err;
+    const bool ok = palco::routesFromAssign(outs, eff, palco::kNumBuses, palco::BusDrums, r, err, kShort);
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::TextColored(kMuted, "Os grupos (Bateria, Baixo…) seguem a Banda, a não ser que você escolha uma saída para eles.");
+    bool leak = false;
+    if (!ok) {
+        ImGui::TextColored(kRed, "%s", err.c_str());
+    } else {
+        std::string missing;
+        for (int b : {int(palco::BusBand), int(palco::BusClick), int(palco::BusGuide), int(palco::BusPad)})
+            if (r[size_t(b)].mode == 2) missing += (missing.empty() ? "" : ", ") + std::string(kShort[b]);
+        if (!missing.empty()) ImGui::TextColored(kAmber, "Sem saída: %s.", missing.c_str());
+        const uint32_t cue = (1u << palco::BusClick) | (1u << palco::BusGuide);
+        uint32_t music = 0;
+        for (int b = 0; b < palco::kNumBuses; ++b)
+            if (palco::isMusicBus(b)) music |= 1u << b;
+        for (uint32_t m : eff) leak |= (m & cue) && (m & music);
+        if (leak) ImGui::TextColored(kRed, boxAskLeak_ ? "Click ou guia na mesma saída da Banda: vai para o PA. Clique em Salvar de novo para confirmar."
+                                                       : "Atenção: click ou guia na mesma saída da Banda (vai para o PA).");
+    }
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::BeginDisabled(!ok);
+    if (button(leak && boxAskLeak_ ? "Salvar mesmo assim" : "Salvar", leak && boxAskLeak_ ? BtnDanger : BtnPrimary, ImVec2(180 * S, 36 * S))) {
+        if (leak && !boxAskLeak_) {
+            boxAskLeak_ = true;
+        } else {
+            p.unused.clear();
+            for (size_t i = 0; i < outs.size(); ++i)
+                if (!boxUsed_[i]) p.unused.push_back(outs[i].channel);
+            p.routes.clear();
+            for (int b = 0; b < palco::kNumBuses; ++b) p.routes.push_back({kBusKeys[b], r[size_t(b)].mode, r[size_t(b)].a, r[size_t(b)].b});
+            std::string serr;
+            if (!palco::saveProfile(profileFiles_[size_t(boxProf_)], p, serr)) message_ += "Perfil: " + serr + "\n";
+            if (boxProf_ == activeProfile_) {  // a interface em uso: vale na hora (as mesmas rotas do Endereçamento)
+                for (int b = 0; b < palco::kNumBuses; ++b) routes_[b] = Route{r[size_t(b)].mode, r[size_t(b)].a, r[size_t(b)].b};
+                applyRoutes();
+                routesSaved_ = true;
+                savedRoutesOutputs_ = outputs_;
+                for (int b = 0; b < palco::kNumBuses; ++b) {
+                    savedRoutes_[b] = routes_[b];
+                    savedHas_[b] = true;
+                }
+                saveSettings();
+            }
+            close();
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 8 * S);
+    if (button("Cancelar", BtnSecondary, ImVec2(130 * S, 36 * S))) close();
+    ImGui::EndPopup();
+}
+
 // ---------- Devices: interfaces de áudio (cartões), endereçamento e teste ----------
 // Estrutura pronta para outras seções no futuro (letra, iluminação, outros computadores).
 
@@ -6835,31 +7254,11 @@ void TesterApp::drawInterfaces() {
             dl->AddLine(c - ImVec2(14 * S, 0), c + ImVec2(14 * S, 0), pc, 2.5f * S);
             dl->AddLine(c - ImVec2(0, 14 * S), c + ImVec2(0, 14 * S), pc, 2.5f * S);
             if (hov) ImGui::SetTooltip("Adicionar interface");
-            if (clicked) ImGui::OpenPopup("##adddev");
-            placePopup(p0, p1, ImVec2(420 * S, 60 * S + 40 * S * float(devices_.size())));
-            ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * S);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * S, 10 * S));
-            ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
-            ImGui::PushStyleColor(ImGuiCol_Border, kFieldLine);
-            if (ImGui::BeginPopup("##adddev")) {
-                ImGui::PushFont(F(uiFonts().label));
-                ImGui::TextColored(kMuted, "Dispositivos de áudio detectados");
-                ImGui::PopFont();
-                for (int k = 0; k < int(devices_.size()); ++k) {
-                    const Device& d = devices_[size_t(k)];
-                    const bool has = profileForDevice(k) >= 0;
-                    char lab[360];
-                    std::snprintf(lab, sizeof lab, "%s  ·  %u canais%s##d%d", d.name.c_str(), d.maxChannels, has ? "  ·  já na lista" : "", k);
-                    if (ImGui::Selectable(lab, false, 0, ImVec2(0, 30 * S))) {
-                        ImGui::CloseCurrentPopup();
-                        addDevice(k);
-                    }
-                }
-                if (devices_.empty()) ImGui::TextColored(kMuted, "Nenhum dispositivo encontrado.");
-                ImGui::EndPopup();
+            if (clicked) {
+                catOpen_ = true;
+                catOther_ = false;
+                catSearch_[0] = 0;
             }
-            ImGui::PopStyleColor(2);
-            ImGui::PopStyleVar(2);
             ImGui::PopID();
             continue;
         }
@@ -6880,20 +7279,16 @@ void TesterApp::drawInterfaces() {
             const ImVec2 c = (ia + ib) * 0.5f;
             dl->AddImageRounded((ImTextureID)(intptr_t)tex->id, c - sz * 0.5f, c + sz * 0.5f, ImVec2(0, 0), ImVec2(1, 1), col(ImVec4(1, 1, 1, connected ? 1.0f : 0.45f)), 6 * S);
         } else {
-            const ImVec2 c = (ia + ib) * 0.5f;
-            const float bw = std::min(150 * S, 34 * S + float(nPorts) * 18 * S), bh = 38 * S;
-            const ImVec2 ba = c - ImVec2(bw / 2, bh / 2), bb = c + ImVec2(bw / 2, bh / 2);
-            const float dim = connected ? 1.0f : 0.5f;
-            gradRect(dl, ba, bb, alpha(lighten(kSurf, 0.10f), dim), alpha(kSurf2, dim), 6 * S);
-            dl->AddRect(ba, bb, col(kFieldLine, dim), 6 * S);
-            dl->AddCircleFilled(ImVec2(ba.x + 12 * S, c.y), 3.5f * S, col(active ? kAccent : connected ? kMuted : kIdle));  // LED
-            const int shown = std::min(nPorts, 7);
-            for (int q = 0; q < shown; ++q) {
-                const ImVec2 jc(ba.x + 30 * S + float(q) * 18 * S, c.y);
-                dl->AddCircleFilled(jc, 6.5f * S, col(darken(kBg, 0.2f), dim));
-                dl->AddCircle(jc, 6.5f * S, col(lighten(kMuted, 0.1f), 0.8f * dim), 0, 1.4f * S);
-                dl->AddCircleFilled(jc, 2.2f * S, col(kMuted, dim));
-            }
+            drawDeviceArt(dl, ia, ib, pr ? pr->kind : "interface", nPorts, pr ? pr->channels : devChannels_,
+                          col(active ? kAccent : connected ? kMuted : kIdle), connected ? 1.0f : 0.5f);
+        }
+        // o Windows mostra menos canais do que a interface tem: aviso no canto
+        if (pr && connected && int(devices_[size_t(cd.dev)].maxChannels) < pr->channels) {
+            const ImVec2 wc(p0.x + 20 * S, p0.y + 20 * S);
+            dl->AddCircleFilled(wc, 9 * S, col(kAmber, 0.9f));
+            textCentered(dl, uiFonts().label, wc, kDarkText, "!");
+            if (hov && ImGui::IsMouseHoveringRect(wc - ImVec2(10 * S, 10 * S), wc + ImVec2(10 * S, 10 * S)))
+                ImGui::SetTooltip("O Windows só mostra %u canais; para usar todos pode ser necessário ASIO.", devices_[size_t(cd.dev)].maxChannels);
         }
         // nome, estado e canais
         ImGui::PushFont(F(uiFonts().mid));
@@ -6920,14 +7315,21 @@ void TesterApp::drawInterfaces() {
         for (int q = -1; q <= 1; ++q) dl->AddCircleFilled(ImVec2((ma.x + mb.x) / 2 + float(q) * 6 * S, (ma.y + mb.y) / 2), 1.8f * S, col(hov ? kText : kMuted));
         ImGui::PopFont();
         if (hov && !overMenu)
-            ImGui::SetTooltip(active ? "Interface em uso" : connected ? "Clique para usar esta interface" : "Desconectada: conecte o cabo USB");
+            ImGui::SetTooltip(active ? "Clique para escolher o que vai em cada saída" : connected ? "Clique para usar esta interface e escolher as saídas"
+                                                                                    : "Desconectada: clique para preparar as saídas");
         if (right || (clicked && overMenu)) menuFor = s;
-        else if (clicked && connected && !active) {
-            if (pr) openProfileDevice(cd.dev);
-            else {
-                deviceIdx_ = cd.dev;
-                openAudio();
-                saveSettings();
+        else if (clicked) {
+            if (connected && !active) {
+                if (pr) openProfileDevice(cd.dev);
+                else {
+                    deviceIdx_ = cd.dev;
+                    openAudio();
+                    saveSettings();
+                }
+            }
+            if (pr) {  // os índices dos perfis não mudam ao abrir a placa
+                for (int q = 0; q < int(profiles_.size()); ++q)
+                    if (profiles_[size_t(q)].name == pr->name) openOutputsBox(q);
             }
         }
         ImGui::PopID();
@@ -6960,6 +7362,7 @@ void TesterApp::drawInterfaces() {
             if (ImGui::Selectable("Criar perfil desta interface", false, 0, is)) startMakeProfile();
         } else {
             const bool canUse = isActive || dev >= 0;
+            if (ImGui::Selectable("Saídas físicas…", false, 0, is)) openOutputsBox(pi);
             if (ImGui::Selectable("Refazer perfil", false, canUse ? 0 : ImGuiSelectableFlags_Disabled, is)) {
                 makeActive();
                 startMakeProfile();
@@ -7052,7 +7455,7 @@ void TesterApp::drawInterfaces() {
     ImGui::PushFont(F(uiFonts().label));
     ImGui::TextColored(kMuted, "Número de saídas");
     ImGui::PopFont();
-    stepper("outs", &outputs_, 1, 32, "Quantas saídas da placa o Palco usa");
+    stepper("outs", &outputs_, 1, 64, "Quantas saídas da placa o Palco usa");
     ImGui::SetCursorScreenPos(ImVec2(row.x + 160 * S, row.y));
     ImGui::BeginGroup();
     ImGui::PushFont(F(uiFonts().label));
@@ -7666,7 +8069,7 @@ void TesterApp::drawMakeProfile() {
         if (p.ports.empty()) mkError_ = "Nenhum bip saiu: confira o volume e os cabos e tente de novo.";
         ImGui::Dummy(ImVec2(0, 2 * S));
         ImGui::TextUnformatted("Nome do perfil");
-        textField("mkname", "Ex.: Minha interface", mkName_, sizeof mkName_, 320 * S);
+        textField("##mkname", "Ex.: Minha interface", mkName_, sizeof mkName_, 320 * S);
         if (!mkError_.empty()) ImGui::TextColored(kRed, "%s", mkError_.c_str());
         ImGui::Dummy(ImVec2(0, 4 * S));
         if (button("Voltar", BtnSecondary, ImVec2(110 * S, 34 * S))) --mkStep_;
