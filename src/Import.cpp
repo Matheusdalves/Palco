@@ -367,7 +367,86 @@ std::string sectionNameFromText(const std::string& text) {
     return "";
 }
 
-std::string composeAccents(const std::string& in) {
+namespace {
+// Nome estragado por um zip lido na codificação errada: os bytes UTF-8 viraram caracteres
+// de outra tabela (CP437 nos zips, CP1252 no Windows). Ex.: "Ate╠ü" (CP437) e "AtÃ©" (CP1252).
+const unsigned short kCp437[128] = {
+    0xC7, 0xFC, 0xE9, 0xE2, 0xE4, 0xE0, 0xE5, 0xE7, 0xEA, 0xEB, 0xE8, 0xEF, 0xEE, 0xEC, 0xC4, 0xC5,
+    0xC9, 0xE6, 0xC6, 0xF4, 0xF6, 0xF2, 0xFB, 0xF9, 0xFF, 0xD6, 0xDC, 0xA2, 0xA3, 0xA5, 0x20A7, 0x192,
+    0xE1, 0xED, 0xF3, 0xFA, 0xF1, 0xD1, 0xAA, 0xBA, 0xBF, 0x2310, 0xAC, 0xBD, 0xBC, 0xA1, 0xAB, 0xBB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F, 0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x3B1, 0xDF, 0x393, 0x3C0, 0x3A3, 0x3C3, 0xB5, 0x3C4, 0x3A6, 0x398, 0x3A9, 0x3B4, 0x221E, 0x3C6, 0x3B5, 0x2229,
+    0x2261, 0xB1, 0x2265, 0x2264, 0x2320, 0x2321, 0xF7, 0x2248, 0xB0, 0x2219, 0xB7, 0x221A, 0x207F, 0xB2, 0x25A0, 0xA0,
+};
+const unsigned short kCp1252Low[32] = {  // 0x80..0x9F (0 = não existe); 0xA0..0xFF = Latin-1
+    0x20AC, 0, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0, 0x17D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0, 0x17E, 0x178,
+};
+
+bool decodeUtf8(const std::string& s, std::vector<unsigned>& cps) {
+    cps.clear();
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        int n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+        if (n < 0 || i + size_t(n) > s.size() - 1) return false;  // sequência cortada no fim
+        unsigned cp = n == 0 ? c : n == 1 ? (c & 0x1Fu) : n == 2 ? (c & 0x0Fu) : (c & 0x07u);
+        for (int k = 1; k <= n; ++k) {
+            const unsigned char d = static_cast<unsigned char>(s[i + size_t(k)]);
+            if ((d & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (d & 0x3Fu);
+        }
+        if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000)) return false;  // forma longa
+        cps.push_back(cp);
+        i += size_t(n) + 1;
+    }
+    return true;
+}
+
+// Tenta desfazer: cada caractere volta ao byte da tabela; se os bytes formam UTF-8 válido com
+// letras fora do ASCII, era isso. Senão o texto fica como está.
+std::string repairMojibake(const std::string& s) {
+    bool ascii = true;
+    for (char ch : s) ascii = ascii && static_cast<unsigned char>(ch) < 0x80;
+    if (ascii) return s;
+    std::vector<unsigned> cps, check;
+    if (!decodeUtf8(s, cps)) return s;
+    for (int table = 0; table < 2; ++table) {
+        std::string bytes;
+        bool ok = true, high = false;
+        for (unsigned cp : cps) {
+            if (cp < 0x80) {
+                bytes += char(cp);
+                continue;
+            }
+            int b = -1;
+            if (table == 0) {
+                for (int k = 0; k < 128 && b < 0; ++k)
+                    if (kCp437[k] == cp) b = 0x80 + k;
+            } else {
+                if (cp >= 0xA0 && cp <= 0xFF) b = int(cp);
+                for (int k = 0; k < 32 && b < 0; ++k)
+                    if (kCp1252Low[k] && kCp1252Low[k] == cp) b = 0x80 + k;
+            }
+            if (b < 0) { ok = false; break; }
+            bytes += char(b);
+            high = true;
+        }
+        if (!ok || !high || !decodeUtf8(bytes, check)) continue;
+        bool multi = false, sane = true;
+        for (unsigned cp : check) {
+            multi = multi || cp >= 0x80;
+            sane = sane && !(cp >= 0x80 && cp < 0xA0);  // controles C1: não é texto
+        }
+        if (multi && sane) return bytes;
+    }
+    return s;
+}
+}  // namespace
+
+std::string composeAccents(const std::string& in0) {
+    const std::string in = repairMojibake(in0);
     // Letra + acento solto (como o Mac grava nomes: NFD) -> letra acentuada (NFC).
     static const struct { char base; unsigned mark; unsigned cp; } table[] = {
         {'A',0x300,0xC0}, {'A',0x301,0xC1}, {'A',0x302,0xC2}, {'A',0x303,0xC3}, {'A',0x308,0xC4}, {'E',0x300,0xC8},

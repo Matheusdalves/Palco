@@ -771,9 +771,29 @@ static void test_setlist_paths_portable() {
     { std::error_code ec; fs::remove_all(base, ec); }
 }
 
+// Nome estragado por zip (UTF-8 lido como CP437 ou CP1252) volta a ficar certo; texto bom não muda.
+static void test_mojibake_names() {
+    const std::string ate = "At\xC3\xA9 Que o Senhor Venha";                    // "Até" (NFC)
+    CHECK(composeAccents("Ate\xE2\x95\xA0\xC3\xBC Que o Senhor Venha") == ate);   // "Ate╠ü": CP437 de "e" + acento solto
+    CHECK(composeAccents("At\xC3\x83\xC2\xA9 Que o Senhor Venha") == ate);        // "AtÃ©": CP1252 de "é"
+    CHECK(composeAccents("Ate\xCC\x81 Que o Senhor Venha") == ate);               // NFD do Mac
+    CHECK(composeAccents(ate) == ate);                                            // já certo
+    CHECK(composeAccents("A\xC3\xA7\xC3\xA3o") == "A\xC3\xA7\xC3\xA3o");          // "Ação" fica igual
+    CHECK(composeAccents("Caf\xC3\xA9 \xE2\x80\x94 Ao Vivo") == "Caf\xC3\xA9 \xE2\x80\x94 Ao Vivo");
+    // pasta com o nome estragado: a biblioteca mostra o nome certo
+    const fs::path base = fs::temp_directory_path() / "palco_mojibake_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    const fs::path dir = base / fs::u8path("Ate\xE2\x95\xA0\xC3\xBC Que o Senhor Venha - 134bpm");
+    fs::create_directories(dir);
+    writeWav(dir / "Guia.wav", std::vector<float>(4800, 0.01f), 48000);
+    VsInfo v;
+    CHECK(scanVs(dir.u8string(), v) && v.title == ate && v.bpm == 134);
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"biblioteca: varredura leve, estados, preparar", test_library_scan},
+        {"nomes estragados por zip (CP437/CP1252) e NFD", test_mojibake_names},
         {"setlist portátil: caminho relativo à biblioteca", test_setlist_paths_portable},
         {"reconhece stems pelo nome", test_classify_names},
         {"tom e BPM pelo nome", test_key_and_bpm_from_names},

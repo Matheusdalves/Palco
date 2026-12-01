@@ -131,6 +131,7 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
         const std::string where = "linha " + std::to_string(lineNo) + ": ";
         if (key == "title") {
             std::getline(ss >> std::ws, song->title);
+            song->title = composeAccents(song->title);  // nome estragado por zip ou NFD -> UTF-8 NFC
         } else if (key == "bpm") {
             ss >> song->bpm;
         } else if (key == "beats") {
