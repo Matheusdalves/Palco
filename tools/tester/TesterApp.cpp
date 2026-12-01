@@ -151,13 +151,29 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
 
 TesterApp::~TesterApp() {
     if (pickThread_.joinable()) pickThread_.join();  // janela de escolher pasta ainda aberta
-    for (auto& l : loads_) l.result.wait();  // termina carregamentos antes de sair
-    collectLoads();
-    saveSettings();
+    // Fechando: cancela importações em andamento (a guia com o modelo de voz é o que demora) e não
+    // espera; as que não terminaram ficam no config e são abertas de novo na próxima vez.
+    palco::setImportCancel(true);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+    bool abandoned = false;
+    for (auto& l : loads_)
+        if (l.result.wait_until(deadline) != std::future_status::ready) abandoned = true;
+    if (prepJob_.valid() && prepJob_.wait_until(deadline) != std::future_status::ready) abandoned = true;
+    saveSettings();  // as que não terminaram continuam no config (são abertas de novo na próxima vez)
+    if (abandoned) {
+        // uma etapa que não dá para interromper (ex.: carregar o modelo de voz) ainda está rodando:
+        // não espera por ela. O processo é encerrado no fim deste destrutor, sem gravar nada parcial.
+        new std::deque<LoadJob>(std::move(loads_));
+        new std::future<std::string>(std::move(prepJob_));
+        if (libScan_.valid()) new std::future<std::vector<palco::VsInfo>>(std::move(libScan_));
+    }
     disconnectMidi();
     closeAudio();
     prefetch_.reset();
     if (ctxOk_) ma_context_uninit(&ctx_);
+#ifdef _WIN32
+    if (abandoned) TerminateProcess(GetCurrentProcess(), 0);  // config já gravado; a placa já foi fechada
+#endif
 }
 
 // ---------------- Áudio ----------------
@@ -647,11 +663,27 @@ bool TesterApp::addSource(const std::string& source, double bpm, int key, Transi
 
 // Carrega em outra thread para a janela não travar enquanto decodifica os stems.
 // LoadLowPrio: importação de VS novo (guia, seções…) com prioridade baixa, para não atrapalhar o áudio.
-void TesterApp::startLoad(const std::string& source, double bpm, int key, Transition t, int flags, int insertAt) {
+// slot: lugar na setlist (as músicas entram na ordem certa mesmo terminando fora de ordem).
+void TesterApp::startLoad(const std::string& source, double bpm, int key, Transition t, int flags, int insertAt, double slot) {
     LoadJob job;
     job.source = source;
     job.flags = flags;
     job.insertAt = insertAt;
+    job.t = t;
+    job.bpm = bpm;
+    job.key = key;
+    if (slot < 0) {
+        if (insertAt >= 0 && !songs_.empty()) {
+            const int at = std::clamp(insertAt, 0, int(songs_.size()));
+            const double prev = at > 0 ? songs_[size_t(at - 1)].slot : songs_.front().slot - 1.0;
+            const double next = at < int(songs_.size()) ? songs_[size_t(at)].slot : prev + 2.0;
+            slot = (prev + next) / 2.0;
+        } else {
+            slot = nextSlot_;
+        }
+    }
+    job.slot = slot;
+    nextSlot_ = std::max(nextSlot_, std::floor(slot) + 1.0);
     const bool low = (flags & LoadLowPrio) != 0;
     job.result = std::async(std::launch::async, [source, bpm, key, t, low] {
 #ifdef _WIN32
@@ -667,25 +699,54 @@ void TesterApp::startLoad(const std::string& source, double bpm, int key, Transi
     loads_.push_back(std::move(job));
 }
 
+// Manda a setlist ao motor sem perder a música atual (as músicas novas podem ter entrado antes dela).
+void TesterApp::pushKeepingCurrent() {
+    pushPending_ = false;
+    if (!engine_) return;
+    pushSetlist();
+    if (curSlotKnown_)
+        for (int i = 0; i < int(songs_.size()); ++i)
+            if (songs_[size_t(i)].slot == curSlot_) {
+                engine_->goToSong(i);
+                break;
+            }
+}
+
+// Cada música entra na setlist (e no motor) assim que fica pronta, sem esperar as outras.
 void TesterApp::collectLoads() {
+    // música atual antes das mudanças (para continuar nela)
+    {
+        const int cur = engine_ ? engine_->currentSong() : -1;
+        curSlotKnown_ = cur >= 0 && cur < int(songs_.size());
+        if (curSlotKnown_) curSlot_ = songs_[size_t(cur)].slot;
+    }
     bool added = false;
     std::string goTo;  // música aberta da Biblioteca para ouvir: vai para ela quando a setlist for atualizada
-    while (!loads_.empty() && loads_.front().result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        auto r = loads_.front().result.get();
-        const LoadJob& job = loads_.front();
+    for (auto it = loads_.begin(); it != loads_.end();) {
+        if (it->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ++it;
+            continue;
+        }
+        auto r = it->result.get();
+        const LoadJob& job = *it;
         if (r.first) {
             Entry& ne = *r.first;
             ne.temp = (job.flags & LoadTemp) != 0;
-            // VS novo vindo da Biblioteca: grava o .palco na pasta (vira "Pronto" e abre rápido da próxima vez)
-            if ((job.flags & LoadWritePalco) && !ne.report.fromPalcoFile && !isVirtualSource(ne.source)) {
+            ne.slot = job.slot;
+            // Pasta de VS importada (sem .palco): grava o .palco na primeira vez, para não importar
+            // de novo a cada abertura (a importação com a guia é o que demora).
+            if (!ne.report.fromPalcoFile && !isVirtualSource(ne.source) && !ne.report.folder.empty()) {
                 const std::string out = palco::defaultPalcoPath(*ne.master, ne.report);
                 std::error_code ec;
                 std::string err;
-                if (!fs::exists(fs::u8path(out), ec) && palco::writeSongFile(*ne.master, ne.report, out, err)) ne.report.fromPalcoFile = true;
+                if (!fs::exists(fs::u8path(out), ec)) {
+                    if (palco::writeSongFile(*ne.master, ne.report, out, err)) ne.report.fromPalcoFile = true;
+                    else message_ += "Não consegui gravar o .palco de " + ne.master->title + ": " + err + "\n";
+                }
                 libScanAt_ = -100;  // relê a biblioteca
             }
-            int at = int(songs_.size());
-            if (job.insertAt >= 0 && !(engine_ && engine_->isPlaying())) at = std::clamp(job.insertAt, 0, int(songs_.size()));
+            int at = 0;
+            while (at < int(songs_.size()) && songs_[size_t(at)].slot <= job.slot) ++at;
             songs_.insert(songs_.begin() + at, std::move(ne));
             if (editSong_ >= at && at < int(songs_.size()) - 1) ++editSong_;
             checkDraft(songs_[size_t(at)]);
@@ -693,16 +754,18 @@ void TesterApp::collectLoads() {
             if (job.flags & LoadGoTo) goTo = job.source;
             added = true;
         } else {
-            message_ += "Não consegui abrir " + loads_.front().source + ": " + r.second + "\n";
+            message_ += "Não consegui abrir " + it->source + ": " + r.second + "\n";
         }
-        loads_.pop_front();
+        it = loads_.erase(it);
     }
-    if (added && loads_.empty()) {
-        pushSetlist();
+    if (added) {
+        // tocando: não reinicia o motor no meio da música; as novas entram quando parar
+        if (engine_ && engine_->isPlaying()) pushPending_ = true;
+        else pushKeepingCurrent();
         saveSettings();
     }
-    if (!goTo.empty() && engine_) {
-        if (!loads_.empty()) pushSetlist();
+    if (pushPending_ && engine_ && !engine_->isPlaying() && !added) pushKeepingCurrent();
+    if (!goTo.empty() && engine_ && !pushPending_) {
         for (int i = int(songs_.size()) - 1; i >= 0; --i)
             if (songs_[size_t(i)].source == goTo) {
                 if (!engine_->isPlaying()) engine_->goToSong(i);
@@ -712,7 +775,6 @@ void TesterApp::collectLoads() {
             }
     }
 }
-
 // ---------------- Configurações ----------------
 
 void TesterApp::saveSettings() {
@@ -733,7 +795,7 @@ void TesterApp::saveSettings() {
     if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) f << "device " << devices_[size_t(deviceIdx_)].name << "\n";
     // Setlist: músicas carregadas, as que ainda estão carregando e as indisponíveis (na posição em que estavam).
     const std::string root = libraryOverride_ ? (libraryConfig_.empty() ? defaultLibraryDir() : libraryConfig_) : libraryRoot();
-    std::vector<std::string> lines;
+    std::vector<std::pair<double, std::string>> lines;  // (lugar, linha): prontas, carregando e indisponíveis
     auto line = [&](const std::string& src, const Transition& t, double bpm, int key) {
         std::ostringstream o;
         o << "song\t" << (isVirtualSource(src) ? src : palco::toSetlistPath(src, root)) << "\t" << int(t.mode) << "\t" << t.gapSeconds << "\t" << t.crossfadeSeconds << "\t" << bpm
@@ -741,16 +803,17 @@ void TesterApp::saveSettings() {
         return o.str();
     };
     for (const auto& e : songs_)
-        if (!e.temp) lines.push_back(line(e.source, e.transition, e.demoBpm, e.demoKey));
+        if (!e.temp) lines.push_back({e.slot, line(e.source, e.transition, e.demoBpm, e.demoKey)});
     for (const auto& l : loads_)
-        if (!(l.flags & LoadTemp)) lines.push_back(line(l.source, Transition{}, 90, 0));
+        if (!(l.flags & LoadTemp)) lines.push_back({l.slot, line(l.source, l.t, l.bpm, l.key)});
     for (const auto& m : missing_) {
         std::ostringstream o;
         o << "song\t" << m.stored << "\t" << int(m.t.mode) << "\t" << m.t.gapSeconds << "\t" << m.t.crossfadeSeconds << "\t" << m.demoBpm << "\t"
           << m.demoKey;
-        lines.insert(lines.begin() + std::clamp(m.pos, 0, int(lines.size())), o.str());
+        lines.push_back({double(m.pos), o.str()});
     }
-    for (const auto& l : lines) f << l << "\n";
+    std::stable_sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& l : lines) f << l.second << "\n";
 }
 void TesterApp::loadSettings() {
     std::ifstream f(fs::u8path(settingsPath_));
@@ -828,8 +891,9 @@ void TesterApp::loadSettings() {
         if (!isVirtualSource(real) && (real.rfind("lib:", 0) == 0 || !fs::exists(fs::u8path(real), ec)))
             missing_.push_back(m);
         else
-            startLoad(real, m.demoBpm, m.demoKey, m.t);
+            startLoad(real, m.demoBpm, m.demoKey, m.t, 0, -1, double(m.pos));
     }
+    nextSlot_ = std::max(nextSlot_, double(songLines.size()));
 }
 
 // ---------------- MIDI ----------------
@@ -2891,7 +2955,7 @@ void TesterApp::drawSongStrip() {
             bool cnt;
             if (parseClickSource(loads_[k].source, cn, m, b, cnt)) name = cn;
         }
-        text(dl, uiFonts().label, ImVec2(p.x + 52 * S, sc.y - 18 * S), kMuted, "carregando");
+        text(dl, uiFonts().label, ImVec2(p.x + 52 * S, sc.y - 18 * S), kMuted, "preparando…");
         dl->PushClipRect(p, p + ImVec2(cardW - 10 * S, cardH), true);
         text(dl, uiFonts().title, ImVec2(p.x + 52 * S, sc.y - 2 * S), kText, name.c_str());
         dl->PopClipRect();
@@ -5537,7 +5601,7 @@ void TesterApp::pollLibrary() {
         for (size_t i = 0; i < missing_.size();) {
             const std::string real = palco::fromSetlistPath(missing_[i].stored, root);
             if (real.rfind("lib:", 0) != 0 && fs::exists(fs::u8path(real), ec)) {
-                startLoad(real, missing_[i].demoBpm, missing_[i].demoKey, missing_[i].t, 0, missing_[i].pos);
+                startLoad(real, missing_[i].demoBpm, missing_[i].demoKey, missing_[i].t, 0, -1, double(missing_[i].pos));
                 missing_.erase(missing_.begin() + long(i));
             } else {
                 ++i;
@@ -6146,12 +6210,14 @@ void TesterApp::drawSongDetails() {
     ImGui::Dummy(ImVec2(0, 6 * S));
     if (button("Subir", BtnSecondary) && selected_ > 0) {
         std::swap(songs_[size_t(selected_)], songs_[size_t(selected_ - 1)]);
+        std::swap(songs_[size_t(selected_)].slot, songs_[size_t(selected_ - 1)].slot);
         --selected_;
         changed = true;
     }
     ImGui::SameLine(0, 8 * S);
     if (button("Descer", BtnSecondary) && selected_ + 1 < int(songs_.size())) {
         std::swap(songs_[size_t(selected_)], songs_[size_t(selected_ + 1)]);
+        std::swap(songs_[size_t(selected_)].slot, songs_[size_t(selected_ + 1)].slot);
         ++selected_;
         changed = true;
     }

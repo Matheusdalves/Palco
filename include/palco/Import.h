@@ -8,6 +8,10 @@
 
 namespace palco {
 
+// Cancelar importações em andamento (ao fechar o programa); as análises longas param no meio.
+void setImportCancel(bool cancel);
+bool importCancelled();
+
 struct StemRole {
     int bus;           // BusBand, BusClick, BusGuide ou BusPad
     std::string role;  // "Click", "Guia", "Pad", "Bateria", "Baixo", ...

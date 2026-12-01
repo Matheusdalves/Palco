@@ -74,6 +74,7 @@ private:
         std::vector<bool> stemMute;
         std::vector<bool> stemSolo;
         std::vector<float> overview;  // forma de onda resumida (0..1), calculada ao carregar
+        double slot = 0;              // posição na setlist (ordem estável enquanto outras ainda carregam)
         bool temp = false;            // aberta da Biblioteca só para ouvir/editar (fora da setlist, não vai para o config)
         // Música só de click (sem arquivos): fica no config. source = "click|compasso|compassos|contagem|nome",
         // BPM em demoBpm e tom do pad em demoKey (-1 = sem tom).
@@ -98,7 +99,12 @@ private:
     bool addSource(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
     static std::unique_ptr<Entry> makeEntry(const std::string& source, double bpm, int key, palco::Transition t, std::string& err);
     enum LoadFlags { LoadTemp = 1, LoadWritePalco = 2, LoadGoTo = 4, LoadLowPrio = 8 };
-    void startLoad(const std::string& source, double bpm, int key, palco::Transition t, int flags = 0, int insertAt = -1);
+    void startLoad(const std::string& source, double bpm, int key, palco::Transition t, int flags = 0, int insertAt = -1, double slot = -1);
+    double nextSlot_ = 0;
+    bool pushPending_ = false;
+    bool curSlotKnown_ = false;
+    double curSlot_ = 0;  // músicas novas prontas enquanto tocava: entram no motor ao parar
+    void pushKeepingCurrent();
     void collectLoads();
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
@@ -303,6 +309,10 @@ private:
         std::string source;
         int flags = 0;      // LoadFlags
         int insertAt = -1;  // posição na setlist (-1 = no fim)
+        double slot = 0;    // onde entra na setlist (comparado com Entry::slot)
+        palco::Transition t;
+        double bpm = 90;
+        int key = 0;
         std::future<std::pair<std::unique_ptr<Entry>, std::string>> result;
     };
     std::deque<LoadJob> loads_;  // carregamentos em segundo plano, na ordem da setlist
