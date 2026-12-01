@@ -1055,6 +1055,76 @@ static void test_profile_save_and_load() {
     fs::remove_all(dir, ec);
 }
 
+// Caixa "Saídas da …": o que vai em cada saída física <-> rotas do Palco.
+static void test_profile_outputs_to_routes() {
+    InterfaceProfile p;
+    std::string err;
+    CHECK(profileFromText(kCmediaProfile, p, err));
+    const auto outs = physicalOutputs(p);
+    CHECK(outs.size() == 8);
+    CHECK(outs[0].label == "Porta 1 Esq" && outs[0].channel == 1 && outs[1].channel == 0 && outs[1].port == 0);
+    // rotas atuais do Matheus: Banda e Pad na Porta 1 (estéreo), Click canal 3, Guia canal 4, grupos igual à Banda
+    std::vector<BusRoute> r(10, BusRoute{3, 0, 1});
+    r[BusBand] = {0, 1, 0};
+    r[BusClick] = {1, 2, 2};
+    r[BusGuide] = {1, 3, 3};
+    r[BusPad] = {0, 1, 0};
+    const auto a = assignFromRoutes(outs, r);
+    CHECK(a[0] == ((1u << BusBand) | (1u << BusPad)) && a[1] == a[0]);
+    CHECK(a[4] == (1u << BusGuide) && a[5] == (1u << BusClick));  // Porta 3 Esq = canal 4, Porta 3 Dir = canal 3
+    std::vector<BusRoute> back;
+    CHECK(routesFromAssign(outs, a, 10, BusDrums, back, err));
+    CHECK(back[BusBand].mode == 0 && back[BusBand].a == 1 && back[BusBand].b == 0);  // volta igual
+    CHECK(back[BusClick].mode == 1 && back[BusClick].a == 2);
+    CHECK(back[BusGuide].mode == 1 && back[BusGuide].a == 3);
+    CHECK(back[BusPad].mode == 0 && back[BusPad].a == 1 && back[BusPad].b == 0);
+    CHECK(back[BusDrums].mode == 3 && back[BusVox].mode == 3);  // grupos sem saída: igual à Banda
+    // Click em 3 saídas: erro; saída desmarcada = sem sinal
+    auto bad = a;
+    bad[6] |= 1u << BusClick;
+    bad[7] |= 1u << BusClick;
+    CHECK(!routesFromAssign(outs, bad, 10, BusDrums, back, err));
+    auto off = a;
+    off[4] = 0;  // Guia sem saída
+    CHECK(routesFromAssign(outs, off, 10, BusDrums, back, err) && back[BusGuide].mode == 2);
+    // sem_uso: some das escolhas da tela
+    InterfaceProfile u = p;
+    u.unused = {6, 7};  // canais 7 e 8 = Porta 2
+    const auto cu = portChoices(u);
+    for (const auto& c : cu) CHECK(c.label.find("Porta 2") == std::string::npos);
+    InterfaceProfile u2;
+    CHECK(profileFromText(profileToText(u), u2, err) && u2.unused.size() == 2 && u2.isUnused(7));
+}
+
+static void test_catalog_and_name_detection() {
+    const auto cat = parseCatalog(defaultCatalogText());
+    CHECK(cat.size() == 24);
+    const CatalogEntry* x32 = nullptr;
+    const CatalogEntry* s4 = nullptr;
+    const CatalogEntry* tf = nullptr;
+    const CatalogEntry* cm = nullptr;
+    for (const auto& e : cat) {
+        if (e.profile.name.find("X32") != std::string::npos) x32 = &e;
+        if (e.profile.name == "Focusrite Scarlett 4i4") s4 = &e;
+        if (e.profile.name == "Yamaha TF") tf = &e;
+        if (e.profile.name.find("C-Media") != std::string::npos) cm = &e;
+    }
+    CHECK(x32 && s4 && tf && cm);
+    if (!x32 || !s4 || !tf || !cm) return;
+    CHECK(x32->mixer() && x32->profile.channels == 32 && !x32->verified);
+    CHECK(physicalOutputs(x32->profile)[4].label == "Canal USB 5");
+    CHECK(s4->profile.ports.size() == 2 && s4->profile.ports[1].labelR == "Saída 4");
+    CHECK(cm->verified && cm->profile.ports[0].left == 1);
+    // detecção pelo nome do Windows
+    CHECK(profileMatches(x32->profile, "", "Alto-falantes (X-USB)"));
+    CHECK(profileMatches(s4->profile, "", "Speakers (Scarlett 4i4 USB)"));
+    CHECK(!profileMatches(s4->profile, "", "Speakers (Scarlett 2i2 USB)"));
+    CHECK(profileMatches(tf->profile, "", "Yamaha TF"));             // trecho curto: palavra inteira
+    CHECK(!profileMatches(tf->profile, "", "Saída Digital (USB)"));  // não casa no meio de outra palavra
+    CHECK(!profileMatches(tf->profile, "", "Alto-falantes (Realtek(R) Audio)"));
+    CHECK(profileMatches(cm->profile, "{2}.\\\\?\\usb#vid_0d8c&pid_0102&mi_00", "Alto-falantes (USB Sound Device)"));
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"roteamento: click nunca vai para o PA", test_routing_click_never_reaches_foh},
@@ -1101,6 +1171,8 @@ int main() {
         {"MIDI: mapa personalizado", test_midi_custom_map},
         {"perfil de interface: porta <-> canal", test_profile_port_translation},
         {"perfil de interface: gravar e ler", test_profile_save_and_load},
+        {"perfil: saídas físicas <-> rotas", test_profile_outputs_to_routes},
+        {"catálogo e detecção pelo nome", test_catalog_and_name_detection},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

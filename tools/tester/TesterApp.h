@@ -389,6 +389,19 @@ private:
     void drawInterfaces();
     void drawRouting();
     void drawTests();
+    // Catálogo de interfaces e mesas (perfis\catalogo.txt) e a caixa "Saídas da …" (por saída física).
+    std::vector<palco::CatalogEntry> catalog_;
+    bool catOpen_ = false, catOther_ = false;
+    char catSearch_[64] = {};
+    void reloadCatalog();
+    void drawCatalog();
+    void chooseCatalog(int ci);
+    int boxProf_ = -1;
+    bool openBox_ = false, boxAskLeak_ = false;
+    std::vector<uint32_t> boxAssign_;
+    std::vector<bool> boxUsed_;
+    void openOutputsBox(int pi);
+    void drawOutputsBox();
     void addDevice(int idx);
     void removeProfile(int pi);
     void setProfileImage(int pi, const std::string& file);
