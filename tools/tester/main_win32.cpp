@@ -7,8 +7,12 @@
 #include <shobjidl.h>
 #include <dbghelp.h>
 #include <shlobj.h>
+#include <wincodec.h>
 #pragma comment(lib, "dbghelp.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include "TesterApp.h"
 #include "UiFonts.h"
@@ -55,6 +59,87 @@ std::string pickFolder(HWND owner) {
     }
     dlg->Release();
     return result;
+}
+
+// Foto de uma interface (Devices > Trocar imagem…): PNG ou JPG.
+std::string pickImage(HWND owner) {
+    std::string result;
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+    const COMDLG_FILTERSPEC types[] = {{L"Imagens (PNG, JPG)", L"*.png;*.jpg;*.jpeg"}};
+    dlg->SetFileTypes(1, types);
+    dlg->SetTitle(L"Escolha uma foto da interface");
+    SetForegroundWindow(owner);
+    if (SUCCEEDED(dlg->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                result = toUtf8(path);
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return result;
+}
+
+// Carrega uma imagem (WIC) como textura do ImGui, reduzida para no máximo 512 px. nullptr se falhar.
+void* loadTexture(const std::string& pathUtf8, int& w, int& h) {
+    if (!g_device) return nullptr;
+    const int n = MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), -1, nullptr, 0);
+    std::wstring path(size_t(n > 0 ? n : 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), -1, path.data(), n);
+    IWICImagingFactory* f = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return nullptr;
+    void* out = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapScaler* sc = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    UINT sw = 0, sh = 0;
+    if (SUCCEEDED(f->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
+        SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&sw, &sh)) && sw && sh) {
+        const double k = std::min(1.0, 512.0 / double(std::max(sw, sh)));
+        const UINT tw = std::max<UINT>(1, UINT(sw * k)), th = std::max<UINT>(1, UINT(sh * k));
+        if (SUCCEEDED(f->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(frame, tw, th, WICBitmapInterpolationModeFant)) &&
+            SUCCEEDED(f->CreateFormatConverter(&conv)) &&
+            SUCCEEDED(conv->Initialize(sc, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
+            std::vector<BYTE> px(size_t(tw) * th * 4);
+            if (SUCCEEDED(conv->CopyPixels(nullptr, tw * 4, UINT(px.size()), px.data()))) {
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width = tw;
+                d.Height = th;
+                d.MipLevels = 1;
+                d.ArraySize = 1;
+                d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                d.SampleDesc.Count = 1;
+                d.Usage = D3D11_USAGE_DEFAULT;
+                d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                D3D11_SUBRESOURCE_DATA sub{px.data(), tw * 4, 0};
+                ID3D11Texture2D* tex = nullptr;
+                if (SUCCEEDED(g_device->CreateTexture2D(&d, &sub, &tex))) {
+                    ID3D11ShaderResourceView* srv = nullptr;
+                    if (SUCCEEDED(g_device->CreateShaderResourceView(tex, nullptr, &srv))) {
+                        out = srv;
+                        w = int(tw);
+                        h = int(th);
+                    }
+                    tex->Release();
+                }
+            }
+        }
+    }
+    if (conv) conv->Release();
+    if (sc) sc->Release();
+    if (frame) frame->Release();
+    if (dec) dec->Release();
+    f->Release();
+    return out;
 }
 
 // Falha inesperada: grava um minidump e um resumo em Documentos\Palco\falhas (nada no registro
@@ -291,6 +376,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
     {
         TesterApp app([hwnd] { return pickFolder(hwnd); }, toUtf8((dir + L"palco_tester_config.txt").c_str()));
+        app.setImageHooks([hwnd] { return pickImage(hwnd); }, loadTexture);
         g_app = &app;
         SetUnhandledExceptionFilter(onCrash);  // de novo: bibliotecas iniciadas no caminho podem ter trocado o filtro
         bool done = false;
