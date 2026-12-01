@@ -5,6 +5,7 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -42,6 +43,11 @@ public:
     // Fechar a janela (X, Alt+F4): false = há edição não salva; a pergunta aparece na tela.
     bool requestClose();
     bool closeApproved() const { return closeApproved_; }
+    // Fotos das interfaces (Devices): escolher arquivo e carregar como textura do ImGui.
+    void setImageHooks(std::function<std::string()> pickImage, std::function<void*(const std::string&, int&, int&)> loadTexture) {
+        pickImage_ = std::move(pickImage);
+        loadTexture_ = std::move(loadTexture);
+    }
 
 private:
     // Teste de lado (bip numa saída só), gerado no callback de áudio, fora do motor.
@@ -368,6 +374,24 @@ private:
     void startMakeProfile();
     void drawMakeProfile();
     void beep(int channel);
+    // Tela Devices: sub-abas (0 Interfaces, 1 Endereçamento, 2 Teste), cartões e fotos.
+    int devTab_ = 0;
+    bool devAdvanced_ = false;
+    int cardMenu_ = -1;               // perfil do menu "⋯" aberto
+    int removeAsk_ = -1;              // perfil a remover (confirmação)
+    int imageFor_ = -1;               // perfil que vai receber a foto escolhida
+    std::function<std::string()> pickImage_;
+    std::function<void*(const std::string&, int&, int&)> loadTexture_;
+    struct Tex { void* id = nullptr; int w = 0, h = 0; };
+    std::map<std::string, Tex> textures_;
+    const Tex* textureFor(const palco::InterfaceProfile& p);
+    void drawDevicesBanner();
+    void drawInterfaces();
+    void drawRouting();
+    void drawTests();
+    void addDevice(int idx);
+    void removeProfile(int pi);
+    void setProfileImage(int pi, const std::string& file);
 
     // MIDI
     std::mutex midiMutex_;

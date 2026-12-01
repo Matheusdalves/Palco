@@ -10,6 +10,7 @@
 //   canais 8
 //   exclusivo 1
 //   taxa 48000
+//   imagem C-Media 7.1 USB.jpg      (opcional: foto na pasta perfis)
 //   porta 2 1 Porta 1               (canal esquerdo, canal direito, rótulo; canais a partir de 1; direito 0 = mono)
 //   rota banda 0 1 0                (rota salva: modo canalA canalB, canais a partir de 0; modo 0 estéreo, 1 mono, 2 desligado, 3 igual à Banda)
 #include <string>
@@ -38,6 +39,7 @@ struct InterfaceProfile {
     int sampleRate = 48000;
     std::vector<ProfilePort> ports;
     std::vector<ProfileRoute> routes;  // vazio = ainda não escolhidas (o Palco pergunta)
+    std::string image;                 // foto escolhida pelo usuário (arquivo na pasta perfis); vazio = desenho
 };
 
 std::string profileToText(const InterfaceProfile& p);

@@ -33,6 +33,7 @@ std::string profileToText(const InterfaceProfile& p) {
     o << "canais " << p.channels << "\n";
     o << "exclusivo " << (p.exclusive ? 1 : 0) << "\n";
     o << "taxa " << p.sampleRate << "\n";
+    if (!p.image.empty()) o << "imagem " << p.image << "\n";
     o << "# porta <canal esquerdo> <canal direito (0 = mono)> <rótulo>   (canais a partir de 1)\n";
     for (const auto& pt : p.ports) o << "porta " << (pt.left + 1) << " " << (pt.stereo() ? pt.right + 1 : 0) << " " << pt.label << "\n";
     if (!p.routes.empty()) {
@@ -67,6 +68,7 @@ bool profileFromText(const std::string& text, InterfaceProfile& p, std::string& 
         else if (key == "canais") rs >> p.channels;
         else if (key == "exclusivo") { int v = 1; rs >> v; p.exclusive = v != 0; }
         else if (key == "taxa") rs >> p.sampleRate;
+        else if (key == "imagem") p.image = rest;
         else if (key == "porta") {
             int l = 0, r = 0;
             if (!(rs >> l >> r) || l < 1) {
