@@ -18,7 +18,7 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
   - Atalhos "Palco (mais recente).lnk" em `Versões\` e na Área de Trabalho (`C:\Users\Cleide Damasceno\OneDrive\Área de Trabalho`).
-  - **Atual: v33**, com fix1 a fix9 aplicados no lugar; backups `palco_tester.exe.antes-fixN`.
+  - **Atual: v33**, com fix1 a fix10 aplicados no lugar; backups `palco_tester.exe.antes-fixN`.
 - **Biblioteca de VS:** `C:\Users\Cleide Damasceno\Documents\Palco\VS` (padrão; o config tem a linha `library`). Uma subpasta por VS.
 - **Falhas:** `<pasta Palco>\falhas` (a pasta acima de `Versões`): `.dmp`, `.txt` com o RVA e `ultima-falha.txt`. O Palco avisa na abertura seguinte.
   - Para mapear o RVA: `build\Release\palco_tester.map`.
@@ -74,6 +74,7 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
 - **Perfis de interface (fix7):** `perfis\*.txt` ao lado do config (`src/InterfaceProfile.cpp`). Detecta pelo VID/PID do endpoint (registro MMDevices), aplica canais/modo/rotas; Saídas mostra "Porta N Esq/Dir"; assistentes "Para onde vai cada parte?" e "Criar perfil desta interface" (bip por canal); desconectar = aviso âmbar, sem trocar de saída. C-Media 7.1 USB (VID_0D8C&PID_0102, driver da Microsoft): Porta 1 = canais 2/1, Porta 2 = 8/7, Porta 3 = 4/3, Porta 4 = 6/5 (Esq/Dir).
 - **Devices (fix8, antes "Saídas"):** sub-abas Interfaces (cartões 200×130 com desenho ou foto `imagem` do perfil, "⋯", "+", Avançado recolhido) | Endereçamento | Teste; faixa de avisos no topo. Fotos: WIC em `main_win32.cpp` (`setImageHooks`). "Remover da lista" renomeia o perfil para `.removido`.
 - **Catálogo e caixa de saídas (fix9):** `perfis\catalogo.txt` (criado com `defaultCatalogText()` se faltar; 24 modelos, mapa 1..N em pares, só a C-Media verificada). "+" abre o catálogo (busca, conectadas primeiro, "Outro dispositivo…"). Clicar num cartão abre "Saídas da …" por saída física (`physicalOutputs`, `assignFromRoutes`/`routesFromAssign`; `sem_uso` no perfil). Até 64 saídas. Sem ASIO ainda.
+- **Duas interfaces (fix10):** principal dá o relógio; motor com ch1+ch2 saídas; canais da secundária vão por `DeviceLink` (FIFO + Catmull-Rom + PI, `src/DeviceLink.cpp`), principal atrasada pela linha de atraso (`updateAlignment`; ponte ≥ p1 + buffer inteiro da 2ª). Config: `device2`, `device2key`, `device2ch`, `adjust`, `routes_dual`, `aviso_exclusivo`. Pergunta ao conectar (`drawLinkAsk`, só interfaces com perfil/catálogo). `PALCO_LOG_PONTE=<arquivo>` registra FIFO/razão a cada 1 s. Teste real (C-Media + USB Audio CODEC, buffer 20 ms): 0 faltas em 160 s, ponte 85 ms, principal +95 ms.
 - **Resto:** .palco gravado na 1ª importação; setlist portátil e "indisponível"; relatório de falhas; rascunho e proteção ao fechar.
 
 ## 4. Regras do Matheus (NÃO violar)
