@@ -309,6 +309,65 @@ bool saveProfile(const std::string& file, const InterfaceProfile& p, std::string
     return true;
 }
 
+std::string shortDeviceName(const std::string& name) {
+    std::string s = name;
+    const size_t a = s.find('('), b = s.rfind(')');
+    if (a != std::string::npos && b != std::string::npos && b > a) s = s.substr(a + 1, b - a - 1);  // "Alto-falantes (X)" -> "X"
+    for (const char* junk : {"(R)", "(TM)", "®", "™"})
+        for (size_t p = s.find(junk); p != std::string::npos; p = s.find(junk)) s.erase(p, std::strlen(junk));
+    s = trim(s);
+    // "2- USB Sound Device" -> "USB Sound Device"
+    if (s.size() > 3 && std::isdigit((unsigned char)s[0]) && s[1] == '-') s = trim(s.substr(2));
+    const size_t sp = s.find(' ');
+    std::string first = sp == std::string::npos ? s : s.substr(0, sp);
+    if (first.size() <= 3 && sp != std::string::npos) first = s.substr(0, s.find(' ', sp + 1));  // "USB Sound" em vez de "USB"
+    return first.empty() ? name : first;
+}
+
+InterfaceProfile combineProfiles(const InterfaceProfile* a, int chA, const std::string& nameA, const InterfaceProfile* b, int chB,
+                                 const std::string& nameB) {
+    InterfaceProfile out;
+    out.name = nameA + " + " + nameB;
+    out.kind = a ? a->kind : "interface";
+    out.channels = chA + chB;
+    auto add = [&](const InterfaceProfile* p, int ch, int offset, const std::string& nm) {
+        std::vector<ProfilePort> ports;
+        if (p && !p->ports.empty()) ports = p->ports;
+        else
+            for (int c = 0; c < ch; c += 2) {
+                ProfilePort pt;
+                pt.left = c;
+                if (c + 1 < ch) {
+                    pt.right = c + 1;
+                    pt.label = "Saídas " + std::to_string(c + 1) + "/" + std::to_string(c + 2);
+                    pt.labelL = "Saída " + std::to_string(c + 1);
+                    pt.labelR = "Saída " + std::to_string(c + 2);
+                } else {
+                    pt.label = "Saída " + std::to_string(c + 1);
+                }
+                ports.push_back(pt);
+            }
+        for (auto pt : ports) {
+            if (pt.left >= ch || pt.right >= ch) continue;
+            const bool st = pt.stereo();
+            const std::string l = st ? (pt.labelL.empty() ? pt.label + " Esq" : pt.labelL) : (pt.labelL.empty() ? pt.label : pt.labelL);
+            const std::string r = st ? (pt.labelR.empty() ? pt.label + " Dir" : pt.labelR) : "";
+            pt.label = nm + " · " + pt.label;
+            pt.labelL = nm + " · " + l;
+            pt.labelR = st ? nm + " · " + r : "";
+            pt.left += offset;
+            if (st) pt.right += offset;
+            out.ports.push_back(pt);
+        }
+        if (p)
+            for (int u : p->unused)
+                if (u < ch) out.unused.push_back(u + offset);
+    };
+    add(a, chA, 0, nameA);
+    add(b, chB, chA, nameB);
+    return out;
+}
+
 std::vector<CatalogEntry> parseCatalog(const std::string& text) {
     std::vector<CatalogEntry> out;
     std::vector<std::string> blocks(1);

@@ -92,6 +92,13 @@ bool routesFromAssign(const std::vector<PhysOut>& outs, const std::vector<uint32
 std::vector<InterfaceProfile> loadProfiles(const std::string& dir, std::vector<std::string>* files = nullptr);
 bool saveProfile(const std::string& file, const InterfaceProfile& p, std::string& err);
 
+// Duas interfaces ao mesmo tempo: portas da principal (canais 0..chA-1) e da secundária (chA..), com o
+// nome curto de cada uma ("C-Media · Porta 1", "Realtek · Saída 1"). Sem perfil (ou sem portas): pares "Saída N".
+InterfaceProfile combineProfiles(const InterfaceProfile* a, int chA, const std::string& nameA, const InterfaceProfile* b, int chB,
+                                 const std::string& nameB);
+// Nome curto para os rótulos: "Alto-falantes (Realtek(R) Audio)" -> "Realtek"; "C-Media 7.1 USB" -> "C-Media".
+std::string shortDeviceName(const std::string& name);
+
 // Catálogo de interfaces e mesas reais.
 struct CatalogEntry {
     InterfaceProfile profile;  // já com as portas (identidade 1..N em pares, ou as medidas)

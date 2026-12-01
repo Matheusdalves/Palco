@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "palco/Engine.h"
+#include "palco/DeviceLink.h"
 #include "palco/InterfaceProfile.h"
 #include "palco/MidiControl.h"
 
@@ -1125,6 +1126,134 @@ static void test_catalog_and_name_detection() {
     CHECK(profileMatches(cm->profile, "{2}.\\\\?\\usb#vid_0d8c&pid_0102&mi_00", "Alto-falantes (USB Sound Device)"));
 }
 
+// Ponte da 2ª interface: relógios diferentes por 10 minutos simulados.
+static void runLink(double secClock, int& under, int& over, double& minFill, double& maxFill, double& lastRatio, bool& smooth) {
+    DeviceLink link;
+    const int target = 480 + 512 + 256;
+    link.init(2, target, 48000);
+    const int p1 = 480, p2 = 512;                   // blocos das duas placas
+    const double dt1 = p1 / 48000.0, dt2 = p2 / (48000.0 * secClock);
+    std::vector<float> in(size_t(p1) * 4), out(size_t(p2) * 2);
+    double t1 = 0, t2 = 0;
+    int64_t n = 0;
+    float prev = 0;
+    double maxStep = 0, ratioSum = 0;
+    int ratioN = 0;
+    minFill = 1e9;
+    maxFill = 0;
+    while (t2 < 600.0) {
+        if (t1 <= t2) {  // principal: 4 canais, os 2 últimos vão para a secundária (seno lento)
+            for (int i = 0; i < p1; ++i, ++n) {
+                const float s = float(std::sin(2 * kPiTest * 440.0 * double(n) / 48000.0));
+                in[size_t(i) * 4 + 2] = s;
+                in[size_t(i) * 4 + 3] = -s;
+            }
+            link.push(in.data(), p1, 4, 2);
+            t1 += dt1;
+        } else {
+            link.pull(out.data(), p2);
+            for (int i = 0; i < p2; ++i) {
+                if (t2 > 5.0) maxStep = std::max(maxStep, double(std::fabs(out[size_t(i) * 2] - prev)));
+                prev = out[size_t(i) * 2];
+            }
+            if (t2 > 540.0) {  // último minuto: razão média
+                ratioSum += link.ratio();
+                ++ratioN;
+            }
+            if (t2 > 60.0) {  // depois de assentar
+                minFill = std::min(minFill, link.fillAverage());
+                maxFill = std::max(maxFill, link.fillAverage());
+            }
+            t2 += dt2;
+        }
+    }
+    under = link.underruns();
+    over = link.overruns();
+    lastRatio = ratioN ? ratioSum / ratioN : link.ratio();
+    smooth = maxStep < 0.08;  // 440 Hz: passo máximo ~0,058 por amostra; um estalo passaria disso
+}
+
+static void test_device_link_same_blocks() {  // as duas placas com blocos de 960 (20 ms), alvo ajustado depois do init
+    DeviceLink l;
+    l.init(2, 1024, 24000);
+    l.setTarget(2176);
+    std::vector<float> in(size_t(960) * 10, 0.1f), out(size_t(960) * 2);
+    for (int k = 0; k < 3000; ++k) {
+        l.push(in.data(), 960, 10, 8);
+        l.pull(out.data(), 960);
+    }
+    std::printf("  blocos 960: fifo %d, média %.0f, razão %.6f, faltas %d\n", l.fill(), l.fillAverage(), l.ratio(), l.underruns());
+    CHECK(l.underruns() == 0);
+}
+
+static void test_device_link_drift() {
+    for (double clk : {1.0001, 0.9999}) {
+        int under = 0, over = 0;
+        double mn = 0, mx = 0, ratio = 0;
+        bool smooth = false;
+        runLink(clk, under, over, mn, mx, ratio, smooth);
+        CHECK(under == 0 && over == 0);
+        CHECK(mn > 1248 * 0.8 && mx < 1248 * 1.2);           // FIFO estável perto do alvo
+        CHECK(std::fabs(ratio - 1.0 / clk) < 0.00005);       // a razão achou a deriva
+        CHECK(smooth);
+        std::printf("  relógio %.4f: FIFO %.0f..%.0f (alvo 1248), razão %.6f\n", clk, mn, mx, ratio);
+    }
+}
+
+// Duas interfaces: portas com o nome de cada uma e rotas para qualquer uma delas.
+static void test_two_devices_mapping() {
+    InterfaceProfile cm;
+    std::string err;
+    CHECK(profileFromText(kCmediaProfile, cm, err));
+    CHECK(shortDeviceName("Alto-falantes (Realtek(R) Audio)") == "Realtek");
+    CHECK(shortDeviceName("C-Media 7.1 USB") == "C-Media");
+    const auto combo = combineProfiles(&cm, 8, "C-Media", nullptr, 2, "Realtek");
+    CHECK(combo.channels == 10 && combo.ports.size() == 5);
+    const auto outs = physicalOutputs(combo);
+    CHECK(outs.size() == 10);
+    CHECK(outs[0].label == "C-Media · Porta 1 Esq" && outs[0].channel == 1);
+    CHECK(outs[8].label == "Realtek · Saída 1" && outs[8].channel == 8 && outs[9].channel == 9);
+    // Banda na C-Media (Porta 1), Click na Realtek (Saída 1), Guia na Realtek (Saída 2)
+    std::vector<uint32_t> a(outs.size(), 0);
+    a[0] = a[1] = 1u << BusBand;
+    a[8] = 1u << BusClick;
+    a[9] = 1u << BusGuide;
+    std::vector<BusRoute> r;
+    CHECK(routesFromAssign(outs, a, 10, BusDrums, r, err));
+    CHECK(r[BusBand].mode == 0 && r[BusBand].a == 1 && r[BusBand].b == 0);
+    CHECK(r[BusClick].mode == 1 && r[BusClick].a == 8);
+    CHECK(r[BusGuide].mode == 1 && r[BusGuide].a == 9);
+    const auto ch = portChoices(combo);
+    CHECK(findPortChoice(ch, 1, 8, 8) >= 0 && ch[size_t(findPortChoice(ch, 1, 8, 8))].label == "Realtek · Saída 1");
+    // motor com 10 saídas: o click vai só para o canal 8 (o da secundária)
+    Rig rig(10, 512, true);
+    auto song = rampSong();
+    for (auto& v : song->stems[0].samples) v = 0.25f;  // banda constante
+    rig.engine.setSong(std::move(song));
+    rig.engine.routeMono(BusClick, 8);
+    rig.engine.routeStereo(BusBand, 1, 0);
+    rig.engine.play();
+    rig.run(96000);
+    bool bandClean = true, clickOn8 = false, othersSilent = true;
+    for (size_t i = 0; i < 96000; ++i) {
+        if (std::fabs(rig.out[0][i] - 0.25f) > 1e-6f || std::fabs(rig.out[1][i] - 0.25f) > 1e-6f) bandClean = false;
+        if (std::fabs(rig.out[8][i]) > 0.05f) clickOn8 = true;
+        for (int c = 2; c < 8; ++c)
+            if (rig.out[size_t(c)][i] != 0.0f) othersSilent = false;
+    }
+    CHECK(bandClean && clickOn8 && othersSilent);  // click só na secundária; banda limpa na principal
+    std::vector<float> buf(size_t(512) * 10, 0.1f);
+    // a secundária desconectada (ninguém lê a ponte): a principal continua escrevendo sem travar
+    DeviceLink link;
+    link.init(2, 1248, 24000);
+    for (int k = 0; k < 2000; ++k) link.push(buf.data(), 512, 10, 8);
+    CHECK(link.overruns() > 0 && link.fill() <= 24000);
+    link.reset();  // voltou: recomeça no alvo
+    std::vector<float> o(size_t(256) * 2);
+    link.pull(o.data(), 256);
+    CHECK(link.underruns() == 0);
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"roteamento: click nunca vai para o PA", test_routing_click_never_reaches_foh},
@@ -1173,6 +1302,9 @@ int main() {
         {"perfil de interface: gravar e ler", test_profile_save_and_load},
         {"perfil: saídas físicas <-> rotas", test_profile_outputs_to_routes},
         {"catálogo e detecção pelo nome", test_catalog_and_name_detection},
+        {"2ª interface: blocos iguais", test_device_link_same_blocks},
+        {"2ª interface: deriva de relógio por 10 min", test_device_link_drift},
+        {"duas interfaces: portas e rotas", test_two_devices_mapping},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;
