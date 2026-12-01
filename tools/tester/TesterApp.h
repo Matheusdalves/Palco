@@ -6,6 +6,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "miniaudio.h"
+#include "palco/DeviceLink.h"
 #include "palco/Engine.h"
 #include "palco/InterfaceProfile.h"
 #include "palco/MidiControl.h"
@@ -40,6 +42,7 @@ public:
 
     void onMidi(const unsigned char* data, size_t size);  // chamado pela thread do MIDI
     void renderAudio(float* out, int frames);             // chamado pela thread de áudio
+    void renderAudio2(float* out, int frames);            // thread de áudio da 2ª interface
     // Fechar a janela (X, Alt+F4): false = há edição não salva; a pergunta aparece na tela.
     bool requestClose();
     bool closeApproved() const { return closeApproved_; }
@@ -378,6 +381,7 @@ private:
     int devTab_ = 0;
     bool devAdvanced_ = false;
     int cardMenu_ = -1;               // perfil do menu "⋯" aberto
+    int cardMenuDev_ = -1, cardMenuRole_ = 0;  // aparelho e papel (1 principal, 2 secundária) do cartão do menu
     int removeAsk_ = -1;              // perfil a remover (confirmação)
     int imageFor_ = -1;               // perfil que vai receber a foto escolhida
     std::function<std::string()> pickImage_;
@@ -402,6 +406,45 @@ private:
     std::vector<bool> boxUsed_;
     void openOutputsBox(int pi);
     void drawOutputsBox();
+    // Duas interfaces: principal (dá o relógio) + secundária pela ponte (DeviceLink).
+    std::string dev2Key_, dev2Name_;  // secundária escolhida (config "device2")
+    int dev2SavedCh_ = 2;             // canais dela (para manter as saídas mesmo desconectada)
+    int ch1_ = 0, ch2_ = 0;           // canais de cada uma no motor (principal primeiro; ch2_ = 0: só uma)
+    ma_device device2_{};
+    bool device2Open_ = false, dev2Lost_ = false, dev2Exclusive_ = false;
+    int dev2Channels_ = 0, period2_ = 0, periods2_ = 1;
+    std::atomic<int> maxPull2_{0}, maxPush1_{0};
+    int seenPush1_ = 0;  // maior bloco que a 2ª placa já pediu (thread dela)
+    palco::DeviceLink link_;
+    std::atomic<bool> linkOn_{false};
+    std::atomic<int> linkBusy_{0};
+    std::vector<float> dev2Scratch_;  // ponte -> canais da 2ª placa (só a thread dela)
+    std::vector<float> primDelay_, primTmp_;  // linha de atraso da principal (alinhamento)
+    int primDelayCap_ = 0;
+    int64_t primDelayW_ = 0;          // só a thread da principal
+    std::atomic<int> primDelayFrames_{0};
+    float adj1Ms_ = 0, adj2Ms_ = 0;   // ajuste fino por interface (±20 ms)
+    double bridgeMs_ = 0, delay1Ms_ = 0, estOffsetMs_ = 0;
+    int activeProfile2_ = -1;
+    palco::InterfaceProfile combo_;   // portas das duas, com o nome de cada uma
+    std::string name1_, name2_;
+    bool savedRoutesDual_ = false;    // as rotas salvas no config são das duas interfaces
+    std::set<std::string> askedKeys_; // "Não, seguir com a …": não pergunta de novo até desconectar
+    std::string askKey_;              // interface conectada esperando a pergunta
+    bool newDevBadge_ = false;
+    bool exclNoticeOff_ = false;      // aviso "o som do Windows está mudo" dispensado (config)
+    std::string logPonte_;            // PALCO_LOG_PONTE: registra o nível do FIFO e a razão a cada 1 s
+    double logPonteAt_ = 0;
+    bool dual() const { return ch2_ > 0; }
+    int secondaryIndex() const;
+    void openSecondary();
+    void closeSecondary();
+    void updateAlignment();
+    void rebuildCombo();
+    void useAsSecondary(int devIdx);
+    void useAsPrimary(int devIdx);
+    void stopSecondary();
+    void drawLinkAsk();
     void addDevice(int idx);
     void removeProfile(int pi);
     void setProfileImage(int pi, const std::string& file);
