@@ -124,6 +124,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     if (const char* v = std::getenv("PALCO_TESTE_EDICAO")) testEdit_ = v;
     if (const char* v = std::getenv("PALCO_TESTE_RESPOSTA")) testAnswer_ = v;  // teste: respostas às perguntas (s/n/c, r/d/a)  // teste: abre o editor e faz uma mudança
     ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
+    reloadProfiles();
     refreshDevices();
     loadSettings();
     std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
@@ -178,12 +179,53 @@ TesterApp::~TesterApp() {
 
 // ---------------- Áudio ----------------
 
+namespace {
+// Chave estável do aparelho (o ID do endpoint no WASAPI), para comparar listas.
+std::string deviceKey(const ma_device_id& id, const char* name) {
+#ifdef _WIN32
+    const int n = WideCharToMultiByte(CP_UTF8, 0, id.wasapi, -1, nullptr, 0, nullptr, nullptr);
+    if (n > 1) {
+        std::string s(size_t(n - 1), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, id.wasapi, -1, s.data(), n, nullptr, nullptr);
+        return s;
+    }
+#endif
+    return name ? name : "";
+}
+// ID do aparelho USB/PCI por trás do endpoint (ex.: "{2}.\\?\usb#vid_0d8c&pid_0102&mi_00#…"), lido do registro.
+std::string endpointHwId(const ma_device_id& id) {
+#ifdef _WIN32
+    std::wstring ep(id.wasapi);
+    const size_t dot = ep.find(L"}.{");
+    if (dot == std::wstring::npos) return "";
+    const std::wstring guid = ep.substr(dot + 2);
+    const std::wstring key = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render\\" + guid + L"\\Properties";
+    wchar_t buf[1024] = {};
+    DWORD size = sizeof buf;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), L"{233164c8-1b2c-4c7d-bc68-b671687a2567},1", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+                     nullptr, buf, &size) != ERROR_SUCCESS)
+        return "";
+    const int n = WideCharToMultiByte(CP_UTF8, 0, buf, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return "";
+    std::string s(size_t(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, buf, -1, s.data(), n, nullptr, nullptr);
+    return s;
+#else
+    (void)id;
+    return "";
+#endif
+}
+}  // namespace
+
 void TesterApp::refreshDevices() {
+    // mantém a placa escolhida pelo aparelho (a lista pode mudar de ordem quando algo é conectado)
+    const std::string selKey = deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size()) ? devices_[size_t(deviceIdx_)].key : "";
     devices_.clear();
     if (!ctxOk_) return;
     ma_device_info* infos = nullptr;
     ma_uint32 count = 0;
     if (ma_context_get_devices(&ctx_, &infos, &count, nullptr, nullptr) != MA_SUCCESS) return;
+    int keep = -1;
     for (ma_uint32 i = 0; i < count; ++i) {
         ma_device_info full{};
         unsigned maxCh = 2;
@@ -192,10 +234,99 @@ void TesterApp::refreshDevices() {
             for (ma_uint32 f = 0; f < full.nativeDataFormatCount; ++f) maxCh = std::max<unsigned>(maxCh, full.nativeDataFormats[f].channels);
             if (maxCh == 0) maxCh = 2;
         }
-        devices_.push_back({infos[i].name, infos[i].id, maxCh, infos[i].isDefault != 0});
-        if (deviceIdx_ < 0 && infos[i].isDefault) deviceIdx_ = int(i);
+        devices_.push_back({infos[i].name, infos[i].id, maxCh, infos[i].isDefault != 0, endpointHwId(infos[i].id), deviceKey(infos[i].id, infos[i].name)});
+        if (!selKey.empty() && devices_.back().key == selKey) keep = int(i);
+        if (deviceIdx_ < 0 && selKey.empty() && infos[i].isDefault) deviceIdx_ = int(i);
     }
+    if (!selKey.empty()) deviceIdx_ = keep;  // sumiu: volta para "Padrão do Windows" só na tela (a placa aberta não muda)
     if (deviceIdx_ >= int(devices_.size())) deviceIdx_ = devices_.empty() ? -1 : 0;
+}
+
+// ---------------- Perfis de interface ----------------
+
+std::string TesterApp::profilesDir() const {
+    const auto u = (fs::u8path(settingsPath_).parent_path() / "perfis").u8string();
+    return std::string(u.begin(), u.end());
+}
+
+void TesterApp::reloadProfiles() { profiles_ = palco::loadProfiles(profilesDir(), &profileFiles_); }
+
+int TesterApp::profileForDevice(int idx) const {
+    if (idx < 0 || idx >= int(devices_.size())) return -1;
+    for (size_t i = 0; i < profiles_.size(); ++i)
+        if (palco::profileMatches(profiles_[i], devices_[size_t(idx)].hwId, devices_[size_t(idx)].name)) return int(i);
+    return -1;
+}
+
+int TesterApp::openDeviceIndex() const {
+    if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size())) return deviceIdx_;
+    for (size_t i = 0; i < devices_.size(); ++i)
+        if (devices_[i].isDefault) return int(i);
+    return -1;
+}
+
+void TesterApp::saveProfileRoutes() {
+    if (activeProfile_ < 0 || activeProfile_ >= int(profiles_.size())) return;
+    auto& p = profiles_[size_t(activeProfile_)];
+    p.routes.clear();
+    for (int b = 0; b < palco::kNumBuses; ++b) p.routes.push_back({kBusKeys[b], routes_[b].mode, routes_[b].a, routes_[b].b});
+    std::string err;
+    if (!palco::saveProfile(profileFiles_[size_t(activeProfile_)], p, err)) message_ += "Perfil: " + err + "\n";
+}
+
+void TesterApp::openProfileDevice(int idx) {
+    deviceIdx_ = idx;
+    exclusiveStalled_ = false;
+    deviceLost_ = false;
+    openAudio();  // aplica o perfil (canais, modo e rotas)
+    saveSettings();
+}
+
+// Observa a lista de placas (a cada 3 s): desconexão da placa aberta e interface com perfil conectada.
+void TesterApp::pollDevices(bool force) {
+    if (!ctxOk_ || (!force && ImGui::GetTime() - devPollAt_ < 3.0)) return;
+    devPollAt_ = ImGui::GetTime();
+    ma_device_info* infos = nullptr;
+    ma_uint32 count = 0;
+    if (ma_context_get_devices(&ctx_, &infos, &count, nullptr, nullptr) != MA_SUCCESS) return;
+    std::vector<std::string> keys;
+    for (ma_uint32 i = 0; i < count; ++i) keys.push_back(deviceKey(infos[i].id, infos[i].name));
+    std::sort(keys.begin(), keys.end());
+    const bool playing = engine_ && engine_->isPlaying();
+    if (keys != devPollKeys_) {
+        std::vector<std::string> added;
+        for (const auto& k : keys)
+            if (!std::binary_search(devPollKeys_.begin(), devPollKeys_.end(), k)) added.push_back(k);
+        const bool first = devPollKeys_.empty();
+        devPollKeys_ = keys;
+        refreshDevices();
+        if (!openKey_.empty()) {
+            const bool present = std::binary_search(keys.begin(), keys.end(), openKey_);
+            if (!present && !deviceLost_) deviceLost_ = true;  // aviso âmbar; o Palco não troca de saída sozinho
+            if (present && deviceLost_) {
+                for (size_t i = 0; i < devices_.size(); ++i)
+                    if (devices_[i].key == openKey_) pendingOpenKey_ = openKey_;  // voltou: reabre (parado)
+            }
+        }
+        if (!first)
+            for (const auto& k : added)
+                for (size_t i = 0; i < devices_.size(); ++i)
+                    if (devices_[i].key == k && k != openKey_ && profileForDevice(int(i)) >= 0) pendingOpenKey_ = k;
+    }
+    if (!pendingOpenKey_.empty() && !playing) {
+        const std::string k = pendingOpenKey_;
+        pendingOpenKey_.clear();
+        for (size_t i = 0; i < devices_.size(); ++i)
+            if (devices_[i].key == k) {
+                openProfileDevice(int(i));
+                break;
+            }
+    }
+}
+
+void TesterApp::beep(int channel) {
+    testSide_.store(channel, std::memory_order_relaxed);
+    testSeq_.fetch_add(1, std::memory_order_release);
 }
 
 void TesterApp::closeAudio() {
@@ -206,6 +337,13 @@ void TesterApp::closeAudio() {
 }
 
 void TesterApp::openAudio() {
+    // Perfil da interface: canais e modo vêm dele; as rotas também, se já foram escolhidas.
+    const int devIdx = openDeviceIndex();
+    activeProfile_ = profileForDevice(devIdx);
+    if (activeProfile_ >= 0) {
+        outputs_ = profiles_[size_t(activeProfile_)].channels;
+        exclusive_ = profiles_[size_t(activeProfile_)].exclusive;
+    }
     {
         std::lock_guard<std::mutex> lock(midiMutex_);
         closeAudio();
@@ -222,6 +360,14 @@ void TesterApp::openAudio() {
     if (routesSaved_ && savedRoutesOutputs_ == outputs_)  // roteamento salvo (mesmo número de saídas)
         for (int b = 0; b < palco::kNumBuses; ++b)
             if (savedHas_[b]) routes_[b] = savedRoutes_[b];
+    bool needWizard = false;
+    if (activeProfile_ >= 0) {
+        const auto& p = profiles_[size_t(activeProfile_)];
+        if (p.routes.empty()) needWizard = true;  // interface nova: pergunta para onde vai cada parte
+        for (const auto& pr : p.routes)
+            for (int b = 0; b < palco::kNumBuses; ++b)
+                if (pr.bus == kBusKeys[b]) routes_[b] = Route{std::clamp(pr.mode, 0, b >= palco::BusDrums ? 3 : 2), pr.a, pr.b};
+    }
     // rota apontando para uma saída que não existe: desligada (com aviso)
     for (int b = 0; b < palco::kNumBuses; ++b) {
         Route& r = routes_[b];
@@ -277,6 +423,10 @@ void TesterApp::openAudio() {
         return;
     }
     deviceOpen_ = true;
+    openKey_ = devIdx >= 0 ? devices_[size_t(devIdx)].key : "";
+    openName_ = devIdx >= 0 ? devices_[size_t(devIdx)].name : "";
+    deviceLost_ = false;
+    if (needWizard) startRouteWizard();
     static const char* fmtNames[] = {"?", "8 bits", "16 bits", "24 bits", "32 bits", "float"};
     const int fi = int(device_.playback.internalFormat);
     char b[320];
@@ -2150,12 +2300,16 @@ void TesterApp::draw() {
         if (tf != watchFrames_) {
             watchFrames_ = tf;
             watchAt_ = now;
-        } else if (exclusiveActive_ && now - watchAt_ > 1.5) {
-            exclusiveStalled_ = true;
-            openAudio();
+        } else if (exclusiveActive_ && !deviceLost_ && now - watchAt_ > 1.5) {
+            pollDevices(true);  // a placa foi desconectada? então não é o exclusivo que travou
+            if (!deviceLost_) {
+                exclusiveStalled_ = true;
+                openAudio();
+            }
             watchAt_ = now;
         }
     }
+    pollDevices();
     if (sectionsDirty_ && engine_ && !engine_->isPlaying()) {  // seções editadas enquanto tocava
         sectionsDirty_ = false;
         const int cur = engine_->currentSong();
@@ -2709,7 +2863,7 @@ void TesterApp::drawFooter() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos() + ImVec2(4 * S, 6 * S);
     const float h = ImGui::GetTextLineHeight();
-    const ImVec4 dot = deviceOpen_ ? kAccent : kRed;
+    const ImVec4 dot = deviceLost_ ? kAmber : deviceOpen_ ? kAccent : kRed;
     dl->AddCircleFilled(ImVec2(p.x + 4 * S, p.y + h / 2), 6 * S, col(dot, 0.18f));
     dl->AddCircleFilled(ImVec2(p.x + 4 * S, p.y + h / 2), 3.5f * S, col(dot));
     ImGui::SetCursorScreenPos(ImVec2(p.x + 16 * S, p.y));
@@ -2729,6 +2883,11 @@ void TesterApp::drawFooter() {
         }
     } else {
         ImGui::TextColored(kRed, "Sem saída de áudio: veja Saídas.  %s", audioStatus_.c_str());
+    }
+    if (deviceLost_) {
+        ImGui::SameLine(0, 24 * S);
+        ImGui::TextColored(kAmber, "%s desconectada: reconecte o cabo (o Palco não troca de saída sozinho)",
+                           activeProfile_ >= 0 ? profiles_[size_t(activeProfile_)].name.c_str() : "Placa");
     }
     if (monoWindows_ && split_ && !exclusiveActive_) {
         ImGui::SameLine(0, 24 * S);
@@ -4472,6 +4631,8 @@ void TesterApp::drawGuards() {
         }
         ImGui::EndPopup();
     }
+    drawRouteWizard();
+    drawMakeProfile();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(3);
 }
@@ -6508,7 +6669,41 @@ void TesterApp::drawOutputs() {
         if (dropdown("dev", 460 * S, names, &sel, "Placa de som (aplica ao clicar em \"Aplicar e abrir a placa\")", 40 * S)) deviceIdx_ = sel - 1;
     }
     ImGui::SameLine(0, 8 * S);
-    if (button("Atualizar lista", BtnSecondary, ImVec2(0, 40 * S))) refreshDevices();
+    if (button("Atualizar lista", BtnSecondary, ImVec2(0, 40 * S))) {
+        reloadProfiles();
+        refreshDevices();
+    }
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    // Perfil da interface: selo verde quando aplicado; senão, criar um com o teste de bips.
+    const palco::InterfaceProfile* prof = activeProfile_ >= 0 && activeProfile_ < int(profiles_.size()) ? &profiles_[size_t(activeProfile_)] : nullptr;
+    if (prof && deviceOpen_) {
+        const ImVec4 c = deviceLost_ ? kAmber : kAccent;
+        const std::string t = deviceLost_ ? prof->name + " desconectada · reconecte o cabo" : prof->name + " conectada · perfil aplicado";
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImGui::PushFont(F(uiFonts().label));
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        const ImVec2 sz(ts.x + 34 * S, ts.y + 12 * S);
+        dl->AddRectFilled(p0, p0 + sz, col(alpha(c, 0.14f)), sz.y / 2);
+        dl->AddRect(p0, p0 + sz, col(alpha(c, 0.55f)), sz.y / 2);
+        dl->AddCircleFilled(ImVec2(p0.x + 14 * S, p0.y + sz.y / 2), 4 * S, col(c));
+        dl->AddText(ImVec2(p0.x + 24 * S, p0.y + 6 * S), col(c), t.c_str());
+        ImGui::Dummy(sz);
+        ImGui::PopFont();
+        ImGui::SameLine(0, 10 * S);
+        if (button("Escolher rotas de novo", BtnSecondary, ImVec2(0, sz.y))) startRouteWizard();
+        ImGui::SameLine(0, 8 * S);
+        if (button("Refazer perfil", BtnSecondary, ImVec2(0, sz.y), "Toca um bip por canal e pergunta em qual porta saiu")) startMakeProfile();
+    } else if (deviceOpen_) {
+        if (button("Criar perfil desta interface", BtnSecondary, ImVec2(0, 34 * S),
+                   "Toca um bip por canal e pergunta em qual porta e lado saiu. Depois as saídas aparecem pela ordem das portas."))
+            startMakeProfile();
+        ImGui::SameLine(0, 10 * S);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8 * S);
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "Com um perfil, as saídas aparecem como Porta 1, Porta 2… na ordem física da interface.");
+        ImGui::PopFont();
+    }
     ImGui::Dummy(ImVec2(0, 4 * S));
 
     // número de saídas e buffer
@@ -6559,17 +6754,22 @@ void TesterApp::drawOutputs() {
     std::vector<std::string> outNames;
     for (int o = 0; o < outputs_; ++o)
         outNames.push_back("Saída " + std::to_string(o + 1) + (deviceOpen_ && o >= devChannels_ ? " (sem som)" : ""));
+    const std::vector<palco::PortChoice> ports = prof ? palco::portChoices(*prof) : std::vector<palco::PortChoice>{};
     auto describe = [&](const Route& r) -> std::string {
         if (r.mode == 2) return "desligado";
-        if (r.mode == 1) return outNames[size_t(r.a)];
+        if (prof) {
+            const int k = palco::findPortChoice(ports, r.mode == 0 ? 0 : 1, r.a, r.b);
+            if (k >= 0) return ports[size_t(k)].label;
+        }
+        if (r.mode == 1) return r.a >= 0 && r.a < int(outNames.size()) ? outNames[size_t(r.a)] : "?";
         return "Saídas " + std::to_string(r.a + 1) + " e " + std::to_string(r.b + 1);
     };
     bool changed = false;
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(10 * S, 6 * S));
     if (ImGui::BeginTable("routes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("Parte");
-        ImGui::TableSetupColumn("Saída");
-        ImGui::TableSetupColumn("2ª saída");
+        ImGui::TableSetupColumn(prof ? "Porta" : "Saída");
+        ImGui::TableSetupColumn(prof ? "Na placa" : "2ª saída");
         ImGui::PushFont(F(uiFonts().label));
         ImGui::TableHeadersRow();
         ImGui::PopFont();
@@ -6590,6 +6790,45 @@ void TesterApp::drawOutputs() {
             }
             if (group) ImGui::TextColored(lighten(kMuted, 0.4f), "%s", kBusNames[b]);
             else ImGui::TextUnformatted(kBusNames[b]);
+            if (prof) {
+                // Com perfil: uma escolha só, na ordem física (Porta 1 (estéreo), Porta 1 Esq, Porta 1 Dir…).
+                // O motor continua recebendo os canais da placa; aqui só traduz.
+                ImGui::TableNextColumn();
+                std::vector<std::string> items;
+                if (group) items.push_back("Igual à Banda");
+                items.push_back("Desligado");
+                const int base = int(items.size());
+                for (const auto& pc : ports) items.push_back(pc.label);
+                int sel = -1;
+                if (r.mode == 3) sel = 0;
+                else if (r.mode == 2) sel = base - 1;
+                else {
+                    const int k = palco::findPortChoice(ports, r.mode, r.a, r.b);
+                    if (k >= 0) sel = base + k;
+                    else {
+                        items.push_back("Outro: " + describe(r));  // rota antiga que não é uma porta do perfil
+                        sel = int(items.size()) - 1;
+                    }
+                }
+                const int before = sel;
+                if (dropdown("port", 230 * S, items, &sel) && sel != before) {
+                    changed = true;
+                    if (group && sel == 0) r.mode = 3;
+                    else if (sel == base - 1) r.mode = 2;
+                    else if (sel >= base && sel < base + int(ports.size())) {
+                        const auto& pc = ports[size_t(sel - base)];
+                        r = Route{pc.mode, pc.a, pc.mode == 0 ? pc.b : pc.a};
+                    }
+                }
+                ImGui::TableNextColumn();
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5 * S);
+                if (r.mode == 3) ImGui::TextColored(kMuted, "como a Banda: %s", describe(routes_[palco::BusBand]).c_str());
+                else if (r.mode == 2) ImGui::TextColored(kMuted, "—");
+                else if (r.mode == 0) ImGui::TextColored(kMuted, "canais %d e %d da placa", r.a + 1, r.b + 1);
+                else ImGui::TextColored(kMuted, "canal %d da placa", r.a + 1);
+                ImGui::PopID();
+                continue;
+            }
             // "Saída": [Igual à Banda] · Desligado · Saída 1..N
             ImGui::TableNextColumn();
             std::vector<std::string> first;
@@ -6643,12 +6882,16 @@ void TesterApp::drawOutputs() {
             savedHas_[b] = true;
         }
         saveSettings();
+        if (prof) saveProfileRoutes();  // as rotas ficam guardadas no perfil desta interface
     }
     ImGui::PushFont(F(uiFonts().label));
-    ImGui::TextColored(kMuted, "Uma saída = mono; com a 2ª saída, estéreo (1ª esquerda, 2ª direita). Os grupos vêm do mixer; \"Igual à Banda\" é o padrão.");
+    if (prof)
+        ImGui::TextColored(kMuted, "Estéreo usa os dois lados da porta (Esq e Dir); Esq ou Dir sozinho = mono. Os grupos vêm do mixer; \"Igual à Banda\" é o padrão.");
+    else
+        ImGui::TextColored(kMuted, "Uma saída = mono; com a 2ª saída, estéreo (1ª esquerda, 2ª direita). Os grupos vêm do mixer; \"Igual à Banda\" é o padrão.");
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, 4 * S));
-    if (button("Voltar ao roteamento padrão", BtnSecondary)) {
+    if (!prof && button("Voltar ao roteamento padrão", BtnSecondary)) {
         defaultRoutes();
         applyRoutes();
         routesSaved_ = false;
@@ -6688,7 +6931,17 @@ void TesterApp::drawOutputs() {
     ImGui::PushFont(F(uiFonts().label));
     ImGui::TextColored(kMuted, "Cada botão toca 4 bipes curtos numa saída só. Com 2 saídas, a Saída 1 é o lado esquerdo e a Saída 2 o direito.");
     ImGui::PopFont();
-    for (int o = 0; o < std::min(outputs_, 8); ++o) {
+    if (prof) {  // um bip por lado de cada porta, na ordem física
+        int n = 0;
+        for (const auto& pc : ports) {
+            if (pc.mode != 1) continue;
+            if (n++ % 4) ImGui::SameLine(0, 8 * S);
+            ImGui::PushID(n);
+            if (button(("Bip " + pc.label).c_str(), BtnSecondary)) beep(pc.a);
+            ImGui::PopID();
+        }
+    }
+    for (int o = 0; !prof && o < std::min(outputs_, 8); ++o) {
         if (o) ImGui::SameLine(0, 8 * S);
         char lab[48];
         std::snprintf(lab, sizeof lab, outputs_ == 2 ? (o == 0 ? "Bip na Saída 1 (esquerda)" : "Bip na Saída 2 (direita)") : "Bip na Saída %d",
@@ -6811,4 +7064,276 @@ void TesterApp::drawHelp() {
     ImGui::TextColored(kMuted, "A setlist e a placa escolhida ficam salvas para a próxima vez.");
     ImGui::PopFont();
     ImGui::PopTextWrapPos();
+}
+
+// ---------------- Assistentes de perfil de interface ----------------
+
+namespace {
+const int kWizBuses[4] = {palco::BusBand, palco::BusClick, palco::BusGuide, palco::BusPad};
+const char* kWizNames[4] = {"Banda (PA)", "Click", "Guia", "Pad"};
+// "vid_0d8c&pid_0102" do ID do aparelho, em maiúsculas ("" se não for USB)
+std::string vidPid(const std::string& hwId) {
+    std::string low = hwId;
+    for (char& c : low) c = char(std::tolower((unsigned char)c));
+    const size_t v = low.find("vid_");
+    if (v == std::string::npos || low.compare(v + 8, 5, "&pid_") != 0 || v + 17 > low.size()) return "";
+    std::string s = hwId.substr(v, 17);
+    for (char& c : s) c = char(std::toupper((unsigned char)c));
+    return s;
+}
+}  // namespace
+
+void TesterApp::startRouteWizard() {
+    if (activeProfile_ < 0 || activeProfile_ >= int(profiles_.size())) return;
+    const auto ports = palco::portChoices(profiles_[size_t(activeProfile_)]);
+    for (int i = 0; i < 4; ++i) {
+        const Route& r = routes_[kWizBuses[i]];
+        const int k = r.mode == 2 ? -1 : palco::findPortChoice(ports, r.mode == 0 ? 0 : 1, r.a, r.b);
+        wizSel_[i] = k + 1;  // 0 = desligado
+    }
+    if (wizSel_[0] == 0 && !ports.empty()) wizSel_[0] = 1;  // Banda: primeira porta
+    routeWizard_ = true;
+    openRouteWizard_ = true;
+}
+
+void TesterApp::drawRouteWizard() {
+    if (!routeWizard_ || activeProfile_ < 0 || activeProfile_ >= int(profiles_.size())) {
+        routeWizard_ = false;
+        return;
+    }
+    const float S = ui();
+    const auto& prof = profiles_[size_t(activeProfile_)];
+    const auto ports = palco::portChoices(prof);
+    if (openRouteWizard_ && !ImGui::IsPopupOpen("##rotasperfil")) ImGui::OpenPopup("##rotasperfil");
+    openRouteWizard_ = false;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("##rotasperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted("Para onde vai cada parte?");
+    ImGui::PopFont();
+    ImGui::TextColored(kMuted, "%s · os grupos da música (Bateria, Baixo…) ficam \"Igual à Banda\".", prof.name.c_str());
+    std::vector<std::string> items{"Desligado"};
+    for (const auto& pc : ports) items.push_back(pc.label);
+    for (int i = 0; i < 4; ++i) {
+        ImGui::PushID(i);
+        const ImVec2 cp = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(cp + ImVec2(0, 13 * S), cp + ImVec2(8 * S, 21 * S), col(busColor(kWizBuses[i])), 2 * S);
+        ImGui::SetCursorScreenPos(cp + ImVec2(14 * S, 0));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 9 * S);
+        ImGui::TextUnformatted(kWizNames[i]);
+        ImGui::SameLine(150 * S);
+        ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, cp.y));
+        dropdown("w", 260 * S, items, &wizSel_[i], nullptr, 34 * S);
+        ImGui::PopID();
+    }
+    // click/guia no mesmo canal que a banda ou o pad: aviso vermelho
+    auto chans = [&](int sel) {
+        std::vector<int> c;
+        if (sel > 0 && sel <= int(ports.size())) {
+            c.push_back(ports[size_t(sel - 1)].a);
+            if (ports[size_t(sel - 1)].mode == 0) c.push_back(ports[size_t(sel - 1)].b);
+        }
+        return c;
+    };
+    bool leak = false;
+    for (int m : {0, 3})
+        for (int q : {1, 2})
+            for (int a : chans(wizSel_[m]))
+                for (int b : chans(wizSel_[q])) leak |= a == b;
+    if (leak) ImGui::TextColored(kRed, "Atenção: click ou guia na mesma porta que a banda (PA).");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    if (button("Salvar", BtnPrimary, ImVec2(130 * S, 34 * S))) {
+        for (int i = 0; i < 4; ++i) {
+            const int s = wizSel_[i];
+            Route& r = routes_[kWizBuses[i]];
+            if (s <= 0 || s > int(ports.size())) r = Route{2, 0, 1};
+            else {
+                const auto& pc = ports[size_t(s - 1)];
+                r = Route{pc.mode, pc.a, pc.mode == 0 ? pc.b : pc.a};
+            }
+        }
+        for (int b = palco::BusDrums; b < palco::kNumBuses; ++b) routes_[b] = Route{3, 0, 1};
+        applyRoutes();
+        routesSaved_ = true;
+        savedRoutesOutputs_ = outputs_;
+        for (int b = 0; b < palco::kNumBuses; ++b) {
+            savedRoutes_[b] = routes_[b];
+            savedHas_[b] = true;
+        }
+        saveSettings();
+        saveProfileRoutes();
+        routeWizard_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, 8 * S);
+    if (button("Agora não", BtnSecondary, ImVec2(130 * S, 34 * S))) {
+        routeWizard_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+void TesterApp::startMakeProfile() {
+    const int di = openDeviceIndex();
+    if (di < 0 || !deviceOpen_) return;
+    // todos os canais que a placa abriu precisam existir no motor para o bip chegar neles
+    if (cbOutputs_ < devChannels_) {
+        outputs_ = devChannels_;
+        openAudio();
+    }
+    mkChannels_ = std::clamp(devChannels_, 1, 32);
+    const int pi = profileForDevice(di);
+    mkPorts_ = pi >= 0 && !profiles_[size_t(pi)].ports.empty() ? int(profiles_[size_t(pi)].ports.size()) : std::max(1, (mkChannels_ + 1) / 2);
+    mkPort_.assign(size_t(mkChannels_), 0);
+    mkSide_.assign(size_t(mkChannels_), 0);
+    std::snprintf(mkName_, sizeof mkName_, "%s", pi >= 0 ? profiles_[size_t(pi)].name.c_str() : devices_[size_t(di)].name.c_str());
+    mkError_.clear();
+    mkStep_ = 0;
+    mkProf_ = true;
+    openMkProf_ = true;
+}
+
+void TesterApp::drawMakeProfile() {
+    if (!mkProf_) return;
+    const float S = ui();
+    const int di = openDeviceIndex();
+    if (openMkProf_ && !ImGui::IsPopupOpen("##criarperfil")) ImGui::OpenPopup("##criarperfil");
+    openMkProf_ = false;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("##criarperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    auto close = [&] {
+        mkProf_ = false;
+        ImGui::CloseCurrentPopup();
+    };
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted("Criar perfil desta interface");
+    ImGui::PopFont();
+    if (di < 0) {
+        ImGui::TextColored(kRed, "A placa não está mais na lista.");
+        if (button("Fechar", BtnSecondary, ImVec2(130 * S, 34 * S))) close();
+        ImGui::EndPopup();
+        return;
+    }
+    static int lastBeep = -1;
+    if (mkStep_ == 0) {
+        lastBeep = -1;
+        ImGui::Text("%s · %d canais", devices_[size_t(di)].name.c_str(), mkChannels_);
+        ImGui::TextColored(kAmber, "Tire o fone antes: vou tocar 4 bipes curtos em cada canal, no volume normal.");
+        ImGui::TextColored(kMuted, "Para cada bip, você diz em qual porta (conector) e de que lado ele saiu.");
+        if (devices_[size_t(di)].maxChannels > unsigned(mkChannels_))
+            ImGui::TextColored(kAmber, "A placa abriu com %d canais, mas aceita até %u: ajuste os alto-falantes no Windows antes.", mkChannels_,
+                               devices_[size_t(di)].maxChannels);
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        ImGui::TextUnformatted("Quantas portas (conectores) a interface tem?");
+        stepper("mkports", &mkPorts_, 1, 16, "Conectores físicos de saída");
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (button("Começar", BtnPrimary, ImVec2(130 * S, 34 * S))) {
+            if (engine_ && engine_->isPlaying()) engine_->pause();
+            mkStep_ = 1;
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(130 * S, 34 * S))) close();
+    } else if (mkStep_ <= mkChannels_) {
+        const int ch = mkStep_ - 1;
+        if (lastBeep != ch) {
+            lastBeep = ch;
+            beep(ch);
+        }
+        ImGui::Text("Canal %d de %d: em qual porta e lado saiu o bip?", ch + 1, mkChannels_);
+        if (button("Tocar de novo", BtnSecondary, ImVec2(0, 30 * S))) beep(ch);
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        for (int p = 1; p <= mkPorts_; ++p) {
+            if (p > 1 && (p - 1) % 8) ImGui::SameLine(0, 6 * S);
+            ImGui::PushID(p);
+            if (button(("Porta " + std::to_string(p)).c_str(), mkPort_[size_t(ch)] == p ? BtnPrimary : BtnSecondary, ImVec2(96 * S, 34 * S)))
+                mkPort_[size_t(ch)] = p;
+            ImGui::PopID();
+        }
+        static const char* sides[] = {"Esq", "Dir", "Os dois"};
+        for (int s = 1; s <= 3; ++s) {
+            if (s > 1) ImGui::SameLine(0, 6 * S);
+            if (button(sides[s - 1], mkSide_[size_t(ch)] == s ? BtnPrimary : BtnSecondary, ImVec2(96 * S, 34 * S))) mkSide_[size_t(ch)] = s;
+        }
+        ImGui::SameLine(0, 18 * S);
+        bool next = false;
+        if (button("Não saiu", BtnSecondary, ImVec2(110 * S, 34 * S))) {
+            mkPort_[size_t(ch)] = 0;
+            mkSide_[size_t(ch)] = 0;
+            next = true;
+        }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (button("Voltar", BtnSecondary, ImVec2(110 * S, 34 * S))) --mkStep_;
+        ImGui::SameLine(0, 8 * S);
+        const bool ok = mkPort_[size_t(ch)] > 0 && mkSide_[size_t(ch)] > 0;
+        ImGui::BeginDisabled(!ok);
+        if (button("Próximo", BtnPrimary, ImVec2(110 * S, 34 * S))) next = true;
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(110 * S, 34 * S))) close();
+        if (next) ++mkStep_;
+    } else {
+        // Resumo e nome
+        palco::InterfaceProfile p;
+        mkError_.clear();
+        for (int port = 1; port <= mkPorts_; ++port) {
+            int l = -1, r = -1, both = -1;
+            for (int c = 0; c < mkChannels_; ++c) {
+                if (mkPort_[size_t(c)] != port) continue;
+                int& slot = mkSide_[size_t(c)] == 1 ? l : mkSide_[size_t(c)] == 2 ? r : both;
+                if (slot >= 0) mkError_ = "A Porta " + std::to_string(port) + " recebeu dois canais no mesmo lado: refaça o teste.";
+                slot = c;
+            }
+            palco::ProfilePort pt;
+            pt.label = "Porta " + std::to_string(port);
+            if (l >= 0 && r >= 0) { pt.left = l; pt.right = r; }
+            else if (both >= 0) pt.left = both;
+            else if (l >= 0) pt.left = l;
+            else if (r >= 0) pt.left = r;
+            else continue;
+            p.ports.push_back(pt);
+        }
+        ImGui::TextUnformatted("Resultado:");
+        for (const auto& pt : p.ports) {
+            if (pt.stereo()) ImGui::TextColored(kMuted, "%s: Esq = canal %d, Dir = canal %d", pt.label.c_str(), pt.left + 1, pt.right + 1);
+            else ImGui::TextColored(kMuted, "%s: canal %d (mono)", pt.label.c_str(), pt.left + 1);
+        }
+        if (p.ports.empty()) mkError_ = "Nenhum bip saiu: confira o volume e os cabos e tente de novo.";
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        ImGui::TextUnformatted("Nome do perfil");
+        textField("mkname", "Ex.: Minha interface", mkName_, sizeof mkName_, 320 * S);
+        if (!mkError_.empty()) ImGui::TextColored(kRed, "%s", mkError_.c_str());
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (button("Voltar", BtnSecondary, ImVec2(110 * S, 34 * S))) --mkStep_;
+        ImGui::SameLine(0, 8 * S);
+        ImGui::BeginDisabled(!mkError_.empty() || mkName_[0] == 0);
+        if (button("Salvar perfil", BtnPrimary, ImVec2(150 * S, 34 * S))) {
+            const Device& d = devices_[size_t(di)];
+            p.name = mkName_;
+            const std::string vp = vidPid(d.hwId);
+            if (!vp.empty()) p.match.push_back(vp);
+            else p.matchName.push_back(d.name);
+            p.channels = mkChannels_;
+            p.exclusive = exclusive_;
+            p.sampleRate = 48000;
+            std::string file = profilesDir() + "\\" + palco::profileFileName(p.name);
+            const int pi = profileForDevice(di);
+            if (pi >= 0) {  // refazendo: mesmo arquivo; as rotas (em canais) continuam valendo
+                file = profileFiles_[size_t(pi)];
+                p.routes = profiles_[size_t(pi)].routes;
+            }
+            std::string err;
+            if (palco::saveProfile(file, p, err)) {
+                reloadProfiles();
+                close();
+                openAudio();  // aplica o perfil; sem rotas salvas, abre "Para onde vai cada parte?"
+                saveSettings();
+            } else {
+                mkError_ = err;
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(110 * S, 34 * S))) close();
+    }
+    ImGui::EndPopup();
 }
