@@ -56,6 +56,11 @@ std::string arrangementLines(const Song& song);
 // Acha o caminho mesmo se os acentos estiverem gravados de outro jeito (NFC/NFD).
 std::string resolvePath(const std::string& pathUtf8);
 
+// Cancelar importações em andamento (ex.: ao fechar o programa): importFolder devolve erro
+// "importação cancelada" logo, sem gravar nada. Vale para todas as threads até desligar.
+void setImportCancel(bool cancel);
+bool importCancelled();
+
 // Abre o que o usuário apontar: pasta de VS ou arquivo .palco.
 std::unique_ptr<Song> openSong(const std::string& path, double sampleRate, std::string& error,
                                ImportReport* report = nullptr);

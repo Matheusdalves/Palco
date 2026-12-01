@@ -1,5 +1,7 @@
 #include "palco/Import.h"
 
+#include <atomic>
+
 #include <algorithm>
 #include <cmath>
 #include <cctype>
@@ -221,6 +223,7 @@ std::vector<float> envelope(int64_t frames, int channels, int64_t hop, Sample sa
     std::vector<float> env;
     env.reserve(size_t(frames / hop) + 1);
     for (int64_t h = 0; (h + 1) * hop <= frames; ++h) {
+        if ((h & 1023) == 0 && importCancelled()) break;  // fechando o programa
         double sum = 0.0;
         for (int64_t f = h * hop; f < (h + 1) * hop; ++f)
             for (int c = 0; c < channels; ++c) {
@@ -233,6 +236,12 @@ std::vector<float> envelope(int64_t frames, int channels, int64_t hop, Sample sa
 }
 
 }  // namespace
+
+namespace {
+std::atomic<bool> g_importCancel{false};
+}  // namespace
+void setImportCancel(bool c) { g_importCancel.store(c); }
+bool importCancelled() { return g_importCancel.load(std::memory_order_relaxed); }
 
 std::vector<GuideCue> findGuideCues(const float* samples, int64_t frames, int channels, double sr) {
     const int64_t hop = std::max<int64_t>(1, int64_t(sr * 0.01));

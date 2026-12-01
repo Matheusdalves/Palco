@@ -1,4 +1,5 @@
 #include "palco/Speech.h"
+#include "palco/SongLoader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -50,6 +51,7 @@ struct SpeechRecognizer::Impl {
         p.print_timestamps = false;
         p.suppress_blank = true;
         p.initial_prompt = kPrompt;
+        p.abort_callback = [](void*) { return importCancelled(); };  // fechar o programa interrompe
         // Trechos curtos: contexto de áudio menor deixa o codificador muito mais rápido.
         const double seconds = double(pcm16k.size()) / 16000.0;
         p.audio_ctx = std::min(1500, int(std::ceil(seconds / 30.0 * 1500.0)) + 32);
@@ -93,6 +95,7 @@ std::vector<std::string> SpeechRecognizer::transcribe(const StemAudio& a, const 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     const int ch = std::min(a.channels, 2);
     for (const GuideCue& c : cues) {
+        if (importCancelled()) break;
         // Um pouco de folga antes e depois, em 16 kHz mono (interpolação linear).
         const int64_t from = std::max<int64_t>(0, c.start - int64_t(a.sampleRate * 0.15));
         const int64_t to = std::min<int64_t>({a.frames, c.end + int64_t(a.sampleRate * 0.25),

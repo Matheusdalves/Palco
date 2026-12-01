@@ -1,5 +1,6 @@
 #include "palco/SongLoader.h"
 
+#include <atomic>
 #include <mutex>
 
 #include "palco/Speech.h"
@@ -485,6 +486,10 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
 
     const Stem* clickStem = nullptr;
     for (const auto& file : audio) {
+        if (importCancelled()) {
+            error = "importação cancelada";
+            return nullptr;
+        }
         const std::string name = utf8(file.filename());
         const StemRole role = classifyStem(name);
         Stem stem;
@@ -546,6 +551,10 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
     for (const auto& st : song->stems) len = std::max(len, st.numFrames());
     const int bars = std::max(1, int(std::ceil(double(len - song->gridOffset) / song->framesPerBar())));
     detectSections(*song, bars, report);
+    if (importCancelled()) {  // seções pela metade: não devolve nada (e ninguém grava .palco parcial)
+        error = "importação cancelada";
+        return nullptr;
+    }
 
     song->finalize();
     if (reportOut) *reportOut = report;
@@ -834,6 +843,10 @@ bool prepareVs(const std::string& folder, double sampleRate, std::string& palcoP
             for (const auto& e : fs::directory_iterator(dir, ec))
                 if (e.is_regular_file(ec) && e.path().extension() == ".palco") palcoPath = utf8(e.path());
             return true;
+        }
+        if (importCancelled()) {
+            error = "importação cancelada";
+            return false;
         }
         palcoPath = defaultPalcoPath(*song, report);
         if (!writeSongFile(*song, report, palcoPath, error)) return false;
