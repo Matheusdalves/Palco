@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "palco/Engine.h"
+#include "palco/InterfaceProfile.h"
 #include "palco/MidiControl.h"
 
 using namespace palco;
@@ -976,6 +978,83 @@ static void test_midi_custom_map() {
     CHECK(!midi.loadMap("note 60 song", err));
 }
 
+// Perfil de interface: tradução porta <-> canal da placa, leitura e gravação.
+static const char* kCmediaProfile =
+    "nome C-Media 7.1 USB\n"
+    "detectar VID_0D8C&PID_0102\n"
+    "canais 8\n"
+    "exclusivo 1\n"
+    "taxa 48000\n"
+    "porta 2 1 Porta 1\n"
+    "porta 8 7 Porta 2\n"
+    "porta 4 3 Porta 3\n"
+    "porta 6 5 Porta 4\n"
+    "rota banda 0 1 0\n"
+    "rota click 1 2 2\n"
+    "rota guia 1 3 3\n";
+
+static void test_profile_port_translation() {
+    InterfaceProfile p;
+    std::string err;
+    CHECK(profileFromText(kCmediaProfile, p, err));
+    CHECK(p.name == "C-Media 7.1 USB" && p.channels == 8 && p.exclusive && p.sampleRate == 48000);
+    CHECK(p.ports.size() == 4);
+    const auto c = portChoices(p);
+    CHECK(c.size() == 12);  // 4 portas x (estéreo, Esq, Dir), na ordem física
+    CHECK(c[0].label == "Porta 1 (estéreo)" && c[0].mode == 0 && c[0].a == 1 && c[0].b == 0);
+    CHECK(c[1].label == "Porta 1 Esq" && c[1].mode == 1 && c[1].a == 1);
+    CHECK(c[2].label == "Porta 1 Dir" && c[2].a == 0);
+    CHECK(c[3].label == "Porta 2 (estéreo)" && c[3].a == 7 && c[3].b == 6);
+    CHECK(c[7].label == "Porta 3 Esq" && c[7].a == 3);
+    CHECK(c[8].label == "Porta 3 Dir" && c[8].a == 2);
+    // rota em canais -> escolha da tela (e de volta)
+    CHECK(findPortChoice(c, 1, 2, 2) == 8);   // canal 3 da placa = Porta 3 Dir
+    CHECK(findPortChoice(c, 1, 3, 3) == 7);   // canal 4 = Porta 3 Esq
+    CHECK(findPortChoice(c, 0, 1, 0) == 0);   // Porta 1 com os lados certos
+    CHECK(findPortChoice(c, 0, 0, 1) == -1);  // lados trocados não é uma porta
+    CHECK(channelLabel(p, 6) == "Porta 2 Dir" && channelLabel(p, 5) == "Porta 4 Esq");
+    // mono
+    InterfaceProfile m;
+    CHECK(profileFromText("nome Mono\ncanais 2\nporta 1 0 Saída A\nporta 2 0 Saída B\n", m, err));
+    const auto cm = portChoices(m);
+    CHECK(cm.size() == 2 && cm[1].label == "Saída B" && cm[1].mode == 1 && cm[1].a == 1);
+    // erros
+    CHECK(!profileFromText("canais 2\n", m, err));                       // sem nome
+    CHECK(!profileFromText("nome X\ncanais 2\nporta 3 4 P\n", m, err));  // canal acima da placa
+    // detecção
+    CHECK(profileMatches(p, "{2}.\\\\?\\usb#vid_0d8c&pid_0102&mi_00#6&316f2383", "Alto-falantes (USB Sound Device)"));
+    CHECK(!profileMatches(p, "{2}.\\\\?\\usb#vid_1234&pid_0102", "Alto-falantes"));
+    InterfaceProfile byName;
+    CHECK(profileFromText("nome N\ndetectar_nome usb sound\ncanais 2\n", byName, err));
+    CHECK(profileMatches(byName, "", "Alto-falantes (USB Sound Device)"));
+}
+
+static void test_profile_save_and_load() {
+    InterfaceProfile p;
+    std::string err;
+    CHECK(profileFromText(kCmediaProfile, p, err));
+    // ida e volta pelo texto
+    InterfaceProfile q;
+    CHECK(profileFromText(profileToText(p), q, err));
+    CHECK(q.name == p.name && q.channels == 8 && q.ports.size() == 4 && q.routes.size() == 3);
+    CHECK(q.ports[1].left == 7 && q.ports[1].right == 6 && q.ports[1].label == "Porta 2");
+    CHECK(q.routes[0].bus == "banda" && q.routes[0].mode == 0 && q.routes[0].a == 1 && q.routes[0].b == 0);
+    // gravar e ler da pasta
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path() / "palco_perfis_teste";
+    fs::remove_all(dir, ec);
+    const auto file = (dir / fs::u8path(profileFileName(p.name))).u8string();
+    CHECK(saveProfile(std::string(file.begin(), file.end()), p, err));
+    std::vector<std::string> files;
+    const auto du = dir.u8string();
+    const auto all = loadProfiles(std::string(du.begin(), du.end()), &files);
+    CHECK(all.size() == 1 && files.size() == 1);
+    CHECK(!all.empty() && all[0].name == "C-Media 7.1 USB" && all[0].routes.size() == 3);
+    CHECK(profileFileName("A/B:C?") == "A_B_C_.txt");
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"roteamento: click nunca vai para o PA", test_routing_click_never_reaches_foh},
@@ -1020,6 +1099,8 @@ int main() {
         {"pad contínuo entre músicas", test_pad_continuous_between_songs},
         {"MIDI: mapa padrão", test_midi_default_map},
         {"MIDI: mapa personalizado", test_midi_custom_map},
+        {"perfil de interface: porta <-> canal", test_profile_port_translation},
+        {"perfil de interface: gravar e ler", test_profile_save_and_load},
     };
     for (auto& [name, fn] : tests) {
         const int before = g_failures;

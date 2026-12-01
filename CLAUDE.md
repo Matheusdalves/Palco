@@ -18,7 +18,7 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
   - Atalhos "Palco (mais recente).lnk" em `Versões\` e na Área de Trabalho (`C:\Users\Cleide Damasceno\OneDrive\Área de Trabalho`).
-  - **Atual: v33**, com fix1 a fix6 aplicados no lugar; backups `palco_tester.exe.antes-fixN`.
+  - **Atual: v33**, com fix1 a fix7 aplicados no lugar; backups `palco_tester.exe.antes-fixN`.
 - **Biblioteca de VS:** `C:\Users\Cleide Damasceno\Documents\Palco\VS` (padrão; o config tem a linha `library`). Uma subpasta por VS.
 - **Falhas:** `<pasta Palco>\falhas` (a pasta acima de `Versões`): `.dmp`, `.txt` com o RVA e `ultima-falha.txt`. O Palco avisa na abertura seguinte.
   - Para mapear o RVA: `build\Release\palco_tester.map`.
@@ -71,6 +71,7 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
 - **Topo:** um botão único de Play (borda verde piscando ao tocar); parar volta ao início. Larguras fixas: o Play não anda. Blocos PAD, CLICK, Repetir, Parar no fim e Fade.
 - **Tom (−/+):** transpose sem mudar o andamento. Caixa do tom do pad (segurar o PAD).
 - **Onda com fundo por seção e selos:** tocando, só os selos agendam o pulo; clicar de novo cancela. Parado, clicar posiciona.
+- **Perfis de interface (fix7):** `perfis\*.txt` ao lado do config (`src/InterfaceProfile.cpp`). Detecta pelo VID/PID do endpoint (registro MMDevices), aplica canais/modo/rotas; Saídas mostra "Porta N Esq/Dir"; assistentes "Para onde vai cada parte?" e "Criar perfil desta interface" (bip por canal); desconectar = aviso âmbar, sem trocar de saída. C-Media 7.1 USB (VID_0D8C&PID_0102, driver da Microsoft): Porta 1 = canais 2/1, Porta 2 = 8/7, Porta 3 = 4/3, Porta 4 = 6/5 (Esq/Dir).
 - **Resto:** .palco gravado na 1ª importação; setlist portátil e "indisponível"; relatório de falhas; rascunho e proteção ao fechar.
 
 ## 4. Regras do Matheus (NÃO violar)

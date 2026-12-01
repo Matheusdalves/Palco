@@ -13,6 +13,7 @@
 
 #include "miniaudio.h"
 #include "palco/Engine.h"
+#include "palco/InterfaceProfile.h"
 #include "palco/MidiControl.h"
 #include "palco/Prefetcher.h"
 #include "palco/SongLoader.h"
@@ -83,7 +84,8 @@ private:
         int clickMeter = 2, clickBars = 0;  // compasso 0 2/4 .. 3 6/8; compassos 0 = sem fim
         bool clickCount = true;
     };
-    struct Device { std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; };
+    // hwId: identificação do aparelho no Windows (ex.: "…usb#vid_0d8c&pid_0102…"), usada pelos perfis.
+    struct Device { std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; std::string hwId; std::string key; };
     struct Route { int mode = 0; int a = 0; int b = 1; };  // mode: 0 estéreo, 1 mono, 2 desligado
 
     void refreshDevices();
@@ -333,6 +335,39 @@ private:
     int savedRoutesOutputs_ = 0;
     Route savedRoutes_[palco::kNumBuses];
     bool savedHas_[palco::kNumBuses] = {};
+
+    // Perfis de interface (pasta "perfis" ao lado do config): portas físicas e rotas por interface.
+    std::vector<palco::InterfaceProfile> profiles_;
+    std::vector<std::string> profileFiles_;
+    int activeProfile_ = -1;          // perfil da placa aberta (-1 = nenhum)
+    std::string openKey_;             // chave do aparelho aberto
+    std::string openName_;
+    bool deviceLost_ = false;         // a placa aberta foi desconectada (o Palco não troca sozinho)
+    double devPollAt_ = 0;
+    std::vector<std::string> devPollKeys_;
+    std::string pendingOpenKey_;      // interface com perfil conectada tocando: abre quando parar
+    std::string profilesDir() const;
+    void reloadProfiles();
+    int profileForDevice(int idx) const;
+    int openDeviceIndex() const;      // índice em devices_ da placa usada (a escolhida ou a padrão)
+    void pollDevices(bool force = false);
+    void openProfileDevice(int idx);  // seleciona a placa, aplica o perfil e abre
+    void saveProfileRoutes();
+    // Assistente "Para onde vai cada parte?" (rotas de um perfil novo)
+    bool routeWizard_ = false, openRouteWizard_ = false;
+    int wizSel_[4] = {};              // Banda, Click, Guia, Pad: índice em portChoices (+1; 0 = desligado)
+    void startRouteWizard();
+    void drawRouteWizard();
+    // Assistente "Criar perfil desta interface": um bip por canal e a pergunta da porta/lado.
+    bool mkProf_ = false, openMkProf_ = false;
+    int mkStep_ = 0;                  // 0 aviso; 1..canais = canal (mkStep_-1); canais+1 = nome e salvar
+    int mkChannels_ = 2, mkPorts_ = 4;
+    std::vector<int> mkPort_, mkSide_;  // por canal: porta (0 = não saiu) e lado (1 Esq, 2 Dir, 3 os dois)
+    char mkName_[96] = {};
+    std::string mkError_;
+    void startMakeProfile();
+    void drawMakeProfile();
+    void beep(int channel);
 
     // MIDI
     std::mutex midiMutex_;

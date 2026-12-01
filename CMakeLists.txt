@@ -26,7 +26,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # Núcleo do motor: não depende de nenhum driver de áudio.
-add_library(palco_core STATIC src/Engine.cpp src/PadSynth.cpp src/MidiControl.cpp src/Import.cpp)
+add_library(palco_core STATIC src/Engine.cpp src/PadSynth.cpp src/MidiControl.cpp src/Import.cpp src/InterfaceProfile.cpp)
 target_include_directories(palco_core PUBLIC include)
 # Mudança de tom: signalsmith-stretch + signalsmith-linear (MIT, só headers).
 target_include_directories(palco_core PRIVATE third_party/signalsmith-stretch/include third_party/signalsmith-linear/include)
