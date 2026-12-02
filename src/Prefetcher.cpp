@@ -25,8 +25,17 @@ void Prefetcher::setSongs(const std::vector<const Song*>& songs) {
         SongRef r;
         r.sampleRate = s->sampleRate;
         r.guideLead = std::llround(2.0 * s->framesPerBar());
-        for (const auto& st : s->stems)
+        for (const auto& st : s->stems) {
             if (st.audio && st.audio->memoryMapped()) r.stems.push_back({st.audio, st.rate, st.bus == BusGuide});
+            for (const auto& pc : st.pieces)  // medley: cada pedaço lê um trecho de um arquivo
+                if (pc.audio && pc.audio->memoryMapped()) {
+                    StemRef ref{pc.audio, pc.rate, st.bus == BusGuide};
+                    ref.dst = pc.dst;
+                    ref.len = pc.len;
+                    ref.src = pc.src;
+                    r.stems.push_back(ref);
+                }
+        }
         for (int i = 0; i < int(s->sections.size()); ++i) r.sectionStarts.push_back(s->sectionStart(i));
         list->push_back(std::move(r));
     }
@@ -61,7 +70,7 @@ void Prefetcher::release(const SongRef& s, int64_t from, int64_t to) {
         std::sort(keep.begin(), keep.end());
         auto drop = [&](int64_t a, int64_t b) {
             for (const auto& st : s.stems)
-                if (st.guide == guide) releasePages(*st.audio, int64_t(double(a) * st.rate), int64_t(double(b) * st.rate));
+                if (int64_t fa = 0, fb = 0; st.guide == guide && st.map(a, b, fa, fb)) releasePages(*st.audio, fa, fb);
         };
         int64_t cur = from;
         for (const auto& k : keep) {
@@ -97,7 +106,7 @@ void Prefetcher::run() {
 
         // Trecho à frente da música atual.
         for (const auto& st : s.stems)
-            touch(*st.audio, int64_t(double(pos - back) * st.rate), int64_t(double(pos + ahead) * st.rate));
+            if (int64_t fa = 0, fb = 0; st.map(pos - back, pos + ahead, fa, fb)) touch(*st.audio, fa, fb);
 
         // A cada meio segundo (ou ao trocar de música): começo das seções e da próxima música.
         const auto now = steady_clock::now();
@@ -119,7 +128,7 @@ void Prefetcher::run() {
             if (previous >= 0 && previous != cur && !engine_.isCrossfading()) {
                 const SongRef& p = (*songs)[size_t(previous)];
                 int64_t len = 0;
-                for (const auto& st : p.stems) len = std::max(len, int64_t(double(st.audio->frames) / st.rate) + 1);
+                for (const auto& st : p.stems) len = std::max(len, std::min(st.dst + st.len, int64_t(double(st.audio->frames) / st.rate) + 1));
                 release(p, 0, len);
                 previous = -1;
             }
@@ -127,11 +136,11 @@ void Prefetcher::run() {
             const int64_t secLen = int64_t(s.sampleRate * 2);
             for (int64_t start : s.sectionStarts)
                 for (const auto& st : s.stems)
-                    touch(*st.audio, int64_t(double(start - back - (st.guide ? s.guideLead : 0)) * st.rate),
-                          int64_t(double(start + secLen) * st.rate));
+                    if (int64_t fa = 0, fb = 0; st.map(start - back - (st.guide ? s.guideLead : 0), start + secLen, fa, fb)) touch(*st.audio, fa, fb);
             if (cur + 1 < int(songs->size())) {
                 const SongRef& n = (*songs)[size_t(cur + 1)];
-                for (const auto& st : n.stems) touch(*st.audio, 0, int64_t(n.sampleRate * 4 * st.rate));
+                for (const auto& st : n.stems)
+                    if (int64_t fa = 0, fb = 0; st.map(0, int64_t(n.sampleRate * 4), fa, fb)) touch(*st.audio, fa, fb);
             }
         }
     }
