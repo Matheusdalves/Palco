@@ -269,6 +269,10 @@ private:
     int destOf_[kNumBuses] = {};  // destino de cada barramento de música (-1: não é música)
     int destBus_[kMaxDest] = {};  // barramento que recebe a saída de cada destino
     int nDest_ = 0;
+    // Andamento mudado: o click e a guia do VS passam por stretchers próprios (só a correção de
+    // tom do andamento, nunca o transpose), para não subirem/descerem de tom. 0 = guia, 1 = click.
+    std::unique_ptr<Stretcher> cueStretch_[2];
+    bool cueStretching() const { return main_.song && main_.song->pitchFix != 0.0; }
     int transpose_ = 0;
     int stretchLatency_ = 0;
     bool stretchSeek_ = true;  // precisa preparar o stretcher antes do próximo bloco tocado

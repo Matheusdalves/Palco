@@ -1,5 +1,6 @@
 // Testes do motor sem placa de som. Rodar com: ctest --output-on-failure
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -1166,9 +1167,34 @@ static double tempoAlignment(int pct, int transpose) {
     return worst;  // ms entre a batida da banda e o tempo do click
 }
 
-static void test_tempo_change() {
+// Frequência de um trecho pelo número de cruzamentos de zero (subindo).
+static double freqAt(const std::vector<float>& x, int64_t from, int64_t len) {
+    int up = 0;
+    int64_t first = -1, last = -1;
+    for (int64_t f = from + 1; f < from + len; ++f)
+        if (x[size_t(f - 1)] <= 0.0f && x[size_t(f)] > 0.0f) {
+            if (first < 0) first = f;
+            last = f;
+            ++up;
+        }
+    return up > 1 ? double(up - 1) * kSr / double(last - first) : 0.0;
+}
+
+// Guia com um tom por seção (A 300 Hz, B 500, C 700, D 900): fácil de saber o que tocou e em que tom.
+static std::unique_ptr<Song> toneGuideSong() {
     auto s = rampSong(16, BusGuide);
+    auto& g = s->stems[0].samples;
+    for (size_t i = 0; i < g.size(); ++i) {
+        const int sec = std::min(3, int(i / 384000));
+        const double fq = 300.0 + 200.0 * sec;
+        g[i] = float(0.5 * std::sin(2 * kPiTest * fq * double(i) / kSr));
+    }
     s->finalize();
+    return s;
+}
+
+static void test_tempo_change() {
+    auto s = toneGuideSong();
     const int64_t len0 = s->lengthFrames;
     s->setTempoPct(10);
     CHECK(std::fabs(s->bpm - 132.0) < 1e-9 && s->tempoPct == 10);
@@ -1176,24 +1202,49 @@ static void test_tempo_change() {
     CHECK(std::fabs(s->pitchFix + 12.0 * std::log2(1.1)) < 1e-9);
     const int64_t aEnd = s->sectionEnd(0), cStart = s->sectionStart(2);
     const double fpbar = s->framesPerBar();
-    // guia: o aviso de 2 compassos e o pulo caem na grade nova
+    // guia (stretcher próprio): tom original, o aviso de 2 compassos e o pulo na grade nova
     Rig rig(4);
     rig.engine.setSong(std::move(s));
     rig.engine.play();
     rig.run(100000);
     rig.engine.jumpToSection(2, Quantize::SectionEnd);
     rig.run(300000);  // frames 100000..399999
-    const auto& g = rig.out[3];
-    auto at = [&](int64_t f) { return double(g[size_t(f - 100000)]); };
+    std::vector<float> g(size_t(400000), 0.0f);
+    for (size_t i = 0; i < 300000; ++i) g[100000 + i] = rig.out[3][i];
     const int64_t winStart = aEnd - std::llround(2 * fpbar);
-    CHECK(std::fabs(at(winStart - 2000) - double(winStart - 2000) * 1.1) < 2.0);               // antes da janela: guia normal
-    CHECK(std::fabs(at(aEnd - 1000) - double(aEnd - 1000 + cStart - aEnd) * 1.1) < 2.0);       // na janela: antes da seção C
-    CHECK(std::fabs(at(aEnd + 1000) - double(cStart + 1000) * 1.1) < 2.0);                     // depois do pulo
+    const double f0 = freqAt(g, winStart - 14000, 9600);       // antes da janela: seção A (300 Hz)
+    const double f1 = freqAt(g, aEnd - 14000, 9600);           // na janela: o fim da seção B (500 Hz)
+    const double f2 = freqAt(g, aEnd + 6000, 9600);            // depois do pulo: seção C (700 Hz)
+    std::printf("  guia com +10%%: %.1f / %.1f / %.1f Hz (esperado 300 / 500 / 700)\n", f0, f1, f2);
+    CHECK(std::fabs(f0 / 300.0 - 1.0) < 0.01 && std::fabs(f1 / 500.0 - 1.0) < 0.01 && std::fabs(f2 / 700.0 - 1.0) < 0.01);
     CHECK(rig.engine.currentSection() == 2);
+    (void)cStart;
     // banda alinhada com o click: sem ajuste, +10%, −15% e +10% com o tom mudado
     const double t2 = tempoAlignment(0, 2), a0 = tempoAlignment(0, 0), a1 = tempoAlignment(10, 0), a2 = tempoAlignment(-15, 0), a3 = tempoAlignment(10, 2);
     std::printf("  banda x click (centro): só tom +2 %.1f ms, 0%% %.1f ms, +10%% %.1f ms, -15%% %.1f ms, +10%% e +2 st %.1f ms\n", t2, a0, a1, a2, a3);
     CHECK(a0 < 3.0 && a1 < 6.0 && a2 < 6.0 && a3 < 6.0);
+}
+
+// Custo de CPU com tom e andamento mudados (banda + click + guia pelos stretchers).
+static void test_tempo_cpu_cost() {
+    auto s = toneGuideSong();
+    Stem band = s->stems[0];
+    band.bus = BusBand;
+    s->stems.push_back(band);
+    Stem clk = s->stems[0];
+    clk.bus = BusClick;
+    s->stems.push_back(clk);
+    s->finalize();
+    s->transpose = 2;
+    s->setTempoPct(10);
+    Rig rig(4, 512, true);
+    rig.engine.setSong(std::move(s));
+    rig.engine.play();
+    const auto t0 = std::chrono::steady_clock::now();
+    rig.run(int64_t(kSr * 10));
+    const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("  CPU com tom +2 e andamento +10%%: %.1f%% de um núcleo\n", sec / 10.0 * 100.0);
+    CHECK(sec / 10.0 < 0.5);
 }
 
 // Ponte da 2ª interface: relógios diferentes por 10 minutos simulados.
@@ -1373,6 +1424,7 @@ int main() {
         {"perfil: saídas físicas <-> rotas", test_profile_outputs_to_routes},
         {"catálogo e detecção pelo nome", test_catalog_and_name_detection},
         {"andamento ±20%: grade, guia e tom", test_tempo_change},
+        {"andamento: custo de CPU", test_tempo_cpu_cost},
         {"2ª interface: blocos iguais", test_device_link_same_blocks},
         {"2ª interface: deriva de relógio por 10 min", test_device_link_drift},
         {"duas interfaces: portas e rotas", test_two_devices_mapping},

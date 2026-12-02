@@ -53,6 +53,7 @@ Engine::Engine(const EngineConfig& config) : config_(config), pad_(config.sample
     for (int o = 0; o < config_.numOutputs; ++o) scratchPtrs_[size_t(o)] = scratch_.data() + size_t(o) * size_t(config_.maxBlockSize);
     for (int b = 0; b < kNumBuses; ++b) busGain_[b] = busGainCurrent_[b] = 1.0f;
     for (int d = 0; d < kMaxDest; ++d) stretch_.push_back(std::make_unique<Stretcher>(config_.sampleRate, config_.maxBlockSize));
+    for (auto& c : cueStretch_) c = std::make_unique<Stretcher>(config_.sampleRate, config_.maxBlockSize);  // click e guia (andamento)
     stretchLatency_ = stretch_[0]->latency;  // a mesma em todos (mesma configuração)
     for (int b = 0; b < kNumBuses; ++b) destOf_[b] = -1;
     applyDefaultRouting();
@@ -234,6 +235,7 @@ void Engine::applyTranspose(int semitones) {
     const double fix = main_.song ? main_.song->pitchFix : 0.0;
     // Limite de tonalidade em ~8 kHz: menos "metálico" nos agudos (sugestão do autor da biblioteca).
     for (auto& st : stretch_) st->dsp.setTransposeSemitones(float(double(semitones) + fix), float(8000.0 / config_.sampleRate));
+    for (auto& st : cueStretch_) st->dsp.setTransposeSemitones(float(fix), float(8000.0 / config_.sampleRate));
     if (main_.song) pad_.setKey(padKey());
 }
 
@@ -672,6 +674,24 @@ void Engine::primeStretcher() {
         }
     }
     for (int d = 0; d < nDest_; ++d) stretch_[size_t(d)]->dsp.outputSeek(stretch_[size_t(d)]->primePtr, stretch_[size_t(d)]->latency);
+    if (cueStretching()) {  // click e guia do VS: os próximos `latency` quadros (com o pulo/aviso já aplicados)
+        const GuideRedirect redirect = guideRedirect();
+        for (auto& c : cueStretch_) std::fill(c->prime.begin(), c->prime.end(), 0.0f);
+        for (const auto& stem : main_.song->stems) {
+            if ((stem.bus != BusGuide && stem.bus != BusClick) || stem.muted || stem.gain == 0.0f) continue;
+            Stretcher& st = *cueStretch_[stem.bus == BusGuide ? 0 : 1];
+            for (int i = 0; i < st.latency; ++i) {
+                int64_t src = main_.pos + i;
+                if (stem.bus == BusGuide && redirect.on && src >= redirect.entry) src += redirect.delta;
+                else if (jump && src >= at) src += delta;
+                float l, r;
+                if (!readStemFrame(stem, src, l, r)) continue;
+                st.primePtr[0][i] += l * stem.gain;
+                st.primePtr[1][i] += r * stem.gain;
+            }
+        }
+        for (auto& c : cueStretch_) c->dsp.outputSeek(c->primePtr, c->latency);
+    }
 }
 
 void Engine::renderDeck(Deck& d, int offset, int n) {
@@ -692,6 +712,8 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
     const bool shifted = meter && stretching();
     int64_t jumpAt = 0, jumpDelta = 0;
     const bool jump = shifted && upcomingJump(jumpAt, jumpDelta);
+    int64_t cJumpAt = 0, cJumpDelta = 0;
+    const bool cueJump = meter && cueStretching() && upcomingJump(cJumpAt, cJumpDelta);
     int index = -1;
     for (auto& stem : d.song->stems) {
         ++index;
@@ -700,8 +722,9 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
         stem.currentGain = target;
         if (start == 0.0f && target == 0.0f) continue;
         const int b = std::clamp(stemOutBus(stem), 0, kNumBuses - 1);
-        const bool toStretch = shifted && isMusicBus(b);
-        Stretcher* st = toStretch ? stretch_[size_t(std::max(0, destOf_[b]))].get() : nullptr;
+        const bool cue = meter && cueStretching() && (stem.bus == BusGuide || stem.bus == BusClick);
+        const bool toStretch = (shifted && isMusicBus(b)) || cue;
+        Stretcher* st = cue ? cueStretch_[stem.bus == BusGuide ? 0 : 1].get() : toStretch ? stretch_[size_t(std::max(0, destOf_[b]))].get() : nullptr;
         float* L = toStretch ? st->inPtr[0] + offset : bus(b, 0) + offset;
         float* R = toStretch ? st->inPtr[1] + offset : bus(b, 1) + offset;
         const int64_t len = stem.numFrames();
@@ -713,8 +736,25 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
             float l = 0.0f, r = 0.0f;
             if (toStretch) {
                 int64_t src = f + stretchLatency_;
-                if (jump && src >= jumpAt) src += jumpDelta;
-                if (!readStemFrame(stem, src, l, r)) continue;
+                if (cue && stem.bus == BusGuide && redirect.on && src >= redirect.entry) {
+                    // guia adiantada: dentro da janela do aviso (e depois do pulo) lê o destino, com 5 ms de fade na entrada
+                    const int64_t into = src - redirect.entry;
+                    float rl = 0.0f, rr = 0.0f;
+                    readStemFrame(stem, src + redirect.delta, rl, rr);
+                    if (into < xfadeLen) {
+                        const float x = float(into + 1) / float(xfadeLen);
+                        float ol = 0.0f, orr = 0.0f;
+                        readStemFrame(stem, src, ol, orr);
+                        l = ol + (rl - ol) * x;
+                        r = orr + (rr - orr) * x;
+                    } else {
+                        l = rl;
+                        r = rr;
+                    }
+                } else {
+                    if (cue ? (cueJump && src >= cJumpAt) : (jump && src >= jumpAt)) src += cue ? cJumpDelta : jumpDelta;
+                    if (!readStemFrame(stem, src, l, r)) continue;
+                }
             } else if (redirected && f >= redirect.entry && f < redirect.at) {
                 // Dentro da janela: o aviso da seção de destino, com 5 ms de fade cruzado na entrada.
                 float rl = 0.0f, rr = 0.0f;
@@ -834,6 +874,10 @@ void Engine::processBlock(float* const* outputs, int n) {
     if (playing_ && freeOn_) freeOn_ = false;  // a música começou: o click livre para (o da música assume)
     updateDestinations();  // roteamento/volume podem ter mudado com os comandos acima
     const bool shifting = playing_ && main_.song && stretching();
+    const bool cueShift = playing_ && cueStretching();
+    if (cueShift)
+        for (auto& cst : cueStretch_)
+            for (int ch = 0; ch < Stretcher::kChannels; ++ch) std::fill(cst->inPtr[ch], cst->inPtr[ch] + n, 0.0f);
     if (shifting) {
         for (int d = 0; d < nDest_; ++d)
             for (int ch = 0; ch < Stretcher::kChannels; ++ch) std::fill(stretch_[size_t(d)]->inPtr[ch], stretch_[size_t(d)]->inPtr[ch] + n, 0.0f);
@@ -870,6 +914,16 @@ void Engine::processBlock(float* const* outputs, int n) {
         if (out_.active) advance(out_, seg);
         done += seg;
         if (main_.pos == b.frame) handleEvent(b.event);
+    }
+    if (cueShift) {  // click e guia do VS no tom original, no andamento novo
+        for (int k = 0; k < 2; ++k) {
+            Stretcher& st = *cueStretch_[k];
+            st.dsp.process(st.inPtr, n, st.outPtr, n);
+            for (int ch = 0; ch < 2; ++ch) {
+                float* dst = bus(k == 0 ? BusGuide : BusClick, ch);
+                for (int i = 0; i < n; ++i) dst[i] += st.outPtr[ch][i];
+            }
+        }
     }
     if (shifting) {
         // A música no tom novo, destino por destino (o stretcher devolve alinhado com o click).
