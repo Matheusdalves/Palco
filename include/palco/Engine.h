@@ -223,6 +223,8 @@ private:
     void primeStretcher();
     void updateDestinations();
     int padKey() const;
+    // A música passa pelo stretcher: tom mudado ou andamento mudado (correção de tom).
+    bool stretching() const { return transpose_ != 0 || (main_.song && main_.song->pitchFix != 0.0); }
     void renderClick(int offset, int numFrames);
     void applyDefaultRouting();
     // Arranjo: a música toca os itens de Song::order em sequência; no fim de cada item há um

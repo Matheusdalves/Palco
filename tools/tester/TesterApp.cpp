@@ -136,6 +136,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     reloadCatalog();
     refreshDevices();
     loadSettings();
+    syncLearnedMidi();
     std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
     {  // a última execução caiu? (o main grava Documentos\Palco\falhas\ultima-falha.txt)
         std::error_code ec;
@@ -898,6 +899,11 @@ std::unique_ptr<TesterApp::Entry> TesterApp::makeEntry(const std::string& source
     e->master->title = toNfc(e->master->title);
     for (auto& sec : e->master->sections) sec.name = toNfc(sec.name);
     e->stemSolo.assign(e->master->stems.size(), false);
+    for (size_t i = 0; i < e->master->stems.size(); ++i) {  // mix salvo desta música (linhas "mix" do .palco)
+        e->stemDb[i] = e->master->stems[i].mixDb;
+        e->stemMute[i] = e->master->stems[i].mixMute;
+        e->stemSolo[i] = e->master->stems[i].mixSolo;
+    }
     e->overview = computeOverview(*e->master, 1200);
     return e;
 }
@@ -1046,6 +1052,13 @@ void TesterApp::saveSettings() {
     if (!dev2Key_.empty() || !dev2Name_.empty()) f << "device2ch " << dev2SavedCh_ << "\ndevice2key " << dev2Key_ << "\ndevice2 " << dev2Name_ << "\n";
     if (adj1Ms_ != 0 || adj2Ms_ != 0) f << "adjust " << adj1Ms_ << " " << adj2Ms_ << "\n";
     if (exclNoticeOff_) f << "aviso_exclusivo 0\n";
+    if (!setlistName_.empty()) f << "setlist_nome " << setlistName_ << "\n";
+    if (learnMap_.size()) for (const auto& lb : learnMap_) f << "aprender " << lb << "\n";
+    for (const auto& l : setlistLines()) f << l << "\n";
+    if (!setlistName_.empty() && !libraryOverride_) writeSetlistFile(setlistPath(setlistName_), setlistName_);  // a setlist aberta fica salva
+}
+
+std::vector<std::string> TesterApp::setlistLines() const {
     // Setlist: músicas carregadas, as que ainda estão carregando e as indisponíveis (na posição em que estavam).
     const std::string root = libraryOverride_ ? (libraryConfig_.empty() ? defaultLibraryDir() : libraryConfig_) : libraryRoot();
     std::vector<std::pair<double, std::string>> lines;  // (lugar, linha): prontas, carregando e indisponíveis
@@ -1066,7 +1079,9 @@ void TesterApp::saveSettings() {
         lines.push_back({double(m.pos), o.str()});
     }
     std::stable_sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& l : lines) f << l.second << "\n";
+    std::vector<std::string> out;
+    for (const auto& l : lines) out.push_back(l.second);
+    return out;
 }
 void TesterApp::loadSettings() {
     std::ifstream f(fs::u8path(settingsPath_));
@@ -1075,13 +1090,8 @@ void TesterApp::loadSettings() {
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.rfind("song\t", 0) == 0) {
-            std::vector<std::string> p;
-            std::stringstream ss(line);
-            std::string tok;
-            while (std::getline(ss, tok, '\t')) p.push_back(tok);
-            if (p.size() < 7) continue;  // song, origem, modo, pausa, crossfade, bpm e tom da demo
-            Transition t{TransitionMode(std::clamp(std::atoi(p[2].c_str()), 0, 2)), std::atof(p[3].c_str()), std::atof(p[4].c_str())};
-            songLines.push_back({int(songLines.size()), p[1], t, std::atof(p[5].c_str()), std::atoi(p[6].c_str())});
+            Missing m;
+            if (parseSongLine(line, int(songLines.size()), m)) songLines.push_back(m);
             continue;
         }
         std::istringstream ss(line);
@@ -1108,6 +1118,12 @@ void TesterApp::loadSettings() {
         else if (key == "exclusive") ss >> exclusive_;
         else if (key == "padpreset") ss >> padPreset_;
         else if (key == "routes_outputs") ss >> savedRoutesOutputs_;
+        else if (key == "setlist_nome") std::getline(ss >> std::ws, setlistName_);
+        else if (key == "aprender") {
+            std::string b;
+            std::getline(ss >> std::ws, b);
+            if (!b.empty()) learnMap_.push_back(b);
+        }
         else if (key == "routes_dual") { int v = 0; ss >> v; savedRoutesDual_ = v != 0; }
         else if (key == "device2ch") ss >> dev2SavedCh_;
         else if (key == "device2key") std::getline(ss >> std::ws, dev2Key_);
@@ -1145,6 +1161,21 @@ void TesterApp::loadSettings() {
     }
     outputs_ = std::clamp(outputs_, 1, 64);
     bufferIdx_ = std::clamp(bufferIdx_, 0, 4);
+    loadSongLines(songLines);
+}
+
+bool TesterApp::parseSongLine(const std::string& line, int pos, Missing& m) {
+    std::vector<std::string> p;
+    std::stringstream ss(line);
+    std::string tok;
+    while (std::getline(ss, tok, '\t')) p.push_back(tok);
+    if (p.size() < 7) return false;  // song, origem, modo, pausa, crossfade, bpm e tom da demo
+    Transition t{TransitionMode(std::clamp(std::atoi(p[2].c_str()), 0, 2)), std::atof(p[3].c_str()), std::atof(p[4].c_str())};
+    m = Missing{pos, p[1], t, std::atof(p[5].c_str()), std::atoi(p[6].c_str())};
+    return true;
+}
+
+void TesterApp::loadSongLines(const std::vector<Missing>& songLines) {
     // Cada música é procurada primeiro na biblioteca atual ("lib:…", ou pelo nome da pasta).
     // Se não estiver disponível (SSD desconectado), fica guardada e volta quando a pasta aparecer.
     const std::string root = libraryRoot();
@@ -1199,6 +1230,25 @@ void TesterApp::disconnectMidi() {
 
 void TesterApp::onMidi(const unsigned char* data, size_t size) {
     std::lock_guard<std::mutex> lock(midiMutex_);
+    {  // Aprender: nota (com força), CC (valor > 0) ou program change
+        const int st = data[0] & 0xF0, ch = (data[0] & 0x0F) + 1;
+        std::string trig;
+        if (st == 0x90 && size >= 3 && data[2] > 0) trig = "nota " + std::to_string(data[1]) + " ch " + std::to_string(ch);
+        else if (st == 0xB0 && size >= 3 && data[2] > 0) trig = "cc " + std::to_string(data[1]) + " ch " + std::to_string(ch);
+        else if (st == 0xC0 && size >= 2) trig = "pc " + std::to_string(data[1]) + " ch " + std::to_string(ch);
+        if (!trig.empty()) {
+            if (learnAction_ >= 0) {
+                learnCaptured_ = trig;
+                return;  // aprendendo: não aciona nada
+            }
+            if (learnedMidi_.count(trig)) {  // vínculo aprendido: só ele age (o mapa padrão não dispara junto)
+                midiTriggers_.push_back(trig);
+                midiLog_.push_front(trig + "  -> acionou (aprendido)");
+                while (midiLog_.size() > 40) midiLog_.pop_back();
+                return;
+            }
+        }
+    }
     const bool fired = midi_ && midi_->handleMessage(data, size);
     char b[96];
     const int st = data[0] & 0xF0, ch = (data[0] & 0x0F) + 1;
@@ -2423,6 +2473,7 @@ void TesterApp::draw() {
         }
     }
     pollDevices();
+    pollLearned();
     if (device2Open_ && (maxPull2_.load(std::memory_order_relaxed) > period2_ || maxPush1_.load(std::memory_order_relaxed) != seenPush1_)) {  // blocos reais maiores que os informados: ponte maior
         seenPush1_ = maxPush1_.load(std::memory_order_relaxed);
         period2_ = std::max(period2_, maxPull2_.load(std::memory_order_relaxed));
@@ -2505,7 +2556,8 @@ void TesterApp::draw() {
 
     // Atalho: barra de espaço toca/pausa quando nenhum campo de texto está ativo.
     // (com o foco do teclado visível num controle, o espaço aciona o controle)
-    if (engine_ && !ImGui::GetIO().WantTextInput && !ImGui::GetIO().NavVisible && ImGui::IsKeyPressed(ImGuiKey_Space, false))
+    if (engine_ && !ImGui::GetIO().WantTextInput && !ImGui::GetIO().NavVisible && learnAction_ < 0 && !keyIsLearned(ImGuiKey_Space) &&
+        ImGui::IsKeyPressed(ImGuiKey_Space, false))
         engine_->isPlaying() ? engine_->pause() : engine_->play();
 }
 
@@ -3353,13 +3405,79 @@ void TesterApp::drawTimeline(Entry& e) {
         ImGui::Dummy(ImVec2(0, 26 * S));
     }
     ImGui::SameLine(0, 8 * S);
-    std::snprintf(tag, sizeof tag, "%g BPM", s.bpm);
-    inlineChip(tag, kBlue);
+    {
+        // Andamento: −/+ 1% (−20%..+20%), mostrando o BPM resultante. Só parado (a música recarrega).
+        const int pct = e.master->tempoPct;
+        const bool playingNow = engine_ && engine_->isPlaying();
+        if (pct) std::snprintf(tag, sizeof tag, "%.4g BPM  \xC2\xB7  %+d%%", s.bpm, pct);
+        else std::snprintf(tag, sizeof tag, "%.4g BPM", s.bpm);
+        auto setP = [&](int np) {
+            np = std::clamp(np, -20, 20);
+            if (np == e.master->tempoPct || playingNow || e.isClick) return;
+            e.master->setTempoPct(np);
+            const int cur = engine_ ? engine_->currentSong() : -1;
+            pushSetlist();
+            if (engine_ && cur >= 0) engine_->goToSong(cur);
+            std::string err;
+            if (!rewritePalcoLines(e, {"tempo_pct "}, np ? std::vector<std::string>{"tempo_pct " + std::to_string(np) + "     # andamento ajustado (%)"}
+                                                        : std::vector<std::string>{}, err))
+                message_ = "Não consegui gravar o andamento: " + err;
+        };
+        const ImVec4 tc = pct != 0 ? kAmber : kBlue;
+        ImFont* lf = uiFonts().label;
+        const ImVec2 ts = textSize(lf, tag);
+        const float bh = 34 * S, bw = 34 * S;
+        const ImVec2 p0 = ImGui::GetCursorScreenPos() - ImVec2(0, 2 * S);
+        const float W = bw * 2 + ts.x + 12 * S;
+        dl->AddRectFilled(p0, p0 + ImVec2(W, bh), col(tc, 0.13f), bh / 2);
+        const char* why = playingNow ? "Pare a música para mudar o andamento" : nullptr;
+        auto stepBtn = [&](const char* id, float x, unsigned cp, int fb, int delta, const char* tipT) {
+            const ImVec2 a(x, p0.y + 1 * S), b(x + bw, p0.y + 1 * S + 32 * S);
+            ImGui::SetCursorScreenPos(a);
+            if (ImGui::InvisibleButton(id, b - a)) setP(pct + delta);
+            const bool hv = ImGui::IsItemHovered();
+            const float h = anim(ImGui::GetItemID(), hv || ImGui::IsItemActive());
+            if (h > 0.01f && !why) dl->AddCircleFilled((a + b) * 0.5f, 14 * S, col(tc, 0.20f * h), 24);
+            icon(dl, cp, fb, (a + b) * 0.5f, why ? kMuted : mix(lighten(tc, 0.1f), ImVec4(1, 1, 1, 1), h * 0.5f), false, true);
+            if (hv) ImGui::SetTooltip("%s", why ? why : tipT);
+        };
+        stepBtn("pdown", p0.x + 1 * S, kIcoMinus, IconMinus, -1, "Mais devagar (−1%)");
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + bw, p0.y));
+        ImGui::InvisibleButton("pval", ImVec2(ts.x + 12 * S, bh));
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Andamento (−20%% a +20%%), sem mudar o tom%s\nClique duplo: volta ao original", why ? "\nPare a música para mudar" : "");
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) setP(0);
+        }
+        text(dl, lf, ImVec2(p0.x + bw + 6 * S, p0.y + (bh - ts.y) / 2 - 1 * S), lighten(tc, 0.15f), tag);
+        stepBtn("pup", p0.x + bw + ts.x + 12 * S - 1 * S, kIcoPlusS, IconPlus, +1, "Mais rápido (+1%)");
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + W, p0.y + 2 * S));
+        ImGui::Dummy(ImVec2(0, 26 * S));
+    }
     ImGui::SameLine(0, 6 * S);
     std::snprintf(tag, sizeof tag, "%d/4", s.beatsPerBar);
     inlineChip(tag, kMuted);
     ImGui::SameLine(0, 6 * S);
     inlineChip(s.generateClick ? "Click do app" : "Click do VS", busColor(palco::BusClick));
+    if (!e.isClick) {  // mix por música: salvar no .palco ou voltar ao padrão (o Master e os Gerais continuam globais)
+        ImGui::SameLine(0, 10 * S);
+        const ImVec2 b1 = ImGui::GetCursorScreenPos();
+        if (chipButton("mixsave", b1, ImVec2(96 * S, 22 * S), "Salvar mix", false, kAccent,
+                       "Salvar mix desta música: ela abre sempre com estes volumes, mudos e solos")) {
+            std::string err;
+            message_ = saveMix(e, false, err) ? "Mix salvo nesta música." : "Não consegui salvar o mix: " + err;
+        }
+        if (chipButton("mixreset", b1 + ImVec2(102 * S, 0), ImVec2(100 * S, 22 * S), "Mix padrão", false, kMuted,
+                       "Voltar ao mix padrão: tudo em 0 dB, sem mudo nem solo")) {
+            std::fill(e.stemDb.begin(), e.stemDb.end(), 0.0f);
+            std::fill(e.stemMute.begin(), e.stemMute.end(), false);
+            std::fill(e.stemSolo.begin(), e.stemSolo.end(), false);
+            if (engine_) applyStemState(engine_->currentSong());
+            std::string err;
+            if (!saveMix(e, true, err)) message_ = "Não consegui gravar: " + err;
+        }
+        ImGui::SetCursorScreenPos(b1 + ImVec2(208 * S, 0));
+        ImGui::Dummy(ImVec2(0, 22 * S));
+    }
     // Arranjo: "Editar" (só parado) e, com um arranjo em uso, o nome dele e "ver original"
     {
         const bool playingNow = engine_ && engine_->isPlaying();
@@ -3794,6 +3912,81 @@ bool TesterApp::saveTranspose(Entry& e, std::string& err) {
     for (const auto& l : lines) out << l << "\n";
     return bool(out);
 }
+// Troca no .palco as linhas que começam com `prefixes` por `lines` (antes das seções). Antes da
+// primeira mudança guarda uma cópia ".palco.antes-fix11". Sem .palco, cria o arquivo completo.
+bool TesterApp::rewritePalcoLines(Entry& e, const std::vector<std::string>& prefixes, const std::vector<std::string>& newLines, std::string& err) {
+    if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
+    const fs::path src = fs::u8path(palco::resolvePath(e.source));
+    std::error_code ec;
+    fs::path palcoFile;
+    if (src.extension() == ".palco") palcoFile = src;
+    const fs::path folder = e.report.folder.empty() ? src : fs::u8path(e.report.folder);
+    if (palcoFile.empty() && fs::is_directory(folder, ec))
+        for (const auto& it : fs::directory_iterator(folder, ec))
+            if (it.is_regular_file() && it.path().extension() == ".palco") {
+                palcoFile = it.path();
+                break;
+            }
+    if (palcoFile.empty()) {
+        const fs::path out = folder / fs::u8path(e.master->title + ".palco");
+        const auto u = out.u8string();
+        if (!palco::writeSongFile(*e.master, e.report, std::string(u.begin(), u.end()), err)) return false;
+        e.report.fromPalcoFile = true;
+        palcoFile = out;
+    }
+    const fs::path backup = fs::path(palcoFile).concat(".antes-fix11");
+    if (!fs::exists(backup, ec)) fs::copy_file(palcoFile, backup, ec);
+    std::ifstream in(palcoFile);
+    if (!in) {
+        err = "não consegui ler o .palco";
+        return false;
+    }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t k = line.find_first_not_of(" \t");
+        bool drop = false;
+        for (const auto& pf : prefixes) drop |= k != std::string::npos && line.compare(k, pf.size(), pf) == 0;
+        if (!drop) lines.push_back(line);
+    }
+    in.close();
+    size_t at = lines.size();
+    for (size_t i = 0; i < lines.size(); ++i)
+        if (lines[i].rfind("section ", 0) == 0) {
+            at = i;
+            break;
+        }
+    lines.insert(lines.begin() + long(at), newLines.begin(), newLines.end());
+    std::ofstream out(palcoFile, std::ios::trunc);
+    if (!out) {
+        err = "não consegui gravar o .palco";
+        return false;
+    }
+    for (const auto& l : lines) out << l << "\n";
+    return bool(out);
+}
+
+bool TesterApp::saveMix(Entry& e, bool reset, std::string& err) {
+    std::vector<std::string> lines;
+    for (size_t i = 0; i < e.master->stems.size() && !reset; ++i) {
+        auto& st = e.master->stems[i];
+        st.mixDb = e.stemDb[i];
+        st.mixMute = e.stemMute[i];
+        st.mixSolo = e.stemSolo[i];
+        if (st.mixDb == 0.0f && !st.mixMute && !st.mixSolo) continue;
+        char b[64];
+        std::snprintf(b, sizeof b, "mix %.1f %d %d ", st.mixDb, st.mixMute ? 1 : 0, st.mixSolo ? 1 : 0);
+        lines.push_back(b + st.name);
+    }
+    if (reset)
+        for (auto& st : e.master->stems) {
+            st.mixDb = 0.0f;
+            st.mixMute = st.mixSolo = false;
+        }
+    return rewritePalcoLines(e, {"mix "}, lines, err);
+}
+
 // Grava o tom do pad escolhido à mão ("pad_key D") no .palco; "seguir a música" tira a linha.
 // Antes da primeira mudança guarda uma cópia do .palco como ".palco.antes-v30" (não sobrescreve
 // uma cópia que já exista). Sem .palco, cria o arquivo completo (o writeSongFile já inclui o pad_key).
@@ -5159,7 +5352,14 @@ void TesterApp::drawArrangementEditor(Entry& e) {
 // dono (abre na frente). A interface continua desenhando e o áudio não é afetado; o resultado
 // chega pela fila (pollPick). purpose: 1 = abrir VS na setlist, 2 = pasta da biblioteca.
 void TesterApp::startPick(int purpose) {
-    auto fn = purpose == 3 ? pickImage_ : pickFolder_;  // 3 = foto de uma interface
+    std::function<std::string()> fn = purpose == 3 ? pickImage_ : pickFolder_;  // 3 = foto de uma interface
+    if (purpose == 4 || purpose == 5) {  // importar / exportar .setlist
+        if (!pickSetlistFile_) return;
+        const auto pf = pickSetlistFile_;
+        const std::string def = setlistName_.empty() ? std::string("Setlist") : setlistName_;
+        const bool save = purpose == 5;
+        fn = [pf, save, def] { return pf(save, def); };
+    }
     if (picking_ || !fn) return;
     if (pickThread_.joinable()) pickThread_.join();
     picking_ = true;
@@ -5202,7 +5402,34 @@ void TesterApp::pollPick() {
     picking_ = false;
     pickThreadId_ = 0;
     if (r.empty()) return;  // cancelou
-    if (pickPurpose_ == 3) {
+    if (pickPurpose_ == 5) {  // exportar
+        std::string out = r;
+        if (fs::u8path(out).extension() != ".setlist") out += ".setlist";
+        message_ = writeSetlistFile(out, setlistName_.empty() ? "Setlist" : setlistName_) ? "Setlist exportada." : "Não consegui exportar a setlist.";
+    } else if (pickPurpose_ == 4) {  // importar: copia para a pasta Setlists e abre
+        std::string name;
+        {
+            std::ifstream in(fs::u8path(r));
+            std::string line;
+            while (std::getline(in, line))
+                if (line.rfind("nome ", 0) == 0) {
+                    name = line.substr(5);
+                    if (!name.empty() && name.back() == '\r') name.pop_back();
+                    break;
+                }
+        }
+        if (name.empty()) {
+            const auto st = fs::u8path(r).stem().u8string();
+            name = std::string(st.begin(), st.end());
+        }
+        std::error_code ec;
+        std::string base = name;
+        for (int n = 2; fs::exists(fs::u8path(setlistPath(name)), ec); ++n) name = base + " (" + std::to_string(n) + ")";
+        fs::create_directories(fs::u8path(setlistsDir()), ec);
+        fs::copy_file(fs::u8path(r), fs::u8path(setlistPath(name)), fs::copy_options::overwrite_existing, ec);
+        openSetlistFile(setlistPath(name), name);
+        refreshSetlists();
+    } else if (pickPurpose_ == 3) {
         setProfileImage(imageFor_, r);
     } else if (pickPurpose_ == 2) {
         setLibraryDir(r);
@@ -6324,8 +6551,232 @@ void TesterApp::drawSetlistView() {
     ImGui::EndChild();
 }
 
+// ---------- Setlists salvas (Documentos\Palco\Setlists\*.setlist) ----------
+
+std::string TesterApp::setlistsDir() const {
+    fs::path root = fs::u8path(settingsPath_).parent_path();  // mesma regra das falhas: a pasta acima de "Versões"
+    if (root.parent_path().filename() == fs::u8path("Versões")) root = root.parent_path().parent_path();
+    const auto u = (root / "Setlists").u8string();
+    return std::string(u.begin(), u.end());
+}
+
+std::string TesterApp::setlistPath(const std::string& name) const {
+    std::string f = palco::profileFileName(name);  // nome seguro para arquivo
+    f = f.substr(0, f.size() - 4) + ".setlist";
+    const auto u = (fs::u8path(setlistsDir()) / fs::u8path(f)).u8string();
+    return std::string(u.begin(), u.end());
+}
+
+bool TesterApp::writeSetlistFile(const std::string& path, const std::string& name) {
+    std::error_code ec;
+    fs::create_directories(fs::u8path(path).parent_path(), ec);
+    std::ofstream o(fs::u8path(path), std::ios::binary | std::ios::trunc);
+    if (!o) return false;
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &now);
+#else
+    localtime_r(&now, &tm);
+#endif
+    char d[16];
+    std::strftime(d, sizeof d, "%Y-%m-%d", &tm);
+    o << "# Setlist do Palco (caminhos relativos à biblioteca: lib:)\nnome " << name << "\ndata " << d << "\n";
+    for (const auto& l : setlistLines()) o << l << "\n";
+    return bool(o);
+}
+
+void TesterApp::refreshSetlists() {
+    savedSetlists_.clear();
+    std::error_code ec;
+    for (const auto& it : fs::directory_iterator(fs::u8path(setlistsDir()), ec)) {
+        if (!it.is_regular_file(ec) || it.path().extension() != ".setlist") continue;
+        SavedSetlist s;
+        const auto u = it.path().u8string();
+        s.path = std::string(u.begin(), u.end());
+        std::ifstream in(it.path());
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("nome ", 0) == 0) s.name = line.substr(5);
+            else if (line.rfind("data ", 0) == 0) s.date = line.substr(5);
+            else if (line.rfind("song\t", 0) == 0) ++s.songs;
+        }
+        if (s.name.empty()) {
+            const auto st = it.path().stem().u8string();
+            s.name = std::string(st.begin(), st.end());
+        }
+        savedSetlists_.push_back(s);
+    }
+    std::sort(savedSetlists_.begin(), savedSetlists_.end(), [](const SavedSetlist& a, const SavedSetlist& b) { return a.date > b.date || (a.date == b.date && a.name < b.name); });
+    setlistsScanned_ = true;
+}
+
+// Troca a setlist atual pela do arquivo (a atual, se tiver nome, já está salva).
+bool TesterApp::openSetlistFile(const std::string& path, const std::string& name) {
+    if (!loads_.empty() || (engine_ && engine_->isPlaying())) {
+        message_ = "Pare a música e espere terminar de carregar para trocar de setlist.\n";
+        return false;
+    }
+    std::ifstream in(fs::u8path(path));
+    if (!in) return false;
+    if (!setlistName_.empty()) writeSetlistFile(setlistPath(setlistName_), setlistName_);
+    std::vector<Missing> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        Missing m;
+        if (line.rfind("song\t", 0) == 0 && parseSongLine(line, int(lines.size()), m)) lines.push_back(m);
+    }
+    songs_.erase(std::remove_if(songs_.begin(), songs_.end(), [](const Entry& e) { return !e.temp; }), songs_.end());
+    missing_.clear();
+    selected_ = -1;
+    nextSlot_ = 0;
+    setlistName_ = name;
+    pushSetlist();
+    loadSongLines(lines);
+    saveSettings();
+    return true;
+}
+
+void TesterApp::drawSetlistFiles() {
+    const float S = ui();
+    if (!setlistsScanned_) refreshSetlists();
+    sectionTitle("Setlist");
+    ImGui::PushFont(F(uiFonts().mid));
+    ImGui::TextUnformatted(setlistName_.empty() ? "Sem nome (não salva)" : setlistName_.c_str());
+    ImGui::PopFont();
+    ImGui::SameLine(0, 12 * S);
+    const bool busy = !loads_.empty() || (engine_ && engine_->isPlaying());
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 6 * S);
+    if (button("Abrir…", BtnSecondary, ImVec2(0, 30 * S), "Abrir uma setlist salva")) {
+        refreshSetlists();
+        ImGui::OpenPopup("##slabrir");
+    }
+    const ImVec2 oa = ImGui::GetItemRectMin(), ob = ImGui::GetItemRectMax();
+    auto ask = [&](int mode, const std::string& init) {
+        slNameMode_ = mode;
+        std::snprintf(slNameBuf_, sizeof slNameBuf_, "%s", init.c_str());
+    };
+    ImGui::SameLine(0, 6 * S);
+    if (button("Nova", BtnSecondary, ImVec2(0, 30 * S), "Começar uma setlist vazia (a atual fica salva)")) ask(1, "");
+    ImGui::SameLine(0, 6 * S);
+    ImGui::BeginDisabled(setlistName_.empty());
+    if (button("Renomear", BtnSecondary, ImVec2(0, 30 * S))) ask(2, setlistName_);
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 6 * S);
+    if (button(setlistName_.empty() ? "Salvar como…" : "Duplicar", BtnSecondary, ImVec2(0, 30 * S),
+               setlistName_.empty() ? "Dar um nome e salvar esta setlist" : "Salvar uma cópia com outro nome"))
+        ask(3, setlistName_.empty() ? "" : setlistName_ + " (cópia)");
+    ImGui::SameLine(0, 6 * S);
+    ImGui::BeginDisabled(setlistName_.empty());
+    if (button("Excluir", BtnSecondary, ImVec2(0, 30 * S))) slDeleteAsk_ = true;
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 6 * S);
+    if (button("Exportar…", BtnSecondary, ImVec2(0, 30 * S), "Gravar um arquivo .setlist para levar a outro computador")) startPick(5);
+    ImGui::SameLine(0, 6 * S);
+    ImGui::BeginDisabled(busy);
+    if (button("Importar…", BtnSecondary, ImVec2(0, 30 * S), busy ? "Pare a música e espere terminar de carregar" : "Abrir um arquivo .setlist")) startPick(4);
+    ImGui::EndDisabled();
+    // lista das salvas
+    placePopup(oa, ob, ImVec2(460 * S, 60 * S + 34 * S * float(savedSetlists_.size())));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (ImGui::BeginPopup("##slabrir")) {
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, busy ? "Pare a música e espere terminar de carregar para trocar" : "Setlists salvas");
+        ImGui::PopFont();
+        for (size_t i = 0; i < savedSetlists_.size(); ++i) {
+            const auto& s = savedSetlists_[i];
+            char lab[300];
+            std::snprintf(lab, sizeof lab, "%s   ·   %s   ·   %d música(s)%s##sl%d", s.name.c_str(), s.date.c_str(), s.songs, s.name == setlistName_ ? "   ·   aberta" : "", int(i));
+            if (ImGui::Selectable(lab, s.name == setlistName_, busy ? ImGuiSelectableFlags_Disabled : 0, ImVec2(0, 28 * S))) {
+                openSetlistFile(s.path, s.name);
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        if (savedSetlists_.empty()) ImGui::TextColored(kMuted, "Nenhuma setlist salva ainda.");
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    // nome (nova / renomear / duplicar)
+    if (slNameMode_ && !ImGui::IsPopupOpen("##slnome")) ImGui::OpenPopup("##slnome");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (ImGui::BeginPopupModal("##slnome", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::TextUnformatted(slNameMode_ == 1 ? "Nova setlist" : slNameMode_ == 2 ? "Renomear setlist" : "Salvar setlist como");
+        ImGui::PopFont();
+        if (slNameMode_ == 1) ImGui::TextColored(kMuted, "A setlist atual continua salva; a nova começa vazia.");
+        const bool enter = textField("##slnomecampo", "Nome (ex.: Culto domingo 07/12)", slNameBuf_, sizeof slNameBuf_, 380 * S, ImGuiInputTextFlags_EnterReturnsTrue);
+        std::string nm = slNameBuf_;
+        while (!nm.empty() && nm.back() == ' ') nm.pop_back();
+        std::error_code ec;
+        const bool exists = !nm.empty() && nm != setlistName_ && fs::exists(fs::u8path(setlistPath(nm)), ec);
+        if (exists) ImGui::TextColored(kAmber, "Já existe uma setlist com esse nome.");
+        ImGui::BeginDisabled(nm.empty() || exists || (slNameMode_ == 1 && busy));
+        const bool ok = button("OK", BtnPrimary, ImVec2(120 * S, 34 * S)) || (enter && !nm.empty() && !exists);
+        ImGui::EndDisabled();
+        if (ok) {
+            if (slNameMode_ == 1) {  // nova: salva a atual e começa vazia
+                if (!setlistName_.empty()) writeSetlistFile(setlistPath(setlistName_), setlistName_);
+                songs_.erase(std::remove_if(songs_.begin(), songs_.end(), [](const Entry& e) { return !e.temp; }), songs_.end());
+                missing_.clear();
+                selected_ = -1;
+                nextSlot_ = 0;
+                setlistName_ = nm;
+                pushSetlist();
+            } else if (slNameMode_ == 2) {  // renomear: o arquivo antigo vira o novo
+                fs::rename(fs::u8path(setlistPath(setlistName_)), fs::u8path(setlistPath(nm)), ec);
+                setlistName_ = nm;
+            } else {  // duplicar / salvar como
+                setlistName_ = nm;
+            }
+            saveSettings();
+            refreshSetlists();
+            slNameMode_ = 0;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 34 * S))) {
+            slNameMode_ = 0;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    // excluir (com confirmação; o arquivo vira ".removido")
+    if (slDeleteAsk_ && !ImGui::IsPopupOpen("##slexcluir")) ImGui::OpenPopup("##slexcluir");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("##slexcluir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+        ImGui::PushFont(F(uiFonts().title));
+        ImGui::Text("Excluir a setlist \"%s\"?", setlistName_.c_str());
+        ImGui::PopFont();
+        ImGui::TextColored(kMuted, "As músicas continuam abertas, sem nome. O arquivo fica como \".removido\" na pasta Setlists.");
+        if (button("Excluir", BtnDanger, ImVec2(120 * S, 34 * S))) {
+            std::error_code ec;
+            const fs::path f = fs::u8path(setlistPath(setlistName_));
+            fs::path to = fs::path(f).concat(".removido");
+            for (int n = 2; fs::exists(to, ec); ++n) to = fs::path(f).concat(".removido" + std::to_string(n));
+            fs::rename(f, to, ec);
+            setlistName_.clear();
+            saveSettings();
+            refreshSetlists();
+            slDeleteAsk_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 34 * S))) {
+            slDeleteAsk_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0, 8 * S));
+}
+
 void TesterApp::drawSetlistList() {
     const float S = ui();
+    drawSetlistFiles();
     sectionTitle("Adicionar música");
     const bool enter = textField("##path", "Cole aqui o caminho da pasta do VS", pathBuf_, sizeof pathBuf_,
                                  ImGui::GetContentRegionAvail().x - 128 * S, ImGuiInputTextFlags_EnterReturnsTrue);
@@ -7938,8 +8389,179 @@ void TesterApp::drawTests() {
     ImGui::PopFont();
 }
 
+namespace {
+struct LearnActionInfo { const char* key; const char* name; };
+const LearnActionInfo kLearnActions[] = {
+    {"tocar", "Tocar / Parar"},          {"proxima", "Próxima música"},   {"anterior", "Música anterior"},
+    {"secao+", "Próxima seção"},         {"secao-", "Seção anterior"},    {"fade", "Fade"},
+    {"repetir", "Repetir seção"},        {"clicklivre", "Click livre"},
+};
+constexpr int kNumLearn = int(sizeof(kLearnActions) / sizeof(kLearnActions[0]));
+// Nome do gatilho para a tela: "tecla PageDown" -> "Tecla Page Down"; "nota 36 ch 1" -> "MIDI nota 36 (canal 1)"
+std::string triggerLabel(const std::string& trig) {
+    std::istringstream ss(trig);
+    std::string kind, a, chw, ch;
+    ss >> kind >> a >> chw >> ch;
+    if (kind == "tecla") {
+        const ImGuiKey k = ImGuiKey(std::atoi(a.c_str()));
+        const char* n = ImGui::GetKeyName(k);
+        return std::string("Tecla ") + (n && *n ? n : a.c_str());
+    }
+    const std::string c = ch.empty() ? "" : " (canal " + ch + ")";
+    if (kind == "nota") return "MIDI nota " + a + c;
+    if (kind == "cc") return "MIDI CC " + a + c;
+    if (kind == "pc") return "MIDI program " + a + c;
+    return trig;
+}
+}  // namespace
+
+void TesterApp::runLearned(const std::string& action) {
+    if (!engine_) return;
+    const bool playing = engine_->isPlaying();
+    if (action == "tocar") {
+        playing ? engine_->pause() : engine_->play();
+    } else if (action == "proxima") {
+        engine_->nextSong();
+    } else if (action == "anterior") {
+        engine_->previousSong();
+    } else if (action == "secao+" || action == "secao-") {
+        const int cur = engine_->currentSong();
+        if (cur < 0 || cur >= int(songs_.size())) return;
+        const palco::Song& s = *songs_[size_t(cur)].master;
+        const bool arranged = !s.order.empty();
+        const int n = arranged ? int(s.order.size()) : int(s.sections.size());
+        if (n <= 0) return;
+        int at = arranged ? engine_->currentItem() : engine_->currentSection();
+        const int pend = arranged ? engine_->pendingItem() : engine_->pendingSection();
+        if (pend >= 0) at = pend;  // apertou de novo: anda a partir do pulo já agendado
+        const int target = std::clamp(at + (action == "secao+" ? 1 : -1), 0, n - 1);
+        if (playing) engine_->jumpToSection(target, Quantize(quantize_));
+        else if (arranged) engine_->seekItem(target, s.sectionStart(s.order[size_t(target)]));
+        else engine_->seek(s.sectionStart(target));
+    } else if (action == "fade") {
+        const int fade = engine_->fadeState();
+        const bool silent = fade == 0 && engine_->fadeLevel() < 0.5f;
+        if (fade < 0 || silent) engine_->fadeIn(6.0);
+        else engine_->fadeOut(4.0);
+    } else if (action == "repetir") {
+        engine_->setLoopSection(!engine_->isLoopEnabled());
+    } else if (action == "clicklivre") {
+        applyFreeClick(!engine_->isFreeClickOn());
+    }
+}
+
+void TesterApp::pollLearned() {
+    // MIDI recebido (thread do MIDI) e vínculos aprendidos
+    std::vector<std::string> trig;
+    std::string captured;
+    {
+        std::lock_guard<std::mutex> lock(midiMutex_);
+        trig.swap(midiTriggers_);
+        captured.swap(learnCaptured_);
+    }
+    // teclado: só com a janela em foco e sem campo de texto ativo
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!io.WantTextInput && !askUnsaved_) {
+        for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) {
+            const ImGuiKey key = ImGuiKey(k);
+            if ((k >= ImGuiKey_MouseLeft && k <= ImGuiKey_MouseWheelY) || (k >= ImGuiKey_ReservedForModCtrl && k <= ImGuiKey_ReservedForModSuper) ||
+                (k >= ImGuiKey_LeftCtrl && k <= ImGuiKey_RightSuper) || (k >= ImGuiKey_GamepadStart && k <= ImGuiKey_GamepadRStickDown))
+                continue;
+            if (!ImGui::IsKeyPressed(key, false)) continue;
+            if (learnAction_ >= 0) {
+                if (key == ImGuiKey_Escape) learnAction_ = -1;  // cancela
+                else captured = "tecla " + std::to_string(k);
+                break;
+            }
+            trig.push_back("tecla " + std::to_string(k));
+        }
+    }
+    if (learnAction_ >= 0 && !captured.empty()) {  // vincula: o mesmo gatilho sai de outra ação
+        const std::string act = kLearnActions[learnAction_].key;
+        learnMap_.erase(std::remove_if(learnMap_.begin(), learnMap_.end(),
+                                       [&](const std::string& b) { return b.substr(b.find(' ') + 1) == captured; }),
+                        learnMap_.end());
+        learnMap_.push_back(act + " " + captured);
+        learnAction_ = -1;
+        syncLearnedMidi();
+        saveSettings();
+        return;
+    }
+    for (const auto& tg : trig)
+        for (const auto& b : learnMap_) {
+            const size_t sp = b.find(' ');
+            if (sp != std::string::npos && b.substr(sp + 1) == tg) runLearned(b.substr(0, sp));
+        }
+}
+
+// Teclas com vínculo aprendido não fazem a ação padrão do Palco (ex.: espaço).
+void TesterApp::syncLearnedMidi() {
+    std::lock_guard<std::mutex> lock(midiMutex_);
+    learnedMidi_.clear();
+    for (const auto& b : learnMap_) {
+        const size_t sp = b.find(' ');
+        if (sp != std::string::npos && b.compare(sp + 1, 6, "tecla ") != 0) learnedMidi_.insert(b.substr(sp + 1));
+    }
+}
+
+bool TesterApp::keyIsLearned(int key) const {
+    const std::string tg = "tecla " + std::to_string(key);
+    for (const auto& b : learnMap_)
+        if (b.size() > tg.size() && b.compare(b.size() - tg.size(), tg.size(), tg) == 0) return true;
+    return false;
+}
+
+void TesterApp::drawLearn() {
+    const float S = ui();
+    sectionTitle("Aprender  ·  pedal, teclado ou passador de slides");
+    ImGui::PushFont(F(uiFonts().label));
+    ImGui::TextColored(kMuted, "Clique em \"Aprender\" numa ação e aperte o botão do pedal (MIDI), uma tecla ou o passador Bluetooth. Esc cancela.");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    for (int i = 0; i < kNumLearn; ++i) {
+        ImGui::PushID(i);
+        const ImVec2 rp = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(rp + ImVec2(0, 8 * S));
+        ImGui::TextUnformatted(kLearnActions[i].name);
+        ImGui::SetCursorScreenPos(rp + ImVec2(190 * S, 0));
+        const bool waiting = learnAction_ == i;
+        if (button(waiting ? "Aperte agora…" : "Aprender", waiting ? BtnPrimary : BtnSecondary, ImVec2(140 * S, 32 * S),
+                   waiting ? "Aperte o pedal ou a tecla (Esc cancela)" : "Ligar esta ação a um pedal ou tecla"))
+            learnAction_ = waiting ? -1 : i;
+        float x = rp.x + 340 * S;
+        int shown = 0;
+        for (size_t k = 0; k < learnMap_.size(); ++k) {
+            const std::string& b = learnMap_[k];
+            const size_t sp = b.find(' ');
+            if (sp == std::string::npos || b.substr(0, sp) != kLearnActions[i].key) continue;
+            const std::string lab = triggerLabel(b.substr(sp + 1)) + "   \xC3\x97";
+            const float w = textSize(uiFonts().label, lab.c_str()).x + 24 * S;
+            ImGui::PushID(int(k));
+            if (chipButton("rm", ImVec2(x, rp.y + 6 * S), ImVec2(w, 22 * S), lab.c_str(), true, kBlue, "Clique para remover este vínculo")) {
+                learnMap_.erase(learnMap_.begin() + long(k));
+                syncLearnedMidi();
+                saveSettings();
+                ImGui::PopID();
+                break;
+            }
+            ImGui::PopID();
+            x += w + 6 * S;
+            ++shown;
+        }
+        if (!shown) {
+            ImGui::SetCursorScreenPos(ImVec2(x, rp.y + 8 * S));
+            ImGui::TextColored(kMuted, "sem vínculo");
+        }
+        ImGui::SetCursorScreenPos(rp + ImVec2(0, 38 * S));
+        ImGui::Dummy(ImVec2(0, 0));
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, 12 * S));
+}
+
 void TesterApp::drawMidi() {
     const float S = ui();
+    drawLearn();
     sectionTitle("Entrada MIDI");
     ImGui::PushFont(F(uiFonts().label));
     ImGui::TextColored(kMuted, "Escolha a porta da pedaleira ou do teclado. \"acionou\" indica que uma regra do mapa foi usada.");

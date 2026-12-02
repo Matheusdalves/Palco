@@ -47,6 +47,8 @@ public:
     bool requestClose();
     bool closeApproved() const { return closeApproved_; }
     // Fotos das interfaces (Devices): escolher arquivo e carregar como textura do ImGui.
+    // Janela de arquivo .setlist (save = exportar; senão importar). Devolve "" se cancelar.
+    void setSetlistFileHook(std::function<std::string(bool save, const std::string& defName)> f) { pickSetlistFile_ = std::move(f); }
     void setImageHooks(std::function<std::string()> pickImage, std::function<void*(const std::string&, int&, int&)> loadTexture) {
         pickImage_ = std::move(pickImage);
         loadTexture_ = std::move(loadTexture);
@@ -120,6 +122,9 @@ private:
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
     bool saveTranspose(Entry& e, std::string& err);
+    // Troca linhas do .palco (com cópia .antes-fix11): andamento ("tempo_pct") e mix ("mix").
+    bool rewritePalcoLines(Entry& e, const std::vector<std::string>& prefixes, const std::vector<std::string>& lines, std::string& err);
+    bool saveMix(Entry& e, bool reset, std::string& err);
     bool savePadKey(Entry& e, std::string& err);  // "pad_key" no .palco (com backup .palco.antes-v30)
     bool padHold_ = false;      // segurando o bloco PAD (abre a escolha do tom)
     // CLICK livre (metrônomo): andamento, compasso (0 2/4, 1 3/4, 2 4/4, 3 6/8) e acento, salvos no config
@@ -344,6 +349,35 @@ private:
     int savedRoutesOutputs_ = 0;
     Route savedRoutes_[palco::kNumBuses];
     bool savedHas_[palco::kNumBuses] = {};
+
+    // Setlists salvas (Documentos\Palco\Setlists\*.setlist): a aberta tem nome e é salva sozinha.
+    std::string setlistName_;
+    struct SavedSetlist { std::string name, date, path; int songs = 0; };
+    std::vector<SavedSetlist> savedSetlists_;
+    bool setlistsScanned_ = false, slDeleteAsk_ = false;
+    int slNameMode_ = 0;  // 1 nova, 2 renomear, 3 duplicar/salvar como
+    char slNameBuf_[128] = {};
+    std::function<std::string(bool, const std::string&)> pickSetlistFile_;
+    std::vector<std::string> setlistLines() const;
+    bool parseSongLine(const std::string& line, int pos, Missing& m);
+    void loadSongLines(const std::vector<Missing>& lines);
+    std::string setlistsDir() const;
+    std::string setlistPath(const std::string& name) const;
+    bool writeSetlistFile(const std::string& path, const std::string& name);
+    void refreshSetlists();
+    bool openSetlistFile(const std::string& path, const std::string& name);
+    void drawSetlistFiles();
+    // Aprender: ações ligadas a teclas e a mensagens MIDI ("aprender <ação> <gatilho>" no config).
+    std::vector<std::string> learnMap_;
+    int learnAction_ = -1;               // ação esperando o gatilho (-1 = nenhuma)
+    std::string learnCaptured_;          // gatilho capturado (MIDI: thread do MIDI, protegido por midiMutex_)
+    std::vector<std::string> midiTriggers_;  // MIDI recebido, para os vínculos aprendidos (midiMutex_)
+    std::set<std::string> learnedMidi_;  // gatilhos MIDI aprendidos (midiMutex_)
+    void syncLearnedMidi();
+    void runLearned(const std::string& action);
+    void pollLearned();
+    bool keyIsLearned(int key) const;
+    void drawLearn();
 
     // Perfis de interface (pasta "perfis" ao lado do config): portas físicas e rotas por interface.
     std::vector<palco::InterfaceProfile> profiles_;

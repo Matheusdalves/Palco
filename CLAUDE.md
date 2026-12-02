@@ -18,7 +18,7 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
   - Atalhos "Palco (mais recente).lnk" em `Versões\` e na Área de Trabalho (`%USERPROFILE%\OneDrive\Área de Trabalho`).
-  - **Atual: v33**, com fix1 a fix10 aplicados no lugar; backups `palco_tester.exe.antes-fixN`.
+  - **Atual: v33**, com fix1 a fix11 aplicados no lugar; backups `palco_tester.exe.antes-fixN`.
 - **Biblioteca de VS:** `%USERPROFILE%\Documents\Palco\VS` (padrão; o config tem a linha `library`). Uma subpasta por VS.
 - **Falhas:** `<pasta Palco>\falhas` (a pasta acima de `Versões`): `.dmp`, `.txt` com o RVA e `ultima-falha.txt`. O Palco avisa na abertura seguinte.
   - Para mapear o RVA: `build\Release\palco_tester.map`.
@@ -75,6 +75,7 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
 - **Devices (fix8, antes "Saídas"):** sub-abas Interfaces (cartões 200×130 com desenho ou foto `imagem` do perfil, "⋯", "+", Avançado recolhido) | Endereçamento | Teste; faixa de avisos no topo. Fotos: WIC em `main_win32.cpp` (`setImageHooks`). "Remover da lista" renomeia o perfil para `.removido`.
 - **Catálogo e caixa de saídas (fix9):** `perfis\catalogo.txt` (criado com `defaultCatalogText()` se faltar; 24 modelos, mapa 1..N em pares, só a C-Media verificada). "+" abre o catálogo (busca, conectadas primeiro, "Outro dispositivo…"). Clicar num cartão abre "Saídas da …" por saída física (`physicalOutputs`, `assignFromRoutes`/`routesFromAssign`; `sem_uso` no perfil). Até 64 saídas. Sem ASIO ainda.
 - **Duas interfaces (fix10):** principal dá o relógio; motor com ch1+ch2 saídas; canais da secundária vão por `DeviceLink` (FIFO + Catmull-Rom + PI, `src/DeviceLink.cpp`), principal atrasada pela linha de atraso (`updateAlignment`; ponte ≥ p1 + buffer inteiro da 2ª). Config: `device2`, `device2key`, `device2ch`, `adjust`, `routes_dual`, `aviso_exclusivo`. Pergunta ao conectar (`drawLinkAsk`, só interfaces com perfil/catálogo). `PALCO_LOG_PONTE=<arquivo>` registra FIFO/razão a cada 1 s. Teste real (C-Media + USB Audio CODEC, buffer 20 ms): 0 faltas em 160 s, ponte 85 ms, principal +95 ms.
+- **Bloco 1 (fix11):** setlists salvas em `<Palco>\Setlists\*.setlist` (config `setlist_nome`; a aberta é salva junto com o config; excluir = `.removido`); "Aprender" na aba MIDI (config `aprender <ação> <tecla N|nota N ch C|cc|pc>`; vínculo MIDI aprendido não dispara o mapa padrão); mix por música (linhas `mix <dB> <mudo> <solo> <stem>` no .palco); andamento `tempo_pct` (Song::setTempoPct escala bpm/offset/stems e corrige o tom no stretcher: pitchFix; a guia e o click do VS sobem de tom junto). Cópia `.palco.antes-fix11` na 1ª escrita.
 - **Resto:** .palco gravado na 1ª importação; setlist portátil e "indisponível"; relatório de falhas; rascunho e proteção ao fechar.
 
 ## 4. Regras do Matheus (NÃO violar)

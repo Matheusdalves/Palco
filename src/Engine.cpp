@@ -227,10 +227,13 @@ int Engine::padKey() const {
 }
 
 void Engine::applyTranspose(int semitones) {
-    if (transpose_ == 0 && semitones != 0) stretchSeek_ = true;  // passa a ler adiantado: preparar
+    const bool was = stretching();
     transpose_ = semitones;
+    if (!was && stretching()) stretchSeek_ = true;  // passa a ler adiantado: preparar
+    // Andamento mudado: a música é lida mais rápida/devagar e o tom é corrigido aqui (pitchFix).
+    const double fix = main_.song ? main_.song->pitchFix : 0.0;
     // Limite de tonalidade em ~8 kHz: menos "metálico" nos agudos (sugestão do autor da biblioteca).
-    for (auto& st : stretch_) st->dsp.setTransposeSemitones(float(semitones), float(8000.0 / config_.sampleRate));
+    for (auto& st : stretch_) st->dsp.setTransposeSemitones(float(double(semitones) + fix), float(8000.0 / config_.sampleRate));
     if (main_.song) pad_.setKey(padKey());
 }
 
@@ -332,7 +335,7 @@ void Engine::applyCommand(const Command& c) {
         case CmdType::Jump: {
             if (c.a == -1) {  // cancelar o pulo agendado: a música segue o caminho normal
                 // com o tom mudado, o stretcher já pode ter lido além do ponto do pulo: preparar de novo
-                if (jumpPending_ && transpose_ != 0 && jumpAt_ - main_.pos <= stretchLatency_) stretchSeek_ = true;
+                if (jumpPending_ && stretching() && jumpAt_ - main_.pos <= stretchLatency_) stretchSeek_ = true;
                 jumpPending_ = false;
                 break;
             }
@@ -376,7 +379,7 @@ void Engine::applyCommand(const Command& c) {
                 stretchSeek_ = true;
             } else {
                 // trocar um pulo (ou agendar um) muito perto: o stretcher já leu adiante com o destino antigo
-                if (transpose_ != 0 && ((jumpPending_ && jumpAt_ - pos <= stretchLatency_) || at - pos <= stretchLatency_))
+                if (stretching() && ((jumpPending_ && jumpAt_ - pos <= stretchLatency_) || at - pos <= stretchLatency_))
                     stretchSeek_ = true;
                 jumpPending_ = true;
                 jumpScheduledAt_ = pos;
@@ -592,6 +595,17 @@ bool readStemFrame(const Stem& stem, int64_t f, float& l, float& r) {
             r = a->sample(i0, 1);
             if (fr != 0.0f) r += (a->sample(i1, 1) - r) * fr;
         }
+    } else if (stem.rate != 1.0) {  // amostras na memória com andamento mudado: interpola
+        const int64_t n = int64_t(stem.samples.size()) / std::max(1, stem.numChannels);
+        const double p = double(f) * stem.rate;
+        const int64_t i0 = std::min<int64_t>(int64_t(p), n - 1), i1 = std::min<int64_t>(i0 + 1, n - 1);
+        const float fr = float(p - double(i0));
+        if (stem.numChannels == 1) {
+            l = r = stem.samples[size_t(i0)] + (stem.samples[size_t(i1)] - stem.samples[size_t(i0)]) * fr;
+        } else {
+            l = stem.samples[size_t(i0) * 2] + (stem.samples[size_t(i1) * 2] - stem.samples[size_t(i0) * 2]) * fr;
+            r = stem.samples[size_t(i0) * 2 + 1] + (stem.samples[size_t(i1) * 2 + 1] - stem.samples[size_t(i0) * 2 + 1]) * fr;
+        }
     } else if (stem.numChannels == 1) {
         l = r = stem.samples[size_t(f)];
     } else {
@@ -675,7 +689,7 @@ void Engine::renderDeck(Deck& d, int offset, int n) {
         lastRedirect_ = redirect;
     }
     // Tom mudado: banda/pad da música atual vão para o stretcher, lidos adiantados.
-    const bool shifted = meter && transpose_ != 0;
+    const bool shifted = meter && stretching();
     int64_t jumpAt = 0, jumpDelta = 0;
     const bool jump = shifted && upcomingJump(jumpAt, jumpDelta);
     int index = -1;
@@ -819,7 +833,7 @@ void Engine::processBlock(float* const* outputs, int n) {
     std::fill(busBuffers_.begin(), busBuffers_.end(), 0.0f);
     if (playing_ && freeOn_) freeOn_ = false;  // a música começou: o click livre para (o da música assume)
     updateDestinations();  // roteamento/volume podem ter mudado com os comandos acima
-    const bool shifting = playing_ && main_.song && transpose_ != 0;
+    const bool shifting = playing_ && main_.song && stretching();
     if (shifting) {
         for (int d = 0; d < nDest_; ++d)
             for (int ch = 0; ch < Stretcher::kChannels; ++ch) std::fill(stretch_[size_t(d)]->inPtr[ch], stretch_[size_t(d)]->inPtr[ch] + n, 0.0f);
