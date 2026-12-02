@@ -13,6 +13,7 @@
 #include "palco/Engine.h"
 #include "palco/DeviceLink.h"
 #include "palco/InterfaceProfile.h"
+#include "palco/Medley.h"
 #include "palco/MidiControl.h"
 
 using namespace palco;
@@ -1247,6 +1248,131 @@ static void test_tempo_cpu_cost() {
     CHECK(sec / 10.0 < 0.5);
 }
 
+// ---------- Medley ----------
+// Áudio de arquivo em memória (o medley lê pedaços de StemAudio).
+static std::shared_ptr<StemAudio> memAudio(const std::vector<float>& mono) {
+    auto a = std::make_shared<StemAudio>();
+    a->format = StemAudio::Format::Float32;
+    a->channels = 1;
+    a->frames = int64_t(mono.size());
+    a->sampleRate = kSr;
+    a->owned = mono;
+    a->data = reinterpret_cast<const uint8_t*>(a->owned.data());
+    return a;
+}
+
+// VS de teste: 4 seções de 4 compassos; banda com um tom por seção, guia com outro tom por seção.
+static std::unique_ptr<Song> medleySource(double bpm, int key, double bandHz, double guideHz) {
+    auto s = std::make_unique<Song>();
+    s->sampleRate = kSr;
+    s->bpm = bpm;
+    s->beatsPerBar = 4;
+    s->key = key;
+    s->sections = {{"Intro", 1, 4}, {"Verso", 5, 4}, {"Refrão", 9, 4}, {"Final", 13, 4}};
+    const int64_t len = s->barToFrame(17);
+    std::vector<float> band(static_cast<size_t>(len)), guide(static_cast<size_t>(len));
+    for (int64_t i = 0; i < len; ++i) {
+        const int sec = std::max(0, std::min(3, s->sectionAt(i)));
+        band[size_t(i)] = float(0.3 * std::sin(2 * kPiTest * bandHz * double(i) / kSr));
+        guide[size_t(i)] = float(0.3 * std::sin(2 * kPiTest * (guideHz + 100.0 * sec) * double(i) / kSr));
+    }
+    Stem b;
+    b.name = "banda";
+    b.bus = BusBand;
+    b.audio = memAudio(band);
+    Stem g;
+    g.name = "guia";
+    g.bus = BusGuide;
+    g.audio = memAudio(guide);
+    s->stems.push_back(b);
+    s->stems.push_back(g);
+    s->finalize();
+    return s;
+}
+
+static void test_medley_two_songs() {
+    auto a = medleySource(120, 0, 440, 300);  // C, guia 300/400/500/600
+    auto b = medleySource(100, 2, 660, 800);  // D, guia 800/900/1000/1100
+    Medley m;
+    m.name = "Teste";
+    m.segments.push_back({"A", 1, "", 0, 0, 0, 1, 0});  // Verso de A
+    m.segments.push_back({"B", 2, "", 0, 0, 0, 1, 0});  // Refrão de B (corte no compasso)
+    // arquivo: ida e volta
+    Medley back;
+    std::string err;
+    CHECK(medleyFromText(medleyToText(m), back, err));
+    CHECK(back.segments.size() == 2 && back.segments[1].section == 2 && back.segments[1].source == "B" && back.name == "Teste");
+    auto med = buildMedleySong(m, {a.get(), b.get()}, err);
+    CHECK(med != nullptr);
+    if (!med) return;
+    const int64_t join = med->sectionStart(1);
+    CHECK(med->sections.size() == 2 && med->sections[1].startBar == 5);
+    CHECK(join == std::llround(4 * 4 * kSr * 60.0 / 120.0));                  // 4 compassos de A (120 bpm)
+    CHECK(med->sectionEnd(1) - join == std::llround(4 * 4 * kSr * 60.0 / 100.0));  // 4 compassos de B (100 bpm)
+    // click gerado: tempos de A antes da emenda, de B depois
+    CHECK(med->beatToFrame(4) == std::llround(4 * kSr * 60.0 / 120.0));
+    CHECK(med->beatToFrame(17) == join + std::llround(kSr * 60.0 / 100.0));
+    Rig rig(4, 512, true);
+    const int64_t total = med->sectionEnd(1);
+    rig.engine.setSong(std::move(med));
+    rig.engine.play();
+    std::vector<int> keys;
+    std::vector<float> click, band, guide;
+    for (int64_t done = 0; done < total; done += 4800) {
+        rig.run(4800);
+        keys.push_back(rig.engine.padKeyNow());
+        click.insert(click.end(), rig.out[2].begin(), rig.out[2].end());
+        band.insert(band.end(), rig.out[0].begin(), rig.out[0].end());
+        guide.insert(guide.end(), rig.out[3].begin(), rig.out[3].end());
+    }
+    // pad: tom de A (C=0) no 1º trecho e de B (D=2) no 2º
+    CHECK(keys[2] == 0 && keys.back() == 2);
+    // click: começo de cada tempo com som, na grade de cada trecho
+    auto clickAt = [&](int64_t f) { return std::fabs(click[size_t(f + 100)]) > 0.05f; };
+    CHECK(clickAt(std::llround(3 * kSr * 60.0 / 120.0)) && clickAt(join) && clickAt(join + std::llround(2 * kSr * 60.0 / 100.0)));
+    // emenda no compasso, sem estalo: o maior salto entre amostras perto da emenda fica pequeno
+    float jumpMax = 0;
+    for (int64_t f = join - 2000; f < join + 2000; ++f) jumpMax = std::max(jumpMax, std::fabs(band[size_t(f + 1)] - band[size_t(f)]));
+    std::printf("  medley: maior salto na emenda %.3f (tom puro de 660 Hz a 0,3: até ~0,026 por amostra)\n", jumpMax);
+    CHECK(jumpMax < 0.06f);
+    CHECK(std::fabs(freqAt(band, join + 4800, 9600) / 660.0 - 1.0) < 0.01);  // depois da emenda: a banda de B
+    CHECK(std::fabs(freqAt(band, join - 14400, 9600) / 440.0 - 1.0) < 0.01);
+    // guia: nos 2 compassos antes da emenda, o aviso do VS B (o fim do Verso de B: 900 Hz); depois, o Refrão de B (1000 Hz)
+    const double gPre = freqAt(guide, join - 9600 - 2000, 9600), gIn = freqAt(guide, 40000, 9600), gPost = freqAt(guide, join + 4800, 9600);
+    std::printf("  medley: guia %.0f Hz (Verso de A), %.0f Hz (aviso de B), %.0f Hz (Refrão de B)\n", gIn, gPre, gPost);
+    CHECK(std::fabs(gIn / 400.0 - 1.0) < 0.02 && std::fabs(gPre / 900.0 - 1.0) < 0.02 && std::fabs(gPost / 1000.0 - 1.0) < 0.02);
+}
+
+static void test_medley_transpose_tempo_and_crossfade() {
+    auto a = medleySource(120, 0, 440, 300);
+    auto b = medleySource(100, 2, 660, 800);
+    Medley m;
+    m.segments.push_back({"A", 1, "", 0, 0, 0, 1, 0});
+    MedleySegment s2{"B", 2, "Refrão B", 2, 10, 1, 2, 0};  // +2 semitons, +10%, crossfade de 2 compassos
+    m.segments.push_back(s2);
+    std::string err;
+    auto med = buildMedleySong(m, {a.get(), b.get()}, err);
+    CHECK(med != nullptr);
+    if (!med) return;
+    CHECK(med->sections[1].name == "Refrão B");
+    CHECK(std::fabs(med->tempoMap[1].bpm - 110.0) < 1e-9);
+    CHECK(med->pitchMapActive && std::fabs(med->pitchMap[1].semis - (2.0 - 12.0 * std::log2(1.1))) < 1e-9);
+    CHECK(med->pitchMap[1].key == 4);  // D + 2 = E
+    // crossfade: a banda de B começa 2 compassos antes da emenda
+    const auto& lane = med->stems[0].pieces;
+    CHECK(lane.size() == 2 && lane[1].dst < med->sectionStart(1) && lane[0].fadeOut > 1000);
+    const int64_t join = med->sectionStart(1);
+    Rig rig(4, 512, true);
+    rig.engine.setSong(std::move(med));
+    rig.engine.play();
+    rig.run(join + 48000);
+    // depois da emenda: banda de B com +2 semitons (660 Hz * 2^(2/12) = 740,8 Hz), no andamento +10% sem mudar o tom
+    std::vector<float> band(rig.out[0].begin(), rig.out[0].end());
+    const double fb = freqAt(band, join + 19200, 9600);
+    std::printf("  medley: trecho +2 st e +10%%: %.1f Hz (esperado 740,8)\n", fb);
+    CHECK(std::fabs(fb / 740.8 - 1.0) < 0.015);
+}
+
 // Ponte da 2ª interface: relógios diferentes por 10 minutos simulados.
 static void runLink(double secClock, int& under, int& over, double& minFill, double& maxFill, double& lastRatio, bool& smooth) {
     DeviceLink link;
@@ -1425,6 +1551,8 @@ int main() {
         {"catálogo e detecção pelo nome", test_catalog_and_name_detection},
         {"andamento ±20%: grade, guia e tom", test_tempo_change},
         {"andamento: custo de CPU", test_tempo_cpu_cost},
+        {"medley: 2 músicas, click, emenda, guia e pad", test_medley_two_songs},
+        {"medley: tom, andamento e crossfade por trecho", test_medley_transpose_tempo_and_crossfade},
         {"2ª interface: blocos iguais", test_device_link_same_blocks},
         {"2ª interface: deriva de relógio por 10 min", test_device_link_drift},
         {"duas interfaces: portas e rotas", test_two_devices_mapping},

@@ -177,6 +177,7 @@ void Engine::collectGarbage() {
 
 void Engine::loadIntoMain(int index, int64_t startPos) {
     main_ = Deck{};
+    appliedPitch_ = nullptr;
     main_.song = setlist_->songs[size_t(index)].get();
     main_.index = index;
     main_.pos = startPos;
@@ -189,6 +190,7 @@ void Engine::loadIntoMain(int index, int64_t startPos) {
     // A música nova começa cheia (sem fade). Tom da nova música (e o pad acompanha).
     master_ = 1.0f;
     masterStep_ = 0.0f;
+    appliedPitch_ = main_.song->pitchAt(std::max<int64_t>(0, startPos));
     applyTranspose(main_.song->transpose);
     stretchSeek_ = true;
 }
@@ -223,6 +225,7 @@ int Engine::findItem(int64_t pos) const {
 
 int Engine::padKey() const {
     if (main_.song && main_.song->padKey >= 0) return main_.song->padKey % 12;  // escolhido à mão
+    if (main_.song && appliedPitch_ && appliedPitch_->key >= 0) return ((appliedPitch_->key + transpose_) % 12 + 12) % 12;  // medley: tom do trecho
     const int key = main_.song && main_.song->key >= 0 ? main_.song->key : 0;
     return ((key + transpose_) % 12 + 12) % 12;
 }
@@ -232,10 +235,12 @@ void Engine::applyTranspose(int semitones) {
     transpose_ = semitones;
     if (!was && stretching()) stretchSeek_ = true;  // passa a ler adiantado: preparar
     // Andamento mudado: a música é lida mais rápida/devagar e o tom é corrigido aqui (pitchFix).
-    const double fix = main_.song ? main_.song->pitchFix : 0.0;
+    // Medley: o trecho atual traz o próprio tom e a correção do andamento dele.
+    const double fix = appliedPitch_ ? appliedPitch_->semis : main_.song ? main_.song->pitchFix : 0.0;
     // Limite de tonalidade em ~8 kHz: menos "metálico" nos agudos (sugestão do autor da biblioteca).
     for (auto& st : stretch_) st->dsp.setTransposeSemitones(float(double(semitones) + fix), float(8000.0 / config_.sampleRate));
-    for (auto& st : cueStretch_) st->dsp.setTransposeSemitones(float(fix), float(8000.0 / config_.sampleRate));
+    const double cueFix = appliedPitch_ ? appliedPitch_->cueFix : fix;
+    for (auto& st : cueStretch_) st->dsp.setTransposeSemitones(float(cueFix), float(8000.0 / config_.sampleRate));
     if (main_.song) pad_.setKey(padKey());
 }
 
@@ -353,18 +358,12 @@ void Engine::applyCommand(const Command& c) {
                 switch (c.quantize) {
                     case Quantize::Immediate: break;
                     case Quantize::NextBeat: {
-                        int64_t k = int64_t(std::floor(double(pos - song->gridOffset) / fpb)) + 1;
-                        while (song->beatToFrame(k - 1) > pos) --k;
-                        while (song->beatToFrame(k) <= pos) ++k;
-                        at = song->beatToFrame(k);
+                        (void)fpb;
+                        at = song->beatToFrame(song->beatAt(pos) + 1);
                         break;
                     }
                     case Quantize::NextBar: {
-                        const int bpb = song->beatsPerBar;
-                        int64_t bar = int64_t(std::floor(double(pos - song->gridOffset) / (fpb * bpb))) + 1;
-                        while (song->beatToFrame((bar - 1) * bpb) > pos) --bar;
-                        while (song->beatToFrame(bar * bpb) <= pos) ++bar;
-                        at = song->beatToFrame(bar * bpb);
+                        at = song->barToFrame(song->barAt(pos) + 1);
                         break;
                     }
                     case Quantize::SectionEnd: {
@@ -571,7 +570,7 @@ Engine::GuideRedirect Engine::guideRedirect() const {
     if (!upcomingJump(at, delta) || delta == 0) return r;  // destino = seção seguinte: a guia certa toca sozinha
     const int64_t since = jumpPending_ ? jumpScheduledAt_ : loopSection_ ? loopSetAt_ : INT64_MIN;  // arranjo: janela inteira
     // O aviso fica nos 2 compassos antes da seção; não volta além do começo da seção atual.
-    int64_t winStart = at - std::llround(2.0 * song->framesPerBar());
+    int64_t winStart = song->tempoMap.empty() ? at - std::llround(2.0 * song->framesPerBar()) : song->barToFrame(song->barAt(at) - 2);
     const int cur = song->sectionAt(at - 1);
     if (cur >= 0) winStart = std::max(winStart, song->sectionStart(cur));
     r.on = true;
@@ -584,6 +583,35 @@ Engine::GuideRedirect Engine::guideRedirect() const {
 namespace {
 // Lê o quadro f (em quadros do motor) de um stem; false fora do áudio (silêncio).
 bool readStemFrame(const Stem& stem, int64_t f, float& l, float& r) {
+    if (!stem.pieces.empty()) {  // medley: soma os pedaços que cobrem o frame (2 no crossfade)
+        bool any = false;
+        l = r = 0.0f;
+        for (const auto& pc : stem.pieces) {
+            if (f < pc.dst) break;  // em ordem de começo
+            if (f >= pc.dst + pc.len) continue;
+            const StemAudio* a = pc.audio.get();
+            const double p = pc.src + double(f - pc.dst) * pc.rate;
+            const int64_t i0 = int64_t(p);
+            if (!a || i0 < 0 || i0 >= a->frames) continue;
+            const float fr = float(p - double(i0));
+            const int64_t i1 = std::min(i0 + 1, a->frames - 1);
+            float pl = a->sample(i0, 0);
+            if (fr != 0.0f) pl += (a->sample(i1, 0) - pl) * fr;
+            float pr = pl;
+            if (a->channels >= 2) {
+                pr = a->sample(i0, 1);
+                if (fr != 0.0f) pr += (a->sample(i1, 1) - pr) * fr;
+            }
+            float g = 1.0f;
+            const int64_t in = f - pc.dst, out = pc.dst + pc.len - 1 - f;
+            if (pc.fadeIn > 0 && in < pc.fadeIn) g = std::min(g, float(in + 1) / float(pc.fadeIn));
+            if (pc.fadeOut > 0 && out < pc.fadeOut) g = std::min(g, float(out + 1) / float(pc.fadeOut));
+            l += pl * g;
+            r += pr * g;
+            any = true;
+        }
+        return any;
+    }
     if (f < 0 || f >= stem.numFrames()) return false;
     if (const StemAudio* a = stem.audio.get()) {
         const double p = double(f) * stem.rate;
@@ -808,14 +836,22 @@ void Engine::renderClick(int offset, int n) {
     for (int i = 0; i < n; ++i) {
         const int64_t f = main_.pos + i;
         if (f >= song->lengthFrames) break;
-        // VS com click próprio: o motor só gera a contagem antes da música.
-        if (!song->generateClick && f >= 0) break;
-        int64_t k = int64_t(std::floor(double(f - song->gridOffset) / fpb));
-        while (song->beatToFrame(k) > f) --k;
-        while (song->beatToFrame(k + 1) <= f) ++k;
+        // VS com click próprio: o motor só gera a contagem antes da música (medley: trecho a trecho).
+        if (!song->clickAt(f)) {
+            if (song->tempoMap.empty()) break;
+            continue;
+        }
+        int64_t k;
+        if (song->tempoMap.empty()) {
+            k = int64_t(std::floor(double(f - song->gridOffset) / fpb));
+            while (song->beatToFrame(k) > f) --k;
+            while (song->beatToFrame(k + 1) <= f) ++k;
+        } else {
+            k = song->beatAt(f);
+        }
         const int64_t d = f - song->beatToFrame(k);
         if (d >= clickLen) continue;
-        const bool accent = (k % song->beatsPerBar) == 0;
+        const bool accent = song->isDownbeat(k);
         const double freq = accent ? 1600.0 : 1000.0;
         const double t = double(d) / sr;
         const float v = float(std::sin(2.0 * kPi * freq * t) * std::exp(-t / 0.01) * 0.6);
@@ -873,6 +909,13 @@ void Engine::processBlock(float* const* outputs, int n) {
     std::fill(busBuffers_.begin(), busBuffers_.end(), 0.0f);
     if (playing_ && freeOn_) freeOn_ = false;  // a música começou: o click livre para (o da música assume)
     updateDestinations();  // roteamento/volume podem ter mudado com os comandos acima
+    if (main_.song && !main_.song->pitchMap.empty()) {  // medley: entrou em outro trecho -> tom dele
+        const PitchSeg* ps = main_.song->pitchAt(std::max<int64_t>(0, main_.pos));
+        if (ps != appliedPitch_) {
+            appliedPitch_ = ps;
+            applyTranspose(transpose_);
+        }
+    }
     const bool shifting = playing_ && main_.song && stretching();
     const bool cueShift = playing_ && cueStretching();
     if (cueShift)

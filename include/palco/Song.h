@@ -30,6 +30,16 @@ enum Bus : int {
 // Barramentos que levam a música (entram no fade e na mudança de tom).
 inline bool isMusicBus(int b) { return b == BusBand || (b >= BusDrums && b < kNumBuses); }
 
+// Pedaço de áudio de um stem de medley: lê `audio` a partir de `src` (frames do arquivo) do frame
+// `dst` do motor por `len` frames, com fades curtos (ou de crossfade) nas pontas.
+struct StemPiece {
+    std::shared_ptr<const StemAudio> audio;
+    double rate = 1.0;      // frames do arquivo por frame do motor (andamento do trecho)
+    int64_t dst = 0, len = 0;
+    double src = 0;         // frame do arquivo no começo do pedaço
+    int64_t fadeIn = 0, fadeOut = 0;
+};
+
 struct Stem {
     std::string name;
     int numChannels = 1;          // 1 ou 2 (canais que vão para o barramento)
@@ -50,8 +60,16 @@ struct Stem {
     // Estado de execução, pertence à thread de áudio depois de setSong().
     float currentGain = 1.0f;
 
+    // Medley: o stem é feito de pedaços de vários arquivos (vazio = stem comum).
+    std::vector<StemPiece> pieces;
+
     // Duração em frames do Engine.
     int64_t numFrames() const {
+        if (!pieces.empty()) {
+            int64_t e = 0;
+            for (const auto& pc : pieces) e = std::max(e, pc.dst + pc.len);
+            return e;
+        }
         if (audio) return audio->frames <= 0 ? 0 : int64_t(double(audio->frames - 1) / rate) + 1;
         const int64_t n = numChannels > 0 ? int64_t(samples.size()) / numChannels : 0;
         return rate == 1.0 || n <= 0 ? n : int64_t(double(n - 1) / rate) + 1;
@@ -74,6 +92,23 @@ struct Arrangement {
     std::string name;
     std::vector<ArrangementItem> items;
     int missing = 0;  // itens do arquivo cuja seção não existe mais (avisar)
+};
+
+// Medley: andamento, compasso e click por trecho (o tempo 1 de cada trecho cai num compasso inteiro).
+struct TempoSeg {
+    int64_t frame = 0;   // frame do motor onde o trecho começa
+    int64_t beat = 0;    // tempo (global) nesse frame
+    int bar = 1;         // compasso (global, a partir de 1) nesse frame
+    double bpm = 120;
+    int bpb = 4;
+    bool click = true;   // gerar click neste trecho (o VS não tem click próprio)
+};
+// Medley: tom por trecho (semitons no stretcher da música, correção no de click/guia e tom do pad).
+struct PitchSeg {
+    int64_t frame = 0;
+    double semis = 0;    // transpose do trecho + correção do andamento
+    double cueFix = 0;   // só a correção do andamento (click/guia do VS)
+    int key = -1;        // tom do pad neste trecho (já com o transpose)
 };
 
 struct Song {
@@ -107,10 +142,72 @@ struct Song {
                 if (it.section >= 0 && it.section < int(sections.size())) order.push_back(it.section);
     }
 
+    // Medley: mapa de andamento e de tom por trecho (vazio = andamento e tom únicos).
+    std::vector<TempoSeg> tempoMap;
+    std::vector<PitchSeg> pitchMap;
+    bool isMedley = false;
+    bool pitchMapActive = false, cueMapActive = false;  // algum trecho muda o tom (música / click e guia)
+
     double framesPerBeat() const { return sampleRate * 60.0 / bpm; }
     double framesPerBar() const { return framesPerBeat() * beatsPerBar; }
-    int64_t beatToFrame(int64_t beat) const { return gridOffset + std::llround(double(beat) * framesPerBeat()); }
-    int64_t barToFrame(int bar1Based) const { return beatToFrame(int64_t(bar1Based - 1) * beatsPerBar); }
+    const TempoSeg& segForBeat(int64_t beat) const {
+        size_t i = 0;
+        while (i + 1 < tempoMap.size() && tempoMap[i + 1].beat <= beat) ++i;
+        return tempoMap[i];
+    }
+    const TempoSeg& segForFrame(int64_t f) const {
+        size_t i = 0;
+        while (i + 1 < tempoMap.size() && tempoMap[i + 1].frame <= f) ++i;
+        return tempoMap[i];
+    }
+    int64_t beatToFrame(int64_t beat) const {
+        if (tempoMap.empty()) return gridOffset + std::llround(double(beat) * framesPerBeat());
+        const TempoSeg& s = segForBeat(beat);
+        return s.frame + std::llround(double(beat - s.beat) * sampleRate * 60.0 / s.bpm);
+    }
+    int64_t barToBeat(int bar1Based) const {
+        if (tempoMap.empty()) return int64_t(bar1Based - 1) * beatsPerBar;
+        size_t i = 0;
+        while (i + 1 < tempoMap.size() && tempoMap[i + 1].bar <= bar1Based) ++i;
+        return tempoMap[i].beat + int64_t(bar1Based - tempoMap[i].bar) * tempoMap[i].bpb;
+    }
+    int64_t barToFrame(int bar1Based) const { return beatToFrame(barToBeat(bar1Based)); }
+    // Tempo que está soando no frame (o maior k com beatToFrame(k) <= f).
+    int64_t beatAt(int64_t f) const {
+        double fpb = framesPerBeat();
+        int64_t k;
+        if (tempoMap.empty()) k = int64_t(std::floor(double(f - gridOffset) / fpb));
+        else {
+            const TempoSeg& s = segForFrame(f);
+            fpb = sampleRate * 60.0 / s.bpm;
+            k = s.beat + int64_t(std::floor(double(f - s.frame) / fpb));
+        }
+        while (beatToFrame(k) > f) --k;
+        while (beatToFrame(k + 1) <= f) ++k;
+        return k;
+    }
+    // Compasso (a partir de 1) que está soando no frame.
+    int barAt(int64_t f) const {
+        const int64_t k = beatAt(f);
+        if (tempoMap.empty()) return int(std::floor(double(k) / beatsPerBar)) + 1;
+        const TempoSeg& s = segForBeat(k);
+        return s.bar + int(std::floor(double(k - s.beat) / s.bpb));
+    }
+    bool isDownbeat(int64_t k) const {
+        if (tempoMap.empty()) return ((k % beatsPerBar) + beatsPerBar) % beatsPerBar == 0;
+        const TempoSeg& s = segForBeat(k);
+        return ((k - s.beat) % s.bpb + s.bpb) % s.bpb == 0;
+    }
+    bool clickAt(int64_t f) const {  // o motor gera o click neste ponto?
+        if (tempoMap.empty()) return generateClick || f < 0;
+        return f < 0 || segForFrame(f).click;
+    }
+    const PitchSeg* pitchAt(int64_t f) const {
+        if (pitchMap.empty()) return nullptr;
+        size_t i = 0;
+        while (i + 1 < pitchMap.size() && pitchMap[i + 1].frame <= f) ++i;
+        return &pitchMap[i];
+    }
     int64_t sectionStart(int i) const { return barToFrame(sections[i].startBar); }
     int64_t sectionEnd(int i) const { return barToFrame(sections[i].startBar + sections[i].lengthBars); }
 

@@ -8,7 +8,9 @@
 // na guia, também os 2 compassos antes de cada seção (o aviso tocado antes do pulo).
 // Também devolve ao sistema o que já tocou (mais de 10 s atrás) e a música
 // anterior depois da transição, para a memória não crescer durante o culto.
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -27,7 +29,23 @@ public:
     void setSongs(const std::vector<const Song*>& songs);
 
 private:
-    struct StemRef { std::shared_ptr<const StemAudio> audio; double rate; bool guide; };
+    // Trecho de um arquivo usado pela música: stem comum (o arquivo todo) ou pedaço de medley.
+    struct StemRef {
+        std::shared_ptr<const StemAudio> audio;
+        double rate;
+        bool guide;
+        int64_t dst = 0, len = INT64_MAX / 4;  // frames do motor cobertos
+        double src = 0;                         // frame do arquivo em dst
+        // frames do arquivo para o intervalo [a, b) do motor (vazio se não cobre)
+        bool map(int64_t a, int64_t b, int64_t& fa, int64_t& fb) const {
+            a = std::max(a, dst);
+            b = std::min(b, dst + len);
+            if (b <= a) return false;
+            fa = int64_t(src + double(a - dst) * rate);
+            fb = int64_t(src + double(b - dst) * rate) + 1;
+            return true;
+        }
+    };
     struct SongRef {
         std::vector<StemRef> stems;
         std::vector<int64_t> sectionStarts;

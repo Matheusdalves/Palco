@@ -224,7 +224,8 @@ private:
     void updateDestinations();
     int padKey() const;
     // A música passa pelo stretcher: tom mudado ou andamento mudado (correção de tom).
-    bool stretching() const { return transpose_ != 0 || (main_.song && main_.song->pitchFix != 0.0); }
+    bool stretching() const { return transpose_ != 0 || (main_.song && (main_.song->pitchFix != 0.0 || main_.song->pitchMapActive)); }
+    const PitchSeg* appliedPitch_ = nullptr;  // medley: trecho cujo tom está aplicado
     void renderClick(int offset, int numFrames);
     void applyDefaultRouting();
     // Arranjo: a música toca os itens de Song::order em sequência; no fim de cada item há um
@@ -272,7 +273,7 @@ private:
     // Andamento mudado: o click e a guia do VS passam por stretchers próprios (só a correção de
     // tom do andamento, nunca o transpose), para não subirem/descerem de tom. 0 = guia, 1 = click.
     std::unique_ptr<Stretcher> cueStretch_[2];
-    bool cueStretching() const { return main_.song && main_.song->pitchFix != 0.0; }
+    bool cueStretching() const { return main_.song && (main_.song->pitchFix != 0.0 || main_.song->cueMapActive); }
     int transpose_ = 0;
     int stretchLatency_ = 0;
     bool stretchSeek_ = true;  // precisa preparar o stretcher antes do próximo bloco tocado
