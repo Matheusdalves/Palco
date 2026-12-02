@@ -17,6 +17,7 @@
 #include "palco/DeviceLink.h"
 #include "palco/Engine.h"
 #include "palco/InterfaceProfile.h"
+#include "palco/Medley.h"
 #include "palco/MidiControl.h"
 #include "palco/Prefetcher.h"
 #include "palco/SongLoader.h"
@@ -94,6 +95,7 @@ private:
         std::string clickName;
         int clickMeter = 2, clickBars = 0;  // compasso 0 2/4 .. 3 6/8; compassos 0 = sem fim
         bool clickCount = true;
+        bool isMedley = false;        // medley (Edit VS): não grava nada em .palco
     };
     // hwId: identificação do aparelho no Windows (ex.: "…usb#vid_0d8c&pid_0102…"), usada pelos perfis.
     struct Device { std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; std::string hwId; std::string key; };
@@ -367,6 +369,27 @@ private:
     void refreshSetlists();
     bool openSetlistFile(const std::string& path, const std::string& name);
     void drawSetlistFiles();
+    // Edit VS: medleys (<biblioteca>\Medleys\*.medley)
+    struct MedleyInfo { std::string name, path; int segments = 0; };
+    std::vector<MedleyInfo> listMedleys() const;
+    std::string medleysDir() const;
+    bool medOpen_ = false, medDirty_ = false;
+    palco::Medley med_;                  // em edição (fontes com o caminho real da pasta)
+    std::string medPath_;                // arquivo (vazio = novo)
+    std::vector<std::vector<palco::MedleySegment>> medUndo_, medRedo_;
+    std::map<std::string, std::shared_ptr<palco::Song>> medSongs_;  // VS abertos para o editor
+    std::string medExpanded_;
+    char medSearch_[96] = {}, medName_[96] = {}, medRenameBuf_[96] = {};
+    int medSel_ = -1, medDeleteAsk_ = -1, medRename_ = -1;
+    std::vector<MedleyInfo> medList_;
+    double medListAt_ = -10;
+    const palco::Song* medSong(const std::string& folder);
+    std::string medTitleOf(const std::string& folder) const;
+    void medPush();
+    bool saveMedley();
+    void previewMedley(int fromSeg);
+    void drawEditVs();
+
     // Aprender: ações ligadas a teclas e a mensagens MIDI ("aprender <ação> <gatilho>" no config).
     std::vector<std::string> learnMap_;
     int learnAction_ = -1;               // ação esperando o gatilho (-1 = nenhuma)

@@ -18,15 +18,15 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
   - Atalhos "Palco (mais recente).lnk" em `Versões\` e na Área de Trabalho (`%USERPROFILE%\OneDrive\Área de Trabalho`).
-  - **Atual: v33**, com fix1 a fix11 aplicados no lugar; backups `palco_tester.exe.antes-fixN`.
+  - **Atual: v34** (02/12/2026, Edit VS/Medley). A v33 recebeu fix1 a fix12 (guia/click do VS no tom original com andamento: `cueStretch_`) no lugar; backups `palco_tester.exe.antes-fixN`. Na v34 o modelo de voz é hardlink do da v33.
 - **Biblioteca de VS:** `%USERPROFILE%\Documents\Palco\VS` (padrão; o config tem a linha `library`). Uma subpasta por VS.
 - **Falhas:** `<pasta Palco>\falhas` (a pasta acima de `Versões`): `.dmp`, `.txt` com o RVA e `ultima-falha.txt`. O Palco avisa na abertura seguinte.
   - Para mapear o RVA: `build\Release\palco_tester.map`.
   - O "Documents" do Windows dele é `OneDrive\Documentos`; NÃO use `SHGetKnownFolderPath` para a pasta do Palco.
 - **Ganchos de ambiente** (capturas/testes; com PALCO_BIBLIOTECA o config nunca é gravado):
-  - `PALCO_TELA=0..6`: tela inicial (0 Ao vivo, 1 Setlist, 2 Pad, 3 Devices, 4 MIDI, 5 Ajuda, 6 Biblioteca).
+  - `PALCO_TELA=0..7`: tela inicial (7 Edit VS; 0 Ao vivo, 1 Setlist, 2 Pad, 3 Devices, 4 MIDI, 5 Ajuda, 6 Biblioteca).
   - `PALCO_CAPTURA="música|seção|seção do pulo[|arranjo|editor|secao|padkey]"`: toca em SILÊNCIO e agenda um pulo; nada de rascunho nem de pergunta ao fechar.
-  - `PALCO_ABRIR=seletor|click|soclick|catalogo|saidas`: abre uma das caixas ao iniciar (catalogo = "+" de Devices; saidas = "Saídas da …" da interface ativa). `PALCO_BIBLIOTECA=<pasta>`: outra biblioteca, só nesta execução.
+  - `PALCO_ABRIR=seletor|click|soclick|catalogo|saidas|medley`: abre uma das caixas ao iniciar (catalogo = "+" de Devices; saidas = "Saídas da …" da interface ativa). `PALCO_BIBLIOTECA=<pasta>`: outra biblioteca, só nesta execução.
   - Testes: `PALCO_TESTE_EDICAO`, `_RESPOSTA`, `_TROCA`, `_PASTA`, `_SAIDAS`, `_FALHA`, `_BIB`, `_SOCLICK` (ver `TesterApp.cpp`).
 - **Scripts auxiliares** (ficam no scratchpad da sessão e podem sumir; refazer se preciso):
   - `shots.ps1 -Exe -Out [-Tela] [-Captura] [-Wait]`: fecha o Palco SÓ se não houver `edicao-nao-salva.txt`, abre com os ganchos, captura a janela (PrintWindow) e fecha.
@@ -76,6 +76,7 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
 - **Catálogo e caixa de saídas (fix9):** `perfis\catalogo.txt` (criado com `defaultCatalogText()` se faltar; 24 modelos, mapa 1..N em pares, só a C-Media verificada). "+" abre o catálogo (busca, conectadas primeiro, "Outro dispositivo…"). Clicar num cartão abre "Saídas da …" por saída física (`physicalOutputs`, `assignFromRoutes`/`routesFromAssign`; `sem_uso` no perfil). Até 64 saídas. Sem ASIO ainda.
 - **Duas interfaces (fix10):** principal dá o relógio; motor com ch1+ch2 saídas; canais da secundária vão por `DeviceLink` (FIFO + Catmull-Rom + PI, `src/DeviceLink.cpp`), principal atrasada pela linha de atraso (`updateAlignment`; ponte ≥ p1 + buffer inteiro da 2ª). Config: `device2`, `device2key`, `device2ch`, `adjust`, `routes_dual`, `aviso_exclusivo`. Pergunta ao conectar (`drawLinkAsk`, só interfaces com perfil/catálogo). `PALCO_LOG_PONTE=<arquivo>` registra FIFO/razão a cada 1 s. Teste real (C-Media + USB Audio CODEC, buffer 20 ms): 0 faltas em 160 s, ponte 85 ms, principal +95 ms.
 - **Bloco 1 (fix11):** setlists salvas em `<Palco>\Setlists\*.setlist` (config `setlist_nome`; a aberta é salva junto com o config; excluir = `.removido`); "Aprender" na aba MIDI (config `aprender <ação> <tecla N|nota N ch C|cc|pc>`; vínculo MIDI aprendido não dispara o mapa padrão); mix por música (linhas `mix <dB> <mudo> <solo> <stem>` no .palco); andamento `tempo_pct` (Song::setTempoPct escala bpm/offset/stems e corrige o tom no stretcher: pitchFix; a guia e o click do VS sobem de tom junto). Cópia `.palco.antes-fix11` na 1ª escrita.
+- **Medley (v34):** `include/palco/Medley.h` (.medley: `trecho <tom> <and%> <junção> <xfade> <pausa> <seção>\t<lib:VS>\t<rótulo>`), `buildMedleySong` monta uma Song com `Stem::pieces`, `tempoMap` (beatAt/barAt/isDownbeat/clickAt) e `pitchMap` (tom e pad por trecho; `appliedPitch_` no motor). Guia: os 2 compassos antes de cada trecho de outra música tocam o aviso do VS do trecho. `openMedleyFile` (SongLoader) abre por `lib:`. Medleys em `<biblioteca>\Medleys`, aparecem na Biblioteca (artist "Medley"); `Entry::isMedley` não grava .palco. `palco_render x.medley out.wav --outputs N --lib <pasta>`.
 - **Resto:** .palco gravado na 1ª importação; setlist portátil e "indisponível"; relatório de falhas; rascunho e proteção ao fechar.
 
 ## 4. Regras do Matheus (NÃO violar)
