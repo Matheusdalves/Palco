@@ -27,6 +27,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "palco/Import.h"
+#include "palco/Medley.h"
 #include "UiFonts.h"
 
 namespace fs = std::filesystem;
@@ -113,7 +114,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
             speechModel_ = true;
         }
     }
-    if (const char* v = std::getenv("PALCO_TELA")) view_ = std::clamp(std::atoi(v), 0, 6);  // abrir direto numa tela (testes; 6 = Biblioteca)
+    if (const char* v = std::getenv("PALCO_TELA")) view_ = std::clamp(std::atoi(v), 0, 7);  // abrir direto numa tela (testes; 6 = Biblioteca)
     if (const char* v = std::getenv("PALCO_BIBLIOTECA")) {  // testes: outra pasta de biblioteca, sem gravar no config
         libraryDir_ = v;
         libraryOverride_ = true;
@@ -768,6 +769,11 @@ namespace {
 
 // Amostra de um stem num frame do Engine (canal esquerdo), nas duas formas de guardar áudio.
 float stemSampleAt(const palco::Stem& st, int64_t frame) {
+    for (const auto& pc : st.pieces)  // medley
+        if (frame >= pc.dst && frame < pc.dst + pc.len && pc.audio) {
+            const int64_t f = int64_t(pc.src + double(frame - pc.dst) * pc.rate);
+            return f >= 0 && f < pc.audio->frames ? pc.audio->sample(f, 0) : 0.0f;
+        }
     if (st.audio) {
         const int64_t f = int64_t(double(frame) * st.rate);
         return f >= 0 && f < st.audio->frames ? st.audio->sample(f, 0) : 0.0f;
@@ -851,6 +857,15 @@ static bool parseClickSource(const std::string& s, std::string& name, int& meter
     return true;
 }
 static bool isVirtualSource(const std::string& s) { return s == "demo" || s.rfind("click|", 0) == 0; }
+static bool isMedleyPath(const std::string& s) { return s.size() > 7 && s.compare(s.size() - 7, 7, ".medley") == 0; }
+// Pasta da biblioteca para resolver os trechos dos medleys ("lib:…"), lida pelas threads de carregamento.
+static std::mutex g_medleyRootMutex;
+static std::string g_medleyRoot;
+static std::string medleyRoot() {
+    std::lock_guard<std::mutex> lk(g_medleyRootMutex);
+    return g_medleyRoot;
+}
+static std::unique_ptr<palco::Song> openMedley(const std::string& path, std::string& err) { return palco::openMedleyFile(path, medleyRoot(), err); }
 
 std::string TesterApp::clickSource(const std::string& name, int meter, int bars, bool count) {
     std::string n = name;
@@ -882,6 +897,10 @@ std::unique_ptr<TesterApp::Entry> TesterApp::makeEntry(const std::string& source
         else s->sections = {{"Click", 1, body}};
         s->finalize();
         e->master = std::move(s);
+    } else if (isMedleyPath(source)) {
+        e->master = openMedley(source, err);
+        if (!e->master) return nullptr;
+        e->isMedley = true;
     } else if (source == "demo") {
         e->demoBpm = bpm;
         e->demoKey = key;
@@ -920,6 +939,10 @@ bool TesterApp::addSource(const std::string& source, double bpm, int key, Transi
 // LoadLowPrio: importação de VS novo (guia, seções…) com prioridade baixa, para não atrapalhar o áudio.
 // slot: lugar na setlist (as músicas entram na ordem certa mesmo terminando fora de ordem).
 void TesterApp::startLoad(const std::string& source, double bpm, int key, Transition t, int flags, int insertAt, double slot) {
+    {
+        std::lock_guard<std::mutex> lk(g_medleyRootMutex);
+        g_medleyRoot = libraryRoot();
+    }
     LoadJob job;
     job.source = source;
     job.flags = flags;
@@ -1306,7 +1329,7 @@ const char* kBusShort[] = {"Banda", "Click", "Guia", "Pad"};
 // Ícones Segoe Fluent / MDL2
 const unsigned kIcoPlay = 0xE768, kIcoPause = 0xE769, kIcoStop = 0xE71A, kIcoPrev = 0xE892, kIcoNext = 0xE893,
                kIcoRepeat = 0xE8EE, kIcoAdd = 0xE710, kIcoFolder = 0xE838, kIcoList = 0xE8FD, kIcoSpeakers = 0xE7F5,
-               kIcoHelp = 0xE897, kIcoMusic = 0xE8D6, kIcoMidi = 0xE765, kIcoPad = 0xE706, kIcoMinus = 0xE738, kIcoPlusS = 0xE710, kIcoLibrary = 0xE8F1, kIcoDevices = 0xE772;
+               kIcoHelp = 0xE897, kIcoMusic = 0xE8D6, kIcoMidi = 0xE765, kIcoPad = 0xE706, kIcoMinus = 0xE738, kIcoPlusS = 0xE710, kIcoLibrary = 0xE8F1, kIcoDevices = 0xE772, kIcoEdit = 0xE70F;
 
 float ui() { return ImGui::GetFontSize() / 18.0f; }
 ImFont* F(ImFont* f) { return f ? f : ImGui::GetFont(); }
@@ -2536,6 +2559,11 @@ void TesterApp::draw() {
             ImGui::EndChild();
             break;
         case 6: drawLibrary(); break;
+        case 7:
+            ImGui::BeginChild("editvs", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+            drawEditVs();
+            ImGui::EndChild();
+            break;
         case 4:
             ImGui::BeginChild("midi", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
             drawMidi();
@@ -2585,10 +2613,10 @@ void TesterApp::drawRail() {
     textCentered(dl, uiFonts().label, ImVec2(lc.x, lc.y + 34 * S), kText, "PALCO");
 
     struct Item { const char* label; unsigned cp; int view; };
-    const Item items[] = {{"Ao vivo", kIcoMusic, 0}, {"Setlist", kIcoList, 1},      {"Biblioteca", kIcoLibrary, 6}, {"Pad", kIcoPad, 2},
-                          {"Devices", kIcoDevices, 3}, {"MIDI", kIcoMidi, 4}, {"Ajuda", kIcoHelp, 5}};
+    const Item items[] = {{"Ao vivo", kIcoMusic, 0}, {"Setlist", kIcoList, 1},   {"Biblioteca", kIcoLibrary, 6}, {"Edit VS", kIcoEdit, 7},
+                          {"Pad", kIcoPad, 2},       {"Devices", kIcoDevices, 3}, {"MIDI", kIcoMidi, 4},          {"Ajuda", kIcoHelp, 5}};
     float y = wp.y + 104 * S;
-    for (int k = 0; k < 7; ++k) {
+    for (int k = 0; k < 8; ++k) {
         const int i = items[k].view;
         const ImVec2 a(wp.x + 8 * S, y), b(wp.x + W - 8 * S, y + 62 * S);
         ImGui::SetCursorScreenPos(a);
@@ -3413,7 +3441,7 @@ void TesterApp::drawTimeline(Entry& e) {
         else std::snprintf(tag, sizeof tag, "%.4g BPM", s.bpm);
         auto setP = [&](int np) {
             np = std::clamp(np, -20, 20);
-            if (np == e.master->tempoPct || playingNow || e.isClick) return;
+            if (np == e.master->tempoPct || playingNow || e.isClick || e.isMedley) return;
             e.master->setTempoPct(np);
             const int cur = engine_ ? engine_->currentSong() : -1;
             pushSetlist();
@@ -3430,7 +3458,7 @@ void TesterApp::drawTimeline(Entry& e) {
         const ImVec2 p0 = ImGui::GetCursorScreenPos() - ImVec2(0, 2 * S);
         const float W = bw * 2 + ts.x + 12 * S;
         dl->AddRectFilled(p0, p0 + ImVec2(W, bh), col(tc, 0.13f), bh / 2);
-        const char* why = playingNow ? "Pare a música para mudar o andamento" : nullptr;
+        const char* why = e.isMedley ? "Medley: o andamento é ajustado por trecho na aba Edit VS" : playingNow ? "Pare a música para mudar o andamento" : nullptr;
         auto stepBtn = [&](const char* id, float x, unsigned cp, int fb, int delta, const char* tipT) {
             const ImVec2 a(x, p0.y + 1 * S), b(x + bw, p0.y + 1 * S + 32 * S);
             ImGui::SetCursorScreenPos(a);
@@ -3861,6 +3889,7 @@ void TesterApp::setSections(Entry& e, const std::vector<palco::Section>& secs) {
 // Grava o tom (transpose) no .palco: troca/acrescenta só a linha "transpose" e
 // mantém o resto. Sem .palco, cria o arquivo completo (o writeSongFile já inclui o tom).
 bool TesterApp::saveTranspose(Entry& e, std::string& err) {
+    if (e.isMedley) return true;  // medley: só na aba Edit VS (os VS originais não mudam)
     if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
@@ -3915,6 +3944,7 @@ bool TesterApp::saveTranspose(Entry& e, std::string& err) {
 // Troca no .palco as linhas que começam com `prefixes` por `lines` (antes das seções). Antes da
 // primeira mudança guarda uma cópia ".palco.antes-fix11". Sem .palco, cria o arquivo completo.
 bool TesterApp::rewritePalcoLines(Entry& e, const std::vector<std::string>& prefixes, const std::vector<std::string>& newLines, std::string& err) {
+    if (e.isMedley) return true;  // medley: só na aba Edit VS (os VS originais não mudam)
     if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
@@ -3991,6 +4021,7 @@ bool TesterApp::saveMix(Entry& e, bool reset, std::string& err) {
 // Antes da primeira mudança guarda uma cópia do .palco como ".palco.antes-v30" (não sobrescreve
 // uma cópia que já exista). Sem .palco, cria o arquivo completo (o writeSongFile já inclui o pad_key).
 bool TesterApp::savePadKey(Entry& e, std::string& err) {
+    if (e.isMedley) return true;  // medley: só na aba Edit VS (os VS originais não mudam)
     if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
@@ -4048,6 +4079,7 @@ bool TesterApp::savePadKey(Entry& e, std::string& err) {
 // Grava as seções no .palco. Se o .palco já existe, troca só as linhas "section" (mantém o
 // resto como está); senão cria o arquivo completo com writeSongFile.
 bool TesterApp::saveSections(Entry& e, std::string& err) {
+    if (e.isMedley) return true;  // medley: só na aba Edit VS (os VS originais não mudam)
     if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(e.source);
     fs::path palcoFile;
@@ -4481,6 +4513,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
 // Arquivo: troca só as linhas dos arranjos no .palco (guarda uma cópia .palco.antes-v32 antes
 // da primeira mudança). Sem .palco, grava o arquivo completo.
 bool TesterApp::saveArrangements(Entry& e, std::string& err) {
+    if (e.isMedley) return true;  // medley: só na aba Edit VS (os VS originais não mudam)
     if (isVirtualSource(e.source)) return true;  // demo / só click: nada em arquivo
     const fs::path src = fs::u8path(palco::resolvePath(e.source));
     std::error_code ec;
@@ -6055,6 +6088,17 @@ void TesterApp::pollLibrary() {
         lib_ = libScan_.get();
         libScanning_ = false;
         libLoaded_ = true;
+        lib_.erase(std::remove_if(lib_.begin(), lib_.end(), [](const palco::VsInfo& v) { return fs::u8path(v.folder).filename() == fs::u8path("Medleys"); }),
+                   lib_.end());
+        for (const auto& md : listMedleys()) {
+            palco::VsInfo v;
+            v.folder = md.path;
+            v.title = md.name;
+            v.artist = "Medley";
+            v.stems = md.segments;
+            v.ready = true;
+            lib_.push_back(v);
+        }
     }
     const bool wantLib = view_ == 6 || ImGui::IsPopupOpen("libpicker", ImGuiPopupFlags_AnyPopupId) || !libLoaded_;
     if (!libScanning_ && wantLib && now - libScanAt_ > 10.0) {
@@ -9146,4 +9190,582 @@ void TesterApp::drawLinkAsk() {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+}
+
+// ---------------- Edit VS: medleys ----------------
+// Junta trechos (seções) de VS diferentes numa sequência nova, salva em <biblioteca>\Medleys\*.medley.
+// Os VS originais nunca são alterados: o medley só aponta para eles.
+
+std::string TesterApp::medleysDir() const {
+    const auto u = (fs::u8path(palco::resolvePath(libraryRoot())) / "Medleys").u8string();
+    return std::string(u.begin(), u.end());
+}
+
+std::vector<TesterApp::MedleyInfo> TesterApp::listMedleys() const {
+    std::vector<MedleyInfo> out;
+    std::error_code ec;
+    for (const auto& it : fs::directory_iterator(fs::u8path(medleysDir()), ec)) {
+        if (!it.is_regular_file(ec) || it.path().extension() != ".medley") continue;
+        std::ifstream in(it.path(), std::ios::binary);
+        std::stringstream buf;
+        buf << in.rdbuf();
+        palco::Medley m;
+        std::string err;
+        if (!palco::medleyFromText(buf.str(), m, err)) continue;
+        const auto u = it.path().u8string();
+        out.push_back({m.name, std::string(u.begin(), u.end()), int(m.segments.size())});
+    }
+    std::sort(out.begin(), out.end(), [](const MedleyInfo& a, const MedleyInfo& b) { return a.name < b.name; });
+    return out;
+}
+
+// VS aberto para o editor (seções, andamento e áudio), um por pasta.
+const palco::Song* TesterApp::medSong(const std::string& folder) {
+    auto it = medSongs_.find(folder);
+    if (it != medSongs_.end()) return it->second.get();
+    std::string open = folder;
+    for (const auto& v : lib_)
+        if (v.folder == folder && !v.palcoFile.empty()) open = v.palcoFile;
+    std::string err;
+    std::shared_ptr<palco::Song> s(palco::openSong(open, 48000, err, nullptr).release());
+    medSongs_[folder] = s;
+    if (!s) message_ = "Não consegui abrir " + folder + ": " + err + "\n";
+    return s.get();
+}
+
+void TesterApp::medPush() {
+    medUndo_.push_back(med_.segments);
+    if (medUndo_.size() > 100) medUndo_.erase(medUndo_.begin());
+    medRedo_.clear();
+    medDirty_ = true;
+}
+
+std::string TesterApp::medTitleOf(const std::string& folder) const {
+    for (const auto& v : lib_)
+        if (v.folder == folder) return v.title;
+    const auto u = fs::u8path(folder).filename().u8string();
+    return std::string(u.begin(), u.end());
+}
+
+bool TesterApp::saveMedley() {
+    std::string nm = medName_;
+    while (!nm.empty() && nm.back() == ' ') nm.pop_back();
+    if (nm.empty()) nm = "Medley";
+    palco::Medley m = med_;
+    m.name = nm;
+    const std::string root = libraryRoot();
+    for (auto& s : m.segments) s.source = palco::toSetlistPath(s.source, root);  // relativo à biblioteca
+    std::error_code ec;
+    fs::create_directories(fs::u8path(medleysDir()), ec);
+    std::string file = palco::profileFileName(nm);
+    file = file.substr(0, file.size() - 4) + ".medley";
+    const auto target = (fs::u8path(medleysDir()) / fs::u8path(file)).u8string();
+    const std::string path(target.begin(), target.end());
+    if (!medPath_.empty() && medPath_ != path && fs::exists(fs::u8path(medPath_), ec)) fs::rename(fs::u8path(medPath_), fs::u8path(path), ec);  // renomeado
+    std::ofstream o(fs::u8path(path), std::ios::binary | std::ios::trunc);
+    if (!o) {
+        message_ = "Não consegui salvar o medley.\n";
+        return false;
+    }
+    o << palco::medleyToText(m);
+    o.close();
+    medPath_ = path;
+    med_.name = nm;
+    medDirty_ = false;
+    libScanAt_ = -100;  // aparece na Biblioteca
+    medList_ = listMedleys();
+    // o medley já está na setlist: recarrega quando a música parar
+    for (int i = 0; i < int(songs_.size()); ++i)
+        if (songs_[size_t(i)].source == path && !songs_[size_t(i)].temp) message_ = "Medley salvo. Na setlist, a versão nova entra ao abrir de novo o Palco.\n";
+    return true;
+}
+
+// Prévia: monta o medley com os VS abertos e toca a partir do trecho escolhido (fora da setlist).
+void TesterApp::previewMedley(int fromSeg) {
+    if (med_.segments.empty() || !engine_) return;
+    std::vector<const palco::Song*> src;
+    for (const auto& s : med_.segments) {
+        const palco::Song* so = medSong(s.source);
+        if (!so) return;
+        src.push_back(so);
+    }
+    std::string err;
+    auto song = palco::buildMedleySong(med_, src, err);
+    if (!song) {
+        message_ = "Prévia: " + err + "\n";
+        return;
+    }
+    song->title = std::string(medName_[0] ? medName_ : "Medley") + " (prévia)";
+    if (engine_->isPlaying()) engine_->pause();
+    for (int i = int(songs_.size()) - 1; i >= 0; --i)  // a prévia anterior sai
+        if (songs_[size_t(i)].temp && songs_[size_t(i)].source == "medley-previa") songs_.erase(songs_.begin() + i);
+    Entry e;
+    e.source = "medley-previa";
+    e.temp = true;
+    e.isMedley = true;
+    e.slot = nextSlot_ + 1000;
+    e.stemDb.assign(song->stems.size(), 0.0f);
+    e.stemMute.assign(song->stems.size(), false);
+    e.stemSolo.assign(song->stems.size(), false);
+    e.overview = computeOverview(*song, 1200);
+    // seção do trecho (as pausas viram seções "Contagem")
+    int secIdx = 0;
+    for (int i = 0; i < fromSeg && i < int(med_.segments.size()); ++i) {
+        ++secIdx;
+        if (i + 1 < int(med_.segments.size()) && med_.segments[size_t(i + 1)].gapBars > 0 && med_.segments[size_t(i + 1)].source != med_.segments[size_t(i)].source) ++secIdx;
+    }
+    const int64_t at = secIdx < int(song->sections.size()) ? song->sectionStart(secIdx) : 0;
+    e.master = std::move(song);
+    songs_.push_back(std::move(e));
+    const int idx = int(songs_.size()) - 1;
+    pushSetlist();
+    engine_->goToSong(idx);
+    engine_->seek(at);
+    engine_->play();
+}
+
+void TesterApp::drawEditVs() {
+    const float S = ui();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (!libLoaded_) libScanAt_ = -100;  // a biblioteca é a fonte dos trechos
+    if (!medOpen_) {
+        if (ImGui::GetTime() - medListAt_ > 3.0) {
+            medList_ = listMedleys();
+            medListAt_ = ImGui::GetTime();
+        }
+        sectionTitle("Edit VS  ·  Medleys");
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "Junte trechos de músicas diferentes numa sequência nova. Os VS originais nunca mudam: para desfazer, é só editar ou excluir o medley.");
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0, 6 * S));
+        static bool openAtStart = [] { const char* v = std::getenv("PALCO_ABRIR"); return v && std::string(v) == "medley"; }();  // capturas
+        if (openAtStart && !medList_.empty()) {
+            openAtStart = false;
+            std::ifstream in(fs::u8path(medList_[0].path), std::ios::binary);
+            std::stringstream buf;
+            buf << in.rdbuf();
+            std::string err;
+            if (palco::medleyFromText(buf.str(), med_, err)) {
+                for (auto& s : med_.segments) s.source = palco::fromSetlistPath(s.source, libraryRoot());
+                std::snprintf(medName_, sizeof medName_, "%s", med_.name.c_str());
+                medPath_ = medList_[0].path;
+                medOpen_ = true;
+                medSel_ = 1;
+                if (!med_.segments.empty()) medExpanded_ = med_.segments[0].source;
+                return;
+            }
+        }
+        if (button("Novo medley", BtnPrimary, ImVec2(180 * S, 38 * S))) {
+            med_ = palco::Medley{};
+            std::snprintf(medName_, sizeof medName_, "Novo medley");
+            medPath_.clear();
+            medUndo_.clear();
+            medRedo_.clear();
+            medDirty_ = false;
+            medSel_ = -1;
+            medOpen_ = true;
+        }
+        ImGui::Dummy(ImVec2(0, 8 * S));
+        for (int i = 0; i < int(medList_.size()); ++i) {
+            const auto& md = medList_[size_t(i)];
+            ImGui::PushID(i);
+            const ImVec2 rp = ImGui::GetCursorScreenPos();
+            const float w = std::min(ImGui::GetContentRegionAvail().x, 900 * S);
+            dl->AddRectFilled(rp, rp + ImVec2(w, 48 * S), col(kPanelV29), 8 * S);
+            ImGui::SetCursorScreenPos(rp + ImVec2(14 * S, 8 * S));
+            ImGui::PushFont(F(uiFonts().mid));
+            ImGui::TextUnformatted(md.name.c_str());
+            ImGui::PopFont();
+            ImGui::SetCursorScreenPos(rp + ImVec2(14 * S, 28 * S));
+            ImGui::PushFont(F(uiFonts().label));
+            ImGui::TextColored(kMuted, "%d trecho(s)", md.segments);
+            ImGui::PopFont();
+            ImGui::SetCursorScreenPos(rp + ImVec2(w - 380 * S, 8 * S));
+            if (button("Editar", BtnSecondary, ImVec2(110 * S, 32 * S))) {
+                std::ifstream in(fs::u8path(md.path), std::ios::binary);
+                std::stringstream buf;
+                buf << in.rdbuf();
+                std::string err;
+                if (palco::medleyFromText(buf.str(), med_, err)) {
+                    const std::string root = libraryRoot();
+                    for (auto& s : med_.segments) s.source = palco::fromSetlistPath(s.source, root);
+                    std::snprintf(medName_, sizeof medName_, "%s", med_.name.c_str());
+                    medPath_ = md.path;
+                    medUndo_.clear();
+                    medRedo_.clear();
+                    medDirty_ = false;
+                    medSel_ = -1;
+                    medOpen_ = true;
+                }
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("+ Setlist", BtnSecondary, ImVec2(110 * S, 32 * S), "Colocar este medley no fim da setlist")) {
+                palco::VsInfo v;
+                v.folder = md.path;
+                v.title = md.name;
+                v.ready = true;
+                addVs(v, false);
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("Excluir", BtnSecondary, ImVec2(110 * S, 32 * S))) medDeleteAsk_ = i;
+            ImGui::SetCursorScreenPos(rp + ImVec2(0, 56 * S));
+            ImGui::Dummy(ImVec2(0, 0));
+            ImGui::PopID();
+        }
+        if (medList_.empty()) ImGui::TextColored(kMuted, "Nenhum medley ainda.");
+        if (medDeleteAsk_ >= 0 && !ImGui::IsPopupOpen("##medexcluir")) ImGui::OpenPopup("##medexcluir");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+        if (ImGui::BeginPopupModal("##medexcluir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+            const bool ok = medDeleteAsk_ >= 0 && medDeleteAsk_ < int(medList_.size());
+            ImGui::PushFont(F(uiFonts().title));
+            ImGui::Text("Excluir o medley \"%s\"?", ok ? medList_[size_t(medDeleteAsk_)].name.c_str() : "");
+            ImGui::PopFont();
+            ImGui::TextColored(kMuted, "As músicas originais não mudam. O arquivo fica como \".removido\" na pasta Medleys.");
+            if (button("Excluir", BtnDanger, ImVec2(120 * S, 34 * S))) {
+                if (ok) {
+                    std::error_code ec;
+                    const fs::path f = fs::u8path(medList_[size_t(medDeleteAsk_)].path);
+                    fs::path to = fs::path(f).concat(".removido");
+                    for (int n = 2; fs::exists(to, ec); ++n) to = fs::path(f).concat(".removido" + std::to_string(n));
+                    fs::rename(f, to, ec);
+                    medList_ = listMedleys();
+                    libScanAt_ = -100;
+                }
+                medDeleteAsk_ = -1;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine(0, 8 * S);
+            if (button("Cancelar", BtnSecondary, ImVec2(120 * S, 34 * S))) {
+                medDeleteAsk_ = -1;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleColor();
+        return;
+    }
+
+    // ---- editor ----
+    {
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "Nome do medley");
+        ImGui::PopFont();
+        if (textField("##medname", "Nome do medley", medName_, sizeof medName_, 360 * S)) medDirty_ = true;
+        ImGui::SameLine(0, 10 * S);
+        if (button("Salvar", BtnPrimary, ImVec2(110 * S, 40 * S))) saveMedley();
+        ImGui::SameLine(0, 6 * S);
+        ImGui::BeginDisabled(medUndo_.empty());
+        if (button("Desfazer", BtnSecondary, ImVec2(0, 40 * S))) {
+            medRedo_.push_back(med_.segments);
+            med_.segments = medUndo_.back();
+            medUndo_.pop_back();
+            medDirty_ = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 6 * S);
+        ImGui::BeginDisabled(medRedo_.empty());
+        if (button("Refazer", BtnSecondary, ImVec2(0, 40 * S))) {
+            medUndo_.push_back(med_.segments);
+            med_.segments = medRedo_.back();
+            medRedo_.pop_back();
+            medDirty_ = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 6 * S);
+        ImGui::BeginDisabled(med_.segments.empty());
+        if (button("Prévia", BtnSecondary, ImVec2(0, 40 * S), "Tocar o medley do trecho selecionado (ou do começo)")) previewMedley(std::max(0, medSel_));
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 6 * S);
+        if (button(medDirty_ ? "Fechar sem salvar" : "Fechar", BtnSecondary, ImVec2(0, 40 * S))) {
+            if (engine_ && engine_->isPlaying()) engine_->pause();
+            medOpen_ = false;
+            medListAt_ = -10;
+        }
+        // duração total
+        double total = 0;
+        for (size_t i = 0; i < med_.segments.size(); ++i) {
+            const auto& sg = med_.segments[i];
+            const palco::Song* so = medSong(sg.source);
+            if (!so || sg.section >= int(so->sections.size())) continue;
+            const double bpm = so->bpm * (1.0 + sg.tempoPct / 100.0);
+            total += double(so->sections[size_t(sg.section)].lengthBars * so->beatsPerBar) * 60.0 / bpm;
+            if (i > 0 && sg.gapBars > 0 && sg.source != med_.segments[i - 1].source) total += double(sg.gapBars * so->beatsPerBar) * 60.0 / bpm;
+        }
+        ImGui::SameLine(0, 16 * S);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 10 * S);
+        ImGui::TextColored(kMuted, "%d trecho(s)  ·  %s", int(med_.segments.size()), fmtTime(total).c_str());
+    }
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    const float h = ImGui::GetContentRegionAvail().y;
+    // Esquerda: Biblioteca (abrir uma música mostra as seções; arraste ou clique para pôr no medley)
+    ImGui::BeginChild("medlib", ImVec2(400 * S, h), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    sectionTitle("Biblioteca");
+    textField("##medbusca", "Buscar música", medSearch_, sizeof medSearch_, ImGui::GetContentRegionAvail().x);
+    std::string q = medSearch_;
+    for (char& c : q) c = char(std::tolower((unsigned char)c));
+    for (int li = 0; li < int(lib_.size()); ++li) {
+        const auto& v = lib_[size_t(li)];
+        if (v.artist == "Medley" && isMedleyPath(v.folder)) continue;
+        std::string nm = v.title;
+        for (char& c : nm) c = char(std::tolower((unsigned char)c));
+        if (!q.empty() && nm.find(q) == std::string::npos) continue;
+        ImGui::PushID(li);
+        const bool open = medExpanded_ == v.folder;
+        char lab[300];
+        std::snprintf(lab, sizeof lab, "%s %s%s", open ? "\xE2\x88\x92" : "+", v.title.c_str(), v.ready ? "" : "   (preparar na Biblioteca)");
+        if (ImGui::Selectable(lab, open, v.ready ? 0 : ImGuiSelectableFlags_Disabled, ImVec2(0, 28 * S))) medExpanded_ = open ? "" : v.folder;
+        if (open) {
+            const palco::Song* so = medSong(v.folder);
+            if (so) {
+                float x = ImGui::GetCursorScreenPos().x + 14 * S;
+                const float x0 = x, right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 14 * S;
+                float y = ImGui::GetCursorScreenPos().y + 2 * S;
+                for (int si = 0; si < int(so->sections.size()); ++si) {
+                    const auto& sec = so->sections[size_t(si)];
+                    const float bw = std::max(70.0f * S, textSize(uiFonts().label, sec.name.c_str()).x + 22 * S);
+                    if (x + bw > right && x > x0) {
+                        x = x0;
+                        y += 34 * S;
+                    }
+                    ImGui::SetCursorScreenPos(ImVec2(x, y));
+                    ImGui::PushID(si);
+                    const bool clicked = ImGui::InvisibleButton("sec", ImVec2(bw, 28 * S));
+                    const bool hv = ImGui::IsItemHovered();
+                    const ImVec4 c = sectionColor(sec.name);
+                    dl = ImGui::GetWindowDrawList();
+                    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + bw, y + 28 * S), col(alpha(c, hv ? 0.85f : 0.6f)), 6 * S);
+                    textCentered(dl, uiFonts().label, ImVec2(x + bw / 2, y + 14 * S), kWhiteText, sec.name.c_str());
+                    if (hv) ImGui::SetTooltip("%s · %d compassos\nClique ou arraste para pôr no medley", sec.name.c_str(), sec.lengthBars);
+                    if (ImGui::BeginDragDropSource()) {
+                        const int payload[2] = {li, si};
+                        ImGui::SetDragDropPayload("MEDSEC", payload, sizeof payload);
+                        ImGui::Text("%s · %s", v.title.c_str(), sec.name.c_str());
+                        ImGui::EndDragDropSource();
+                    }
+                    if (clicked) {
+                        medPush();
+                        palco::MedleySegment s;
+                        s.source = v.folder;
+                        s.section = si;
+                        med_.segments.push_back(s);
+                        medSel_ = int(med_.segments.size()) - 1;
+                    }
+                    ImGui::PopID();
+                    x += bw + 6 * S;
+                }
+                ImGui::SetCursorScreenPos(ImVec2(x0 - 14 * S, y + 36 * S));
+                ImGui::Dummy(ImVec2(0, 0));
+            }
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::SameLine(0, 10 * S);
+
+    // Direita: a linha do medley (blocos na ordem) e os ajustes de cada trecho
+    ImGui::BeginChild("medline", ImVec2(0, h), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    dl = ImGui::GetWindowDrawList();
+    sectionTitle("Medley  ·  arraste seções para cá");
+    auto acceptDrop = [&](int insertAt) {
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("MEDSEC")) {
+                const int* d = static_cast<const int*>(pl->Data);
+                if (d[0] >= 0 && d[0] < int(lib_.size())) {
+                    medPush();
+                    palco::MedleySegment s;
+                    s.source = lib_[size_t(d[0])].folder;
+                    s.section = d[1];
+                    insertAt = std::clamp(insertAt, 0, int(med_.segments.size()));
+                    med_.segments.insert(med_.segments.begin() + insertAt, s);
+                    medSel_ = insertAt;
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
+    };
+    // faixa com os blocos (largura pela duração)
+    {
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const float W = ImGui::GetContentRegionAvail().x, H = 46 * S;
+        std::vector<double> dur;
+        double sum = 0;
+        for (const auto& sg : med_.segments) {
+            const palco::Song* so = medSong(sg.source);
+            double d = 1;
+            if (so && sg.section < int(so->sections.size()))
+                d = double(so->sections[size_t(sg.section)].lengthBars * so->beatsPerBar) * 60.0 / (so->bpm * (1.0 + sg.tempoPct / 100.0));
+            dur.push_back(d);
+            sum += d;
+        }
+        ImGui::InvisibleButton("strip", ImVec2(W, H));
+        acceptDrop(int(med_.segments.size()));
+        dl->AddRectFilled(p0, p0 + ImVec2(W, H), col(kField), 8 * S);
+        if (med_.segments.empty()) textCentered(dl, uiFonts().mid, p0 + ImVec2(W / 2, H / 2), kMuted, "Arraste seções da Biblioteca para cá (ou clique nelas)");
+        float x = p0.x;
+        for (size_t i = 0; i < med_.segments.size(); ++i) {
+            const float bw = float(dur[i] / std::max(1e-9, sum)) * W;
+            const palco::Song* so = medSong(med_.segments[i].source);
+            const std::string sname = so && med_.segments[i].section < int(so->sections.size()) ? so->sections[size_t(med_.segments[i].section)].name : "?";
+            const ImVec4 c = sectionColor(sname);
+            dl->AddRectFilled(ImVec2(x + 1, p0.y + 3 * S), ImVec2(x + bw - 1, p0.y + H - 3 * S), col(alpha(c, int(i) == medSel_ ? 0.95f : 0.65f)), 5 * S);
+            if (bw > 40 * S) {
+                const std::string lab = ellipsize(uiFonts().label, med_.segments[i].label.empty() ? sname : med_.segments[i].label, bw - 8 * S);
+                textCentered(dl, uiFonts().label, ImVec2(x + bw / 2, p0.y + H / 2), kWhiteText, lab.c_str());
+            }
+            x += bw;
+        }
+    }
+    ImGui::Dummy(ImVec2(0, 8 * S));
+    // linhas com os ajustes
+    int action = 0, actionAt = -1;  // 1 subir, 2 descer, 3 duplicar, 4 excluir
+    static const std::vector<std::string> joinNames = {"Corte no compasso", "Crossfade 1 compasso", "Crossfade 2 compassos", "Crossfade 3 compassos",
+                                                       "Crossfade 4 compassos"};
+    for (int i = 0; i < int(med_.segments.size()); ++i) {
+        auto& sg = med_.segments[size_t(i)];
+        const palco::Song* so = medSong(sg.source);
+        const std::string sname = so && sg.section < int(so->sections.size()) ? so->sections[size_t(sg.section)].name : "?";
+        const bool other = i > 0 && sg.source != med_.segments[size_t(i - 1)].source;
+        ImGui::PushID(i);
+        const ImVec2 rp = ImGui::GetCursorScreenPos();
+        const float W = ImGui::GetContentRegionAvail().x;
+        const float rowH = other ? 84 * S : 48 * S;
+        ImGui::InvisibleButton("row", ImVec2(W, rowH));
+        if (ImGui::IsItemClicked()) medSel_ = i;
+        acceptDrop(i);
+        dl->AddRectFilled(rp, rp + ImVec2(W, rowH - 4 * S), col(i == medSel_ ? kSurf : kPanelV29), 8 * S);
+        dl->AddRectFilled(rp, rp + ImVec2(6 * S, rowH - 4 * S), col(sectionColor(sname)), 3 * S);
+        char head[300];
+        std::snprintf(head, sizeof head, "%d. %s", i + 1, sg.label.empty() ? sname.c_str() : sg.label.c_str());
+        text(dl, uiFonts().mid, rp + ImVec2(16 * S, 6 * S), kText, head);
+        char sub[300];
+        const double bpm = so ? so->bpm * (1.0 + sg.tempoPct / 100.0) : 0;
+        std::snprintf(sub, sizeof sub, "%s  ·  %s  ·  %.4g BPM", medTitleOf(sg.source).c_str(), sname.c_str(), bpm);
+        text(dl, uiFonts().label, rp + ImVec2(16 * S, 26 * S), kMuted, sub);
+        // tom e andamento do trecho
+        float x = rp.x + W - 720 * S;
+        auto chipStep = [&](const char* id, float& xx, const char* lab, int* v, int lo, int hi, const char* tip) {
+            ImGui::PushID(id);
+            if (chipButton("m", ImVec2(xx, rp.y + 8 * S), ImVec2(24 * S, 24 * S), "\xE2\x88\x92", false, kMuted, tip) && *v > lo) {
+                medPush();
+                --*v;
+            }
+            const float tw = textSize(uiFonts().label, lab).x + 14 * S;
+            text(dl, uiFonts().label, ImVec2(xx + 30 * S, rp.y + 12 * S), *v ? kAmber : kText, lab);
+            if (chipButton("p", ImVec2(xx + 30 * S + tw, rp.y + 8 * S), ImVec2(24 * S, 24 * S), "+", false, kMuted, tip) && *v < hi) {
+                medPush();
+                ++*v;
+            }
+            xx += 30 * S + tw + 34 * S;
+            ImGui::PopID();
+        };
+        char tl[32], al[32];
+        std::snprintf(tl, sizeof tl, sg.transpose ? "Tom %+d" : "Tom original", sg.transpose);
+        std::snprintf(al, sizeof al, sg.tempoPct ? "Andamento %+d%%" : "Andamento original", sg.tempoPct);
+        chipStep("t", x, tl, &sg.transpose, -12, 12, "Transpor este trecho (semitons)");
+        chipStep("a", x, al, &sg.tempoPct, -20, 20, "Andamento deste trecho (%), sem mudar o tom");
+        // mover, duplicar, renomear, excluir, tocar daqui
+        float bx = rp.x + W - 380 * S;
+        auto smallBtn = [&](const char* id, const char* lab, const char* tip) {
+            const bool r = chipButton(id, ImVec2(bx, rp.y + 8 * S), ImVec2(textSize(uiFonts().label, lab).x + 18 * S, 24 * S), lab, false, kMuted, tip);
+            bx += textSize(uiFonts().label, lab).x + 24 * S;
+            return r;
+        };
+        if (smallBtn("up", "Subir", "Subir este trecho") && i > 0) action = 1, actionAt = i;
+        if (smallBtn("dn", "Descer", "Descer este trecho") && i + 1 < int(med_.segments.size())) action = 2, actionAt = i;
+        if (smallBtn("dup", "Duplicar", "Duplicar este trecho")) action = 3, actionAt = i;
+        if (smallBtn("ren", "Nome", "Renomear este trecho")) {
+            medRename_ = i;
+            std::snprintf(medRenameBuf_, sizeof medRenameBuf_, "%s", sg.label.empty() ? sname.c_str() : sg.label.c_str());
+        }
+        if (smallBtn("del", "\xC3\x97", "Excluir este trecho")) action = 4, actionAt = i;
+        if (smallBtn("play", "Tocar", "Tocar o medley a partir daqui")) {
+            medSel_ = i;
+            previewMedley(i);
+        }
+        // junção com a música anterior: corte ou crossfade, e pausa/contagem
+        if (other) {
+            ImGui::SetCursorScreenPos(rp + ImVec2(16 * S, 48 * S));
+            int js = sg.join == 0 ? 0 : sg.xfadeBars;
+            ImGui::PushFont(F(uiFonts().label));
+            ImGui::TextColored(kMuted, "Entrada:");
+            ImGui::PopFont();
+            ImGui::SameLine(0, 8 * S);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 6 * S);
+            if (dropdown("join", 220 * S, joinNames, &js, "Como este trecho entra depois da música anterior", 28 * S)) {
+                medPush();
+                sg.join = js == 0 ? 0 : 1;
+                sg.xfadeBars = std::max(1, js);
+                if (sg.join == 1) sg.gapBars = 0;
+            }
+            ImGui::SameLine(0, 16 * S);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 6 * S);
+            ImGui::PushFont(F(uiFonts().label));
+            ImGui::TextColored(kMuted, "Pausa/contagem:");
+            ImGui::PopFont();
+            ImGui::SameLine(0, 8 * S);
+            float gx = ImGui::GetCursorScreenPos().x;
+            const float gy0 = rp.y + 48 * S;
+            char gl[32];
+            std::snprintf(gl, sizeof gl, sg.gapBars ? "%d compasso(s)" : "nenhuma", sg.gapBars);
+            ImGui::PushID("gap");
+            if (chipButton("m", ImVec2(gx, gy0), ImVec2(24 * S, 24 * S), "\xE2\x88\x92", false, kMuted, "Menos compassos de pausa") && sg.gapBars > 0) {
+                medPush();
+                --sg.gapBars;
+            }
+            text(dl, uiFonts().label, ImVec2(gx + 30 * S, gy0 + 4 * S), sg.gapBars ? kAmber : kText, gl);
+            if (chipButton("p", ImVec2(gx + 30 * S + textSize(uiFonts().label, gl).x + 10 * S, gy0), ImVec2(24 * S, 24 * S), "+", false, kMuted,
+                           "Compassos de pausa com click antes deste trecho") &&
+                sg.gapBars < 8) {
+                medPush();
+                ++sg.gapBars;
+                sg.join = 0;
+            }
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos(rp + ImVec2(0, rowH));
+        ImGui::Dummy(ImVec2(0, 0));
+        ImGui::PopID();
+    }
+    {  // soltar depois do último
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("dropend", ImVec2(ImGui::GetContentRegionAvail().x, 40 * S));
+        acceptDrop(int(med_.segments.size()));
+        if (!med_.segments.empty()) dashedRect(dl, p0, p0 + ImVec2(ImGui::GetItemRectSize().x, 36 * S), 8 * S, col(kDash), 1.2f * S);
+    }
+    if (action && actionAt >= 0) {
+        medPush();
+        auto& v = med_.segments;
+        if (action == 1) std::swap(v[size_t(actionAt)], v[size_t(actionAt - 1)]), medSel_ = actionAt - 1;
+        else if (action == 2) std::swap(v[size_t(actionAt)], v[size_t(actionAt + 1)]), medSel_ = actionAt + 1;
+        else if (action == 3) v.insert(v.begin() + actionAt + 1, v[size_t(actionAt)]), medSel_ = actionAt + 1;
+        else if (action == 4) {
+            v.erase(v.begin() + actionAt);
+            medSel_ = std::min(medSel_, int(v.size()) - 1);
+        }
+    }
+    // renomear trecho
+    if (medRename_ >= 0 && !ImGui::IsPopupOpen("##medren")) ImGui::OpenPopup("##medren");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (ImGui::BeginPopupModal("##medren", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+        ImGui::TextUnformatted("Nome deste trecho no medley");
+        const bool enter = textField("##medrencampo", "Nome", medRenameBuf_, sizeof medRenameBuf_, 320 * S, ImGuiInputTextFlags_EnterReturnsTrue);
+        if (button("OK", BtnPrimary, ImVec2(110 * S, 34 * S)) || enter) {
+            if (medRename_ >= 0 && medRename_ < int(med_.segments.size())) {
+                medPush();
+                med_.segments[size_t(medRename_)].label = medRenameBuf_;
+            }
+            medRename_ = -1;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0, 8 * S);
+        if (button("Cancelar", BtnSecondary, ImVec2(110 * S, 34 * S))) {
+            medRename_ = -1;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::EndChild();
 }

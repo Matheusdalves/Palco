@@ -123,4 +123,7 @@ bool loadSetlistFile(const std::string& path, double sampleRate, LoadedSetlist& 
 // Setlist de demonstração com três músicas e os três tipos de transição.
 LoadedSetlist makeDemoSetlist(double sampleRate);
 
+// Medley (.medley): abre cada VS (caminhos "lib:" resolvidos com libRoot) e monta a música virtual.
+std::unique_ptr<Song> openMedleyFile(const std::string& path, const std::string& libRoot, std::string& err);
+
 }  // namespace palco

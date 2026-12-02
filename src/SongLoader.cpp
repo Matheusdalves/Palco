@@ -1,4 +1,7 @@
 #include "palco/SongLoader.h"
+#include "palco/Medley.h"
+#include <map>
+#include <sstream>
 
 #include <atomic>
 #include <mutex>
@@ -1054,4 +1057,32 @@ LoadedSetlist makeDemoSetlist(double sr) {
     return s;
 }
 
+std::unique_ptr<Song> openMedleyFile(const std::string& path, const std::string& libRoot, std::string& err) {
+    std::ifstream in(fs::u8path(path), std::ios::binary);
+    if (!in) {
+        err = "não consegui abrir o medley";
+        return nullptr;
+    }
+    std::stringstream buf;
+    buf << in.rdbuf();
+    Medley m;
+    if (!medleyFromText(buf.str(), m, err)) return nullptr;
+    std::map<std::string, std::unique_ptr<Song>> cache;
+    std::vector<const Song*> src;
+    for (const auto& seg : m.segments) {
+        const std::string real = fromSetlistPath(seg.source, libRoot);
+        auto it = cache.find(real);
+        if (it == cache.end()) {
+            std::string e2;
+            auto s = openSong(real, 48000, e2, nullptr);
+            if (!s) {
+                err = "trecho de " + real + ": " + e2;
+                return nullptr;
+            }
+            it = cache.emplace(real, std::move(s)).first;
+        }
+        src.push_back(it->second.get());
+    }
+    return buildMedleySong(m, src, err);  // os pedaços guardam o áudio (shared_ptr): os VS podem ser fechados
+}
 }  // namespace palco

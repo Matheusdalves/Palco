@@ -32,7 +32,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(av[i], "--split")) cfg.splitStereo = true;
     }
     std::string err;
-    auto song = std::strcmp(av[1], "--demo") ? palco::openSong(av[1], cfg.sampleRate, err)
+    const std::string a1 = av[1];
+    const bool medley = a1.size() > 7 && a1.compare(a1.size() - 7, 7, ".medley") == 0;
+    auto song = medley ? palco::openMedleyFile(a1, argc > 4 && !std::strcmp(av[argc - 2], "--lib") ? av[argc - 1] : "", err)
+              : std::strcmp(av[1], "--demo") ? palco::openSong(av[1], cfg.sampleRate, err)
                                                : palco::makeDemoSong(cfg.sampleRate, 90, 0, "Demo");
     if (!song) {
         std::fprintf(stderr, "erro: %s\n", err.c_str());
