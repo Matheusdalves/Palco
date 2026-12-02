@@ -88,6 +88,40 @@ std::string pickImage(HWND owner) {
     return result;
 }
 
+// Setlist: importar (abrir) ou exportar (salvar) um arquivo .setlist.
+std::string pickSetlistFile(HWND owner, bool save, const std::string& defName) {
+    std::string result;
+    IFileDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST));
+    const COMDLG_FILTERSPEC types[] = {{L"Setlist do Palco", L"*.setlist"}};
+    dlg->SetFileTypes(1, types);
+    dlg->SetDefaultExtension(L"setlist");
+    dlg->SetTitle(save ? L"Exportar setlist" : L"Importar setlist");
+    if (save) {
+        const int n = MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, nullptr, 0);
+        std::wstring w(size_t(n > 0 ? n : 1), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, w.data(), n);
+        dlg->SetFileName(w.c_str());
+    }
+    SetForegroundWindow(owner);
+    if (SUCCEEDED(dlg->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                result = toUtf8(path);
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return result;
+}
+
 // Carrega uma imagem (WIC) como textura do ImGui, reduzida para no máximo 512 px. nullptr se falhar.
 void* loadTexture(const std::string& pathUtf8, int& w, int& h) {
     if (!g_device) return nullptr;
@@ -377,6 +411,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     {
         TesterApp app([hwnd] { return pickFolder(hwnd); }, toUtf8((dir + L"palco_tester_config.txt").c_str()));
         app.setImageHooks([hwnd] { return pickImage(hwnd); }, loadTexture);
+        app.setSetlistFileHook([hwnd](bool save, const std::string& def) { return pickSetlistFile(hwnd, save, def); });
         g_app = &app;
         SetUnhandledExceptionFilter(onCrash);  // de novo: bibliotecas iniciadas no caminho podem ter trocado o filtro
         bool done = false;

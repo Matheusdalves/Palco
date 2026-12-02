@@ -43,6 +43,9 @@ struct Stem {
     int group = -1;               // barramento do grupo (BusDrums..BusVox); -1 = sem grupo (vai pela Banda)
     float gain = 1.0f;
     bool muted = false;
+    // Mix salvo desta música ("mix" no .palco): volume (dB), mudo e solo do mixer do Palco.
+    float mixDb = 0.0f;
+    bool mixMute = false, mixSolo = false;
 
     // Estado de execução, pertence à thread de áudio depois de setSong().
     float currentGain = 1.0f;
@@ -50,7 +53,8 @@ struct Stem {
     // Duração em frames do Engine.
     int64_t numFrames() const {
         if (audio) return audio->frames <= 0 ? 0 : int64_t(double(audio->frames - 1) / rate) + 1;
-        return numChannels > 0 ? int64_t(samples.size()) / numChannels : 0;
+        const int64_t n = numChannels > 0 ? int64_t(samples.size()) / numChannels : 0;
+        return rate == 1.0 || n <= 0 ? n : int64_t(double(n - 1) / rate) + 1;
     }
 };
 
@@ -115,6 +119,30 @@ struct Song {
         for (int i = int(sections.size()) - 1; i >= 0; --i)
             if (frame >= sectionStart(i) && frame < sectionEnd(i)) return i;
         return -1;
+    }
+
+    // Andamento ajustado (−20%..+20%): a música inteira é lida mais rápida/devagar (bpm, offset,
+    // seções e stems escalados juntos) e o tom é corrigido no stretcher (pitchFix), então click,
+    // guia, seções e pulos seguem o novo andamento sem mudar o tom da banda.
+    int tempoPct = 0;        // o que fica no .palco ("tempo_pct")
+    double tempo = 1.0;      // fator aplicado agora
+    double pitchFix = 0.0;   // semitons de correção (−12·log2(tempo))
+    double baseBpm = 0.0;    // valores sem o ajuste (guardados na 1ª vez)
+    int64_t baseOffset = 0;
+    void setTempoPct(int pct) {
+        pct = std::clamp(pct, -20, 20);
+        if (tempo == 1.0) {
+            baseBpm = bpm;
+            baseOffset = gridOffset;
+        }
+        const double k = 1.0 + double(pct) / 100.0;
+        for (auto& s : stems) s.rate = s.rate / tempo * k;
+        bpm = baseBpm * k;
+        gridOffset = std::llround(double(baseOffset) / k);
+        tempo = k;
+        tempoPct = pct;
+        pitchFix = pct == 0 ? 0.0 : -12.0 * std::log2(k);
+        finalize();
     }
 
     // Duração = maior entre o stem mais longo e o fim da última seção.

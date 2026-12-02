@@ -1126,6 +1126,76 @@ static void test_catalog_and_name_detection() {
     CHECK(profileMatches(cm->profile, "{2}.\\\\?\\usb#vid_0d8c&pid_0102&mi_00", "Alto-falantes (USB Sound Device)"));
 }
 
+// Andamento: +10% com o click gerado; a banda (pelo stretcher, com correção de tom) cai na grade nova.
+static double tempoAlignment(int pct, int transpose) {
+    auto s = std::make_unique<Song>();
+    s->sampleRate = kSr;
+    s->bpm = 120;
+    s->beatsPerBar = 4;
+    s->sections = {{"A", 1, 8}};
+    Stem st;
+    st.name = "batidas";
+    st.numChannels = 1;
+    st.bus = BusBand;
+    const int64_t len = s->barToFrame(9);
+    st.samples.assign(size_t(len), 0.0f);
+    for (int64_t b = 0; b < 32; ++b)  // 20 ms de 1 kHz no começo de cada tempo (120 bpm)
+        for (int i = 0; i < 960; ++i) st.samples[size_t(b * 24000 + i)] = float(0.5 * std::sin(2 * kPiTest * 1000.0 * i / kSr));
+    s->stems.push_back(std::move(st));
+    s->finalize();
+    s->transpose = transpose;
+    s->setTempoPct(pct);
+    const double fpb = s->framesPerBeat();
+    const int64_t grid = s->gridOffset;
+    Rig rig(4, 512, true);
+    rig.engine.setSong(std::move(s));
+    rig.engine.play();
+    rig.run(int64_t(fpb * 24));
+    double worst = 0;
+    for (int k = 2; k < 22; ++k) {  // pico da banda perto de cada tempo do click (a grade nova)
+        const int64_t c = grid + std::llround(double(k) * fpb);
+        double e = 0, m = 0;  // centro de energia da batida (o stretcher espalha um pouco o ataque)
+        for (int64_t f = c - 6000; f < c + 6000; ++f) {
+            const double v = double(rig.out[0][size_t(f)]) * rig.out[0][size_t(f)];
+            e += v;
+            m += v * double(f - c);
+        }
+        const double center = e > 0 ? m / e - 480.0 : 1e9;  // a batida tem 20 ms: o centro fica 10 ms depois do tempo
+        worst = std::max(worst, std::fabs(center) / kSr * 1000.0);
+    }
+    return worst;  // ms entre a batida da banda e o tempo do click
+}
+
+static void test_tempo_change() {
+    auto s = rampSong(16, BusGuide);
+    s->finalize();
+    const int64_t len0 = s->lengthFrames;
+    s->setTempoPct(10);
+    CHECK(std::fabs(s->bpm - 132.0) < 1e-9 && s->tempoPct == 10);
+    CHECK(std::llabs(s->lengthFrames - std::llround(double(len0) / 1.1)) <= 2);
+    CHECK(std::fabs(s->pitchFix + 12.0 * std::log2(1.1)) < 1e-9);
+    const int64_t aEnd = s->sectionEnd(0), cStart = s->sectionStart(2);
+    const double fpbar = s->framesPerBar();
+    // guia: o aviso de 2 compassos e o pulo caem na grade nova
+    Rig rig(4);
+    rig.engine.setSong(std::move(s));
+    rig.engine.play();
+    rig.run(100000);
+    rig.engine.jumpToSection(2, Quantize::SectionEnd);
+    rig.run(300000);  // frames 100000..399999
+    const auto& g = rig.out[3];
+    auto at = [&](int64_t f) { return double(g[size_t(f - 100000)]); };
+    const int64_t winStart = aEnd - std::llround(2 * fpbar);
+    CHECK(std::fabs(at(winStart - 2000) - double(winStart - 2000) * 1.1) < 2.0);               // antes da janela: guia normal
+    CHECK(std::fabs(at(aEnd - 1000) - double(aEnd - 1000 + cStart - aEnd) * 1.1) < 2.0);       // na janela: antes da seção C
+    CHECK(std::fabs(at(aEnd + 1000) - double(cStart + 1000) * 1.1) < 2.0);                     // depois do pulo
+    CHECK(rig.engine.currentSection() == 2);
+    // banda alinhada com o click: sem ajuste, +10%, −15% e +10% com o tom mudado
+    const double t2 = tempoAlignment(0, 2), a0 = tempoAlignment(0, 0), a1 = tempoAlignment(10, 0), a2 = tempoAlignment(-15, 0), a3 = tempoAlignment(10, 2);
+    std::printf("  banda x click (centro): só tom +2 %.1f ms, 0%% %.1f ms, +10%% %.1f ms, -15%% %.1f ms, +10%% e +2 st %.1f ms\n", t2, a0, a1, a2, a3);
+    CHECK(a0 < 3.0 && a1 < 6.0 && a2 < 6.0 && a3 < 6.0);
+}
+
 // Ponte da 2ª interface: relógios diferentes por 10 minutos simulados.
 static void runLink(double secClock, int& under, int& over, double& minFill, double& maxFill, double& lastRatio, bool& smooth) {
     DeviceLink link;
@@ -1302,6 +1372,7 @@ int main() {
         {"perfil de interface: gravar e ler", test_profile_save_and_load},
         {"perfil: saídas físicas <-> rotas", test_profile_outputs_to_routes},
         {"catálogo e detecção pelo nome", test_catalog_and_name_detection},
+        {"andamento ±20%: grade, guia e tom", test_tempo_change},
         {"2ª interface: blocos iguais", test_device_link_same_blocks},
         {"2ª interface: deriva de relógio por 10 min", test_device_link_drift},
         {"duas interfaces: portas e rotas", test_two_devices_mapping},

@@ -116,6 +116,9 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     song->sampleRate = sampleRate;
     const fs::path dir = file.parent_path();
     double offsetSeconds = 0.0;
+    int tempoPct = 0;
+    struct MixLine { std::string name; float db; bool mute, solo; };
+    std::vector<MixLine> mixLines;
     std::string line;
     int lineNo = 0;
     // itens dos arranjos como estão no arquivo (índice e compasso inicial): resolvidos no fim
@@ -154,6 +157,13 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
             int t = 0;
             ss >> t;
             song->transpose = std::clamp(t, -12, 12);
+        } else if (key == "tempo_pct") {  // andamento ajustado (-20..20 %)
+            ss >> tempoPct;
+        } else if (key == "mix") {  // mix desta música: "mix <dB> <mudo> <solo> <nome do stem>"
+            float db = 0;
+            int mu = 0, so = 0;
+            std::string nm;
+            if (ss >> db >> mu >> so && std::getline(ss >> std::ws, nm)) mixLines.push_back({nm, db, mu != 0, so != 0});
         } else if (key == "pad_key") {  // tom do pad escolhido à mão (ex.: "pad_key D")
             std::string k;
             ss >> k;
@@ -217,6 +227,14 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     if (!song->activeArrangement.empty() && !song->findArrangement(song->activeArrangement)) song->activeArrangement.clear();
     song->applyArrangement();
     song->finalize();
+    for (const auto& m : mixLines)  // mix salvo: casa pelo nome do stem
+        for (auto& st : song->stems)
+            if (st.name == m.name) {
+                st.mixDb = std::clamp(m.db, -60.0f, 6.0f);
+                st.mixMute = m.mute;
+                st.mixSolo = m.solo;
+            }
+    if (tempoPct) song->setTempoPct(tempoPct);  // andamento ajustado (o arquivo guarda o original)
     return song;
 }
 
@@ -571,12 +589,15 @@ bool writeSongFile(const Song& song, const ImportReport& report, const std::stri
     static const char* keys[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
     out << "# Gerado pelo Palco a partir da pasta de VS. Pode editar à vontade.\n";
     out << "title " << song.title << "\n";
-    out << "bpm " << song.bpm << "        # fonte: " << report.bpmSource << "\n";
+    const double bpmBase = song.tempo != 1.0 ? song.baseBpm : song.bpm;  // o arquivo guarda o original; o ajuste vai em tempo_pct
+    const int64_t offBase = song.tempo != 1.0 ? song.baseOffset : song.gridOffset;
+    out << "bpm " << bpmBase << "        # fonte: " << report.bpmSource << "\n";
     out << "beats " << song.beatsPerBar << "\n";
     if (song.key >= 0) out << "key " << keys[song.key] << "         # fonte: " << report.keySource << "\n";
     if (song.transpose) out << "transpose " << song.transpose << "     # semitons (tocar em outro tom)\n";
     if (song.padKey >= 0) out << "pad_key " << keys[song.padKey] << "       # tom do pad escolhido à mão\n";
-    if (song.gridOffset) out << "offset " << double(song.gridOffset) / song.sampleRate << "  # silêncio antes do tempo 1 (s)\n";
+    if (offBase) out << "offset " << double(offBase) / song.sampleRate << "  # silêncio antes do tempo 1 (s)\n";
+    if (song.tempoPct) out << "tempo_pct " << song.tempoPct << "     # andamento ajustado (%)\n";
     if (!song.generateClick) out << "click off       # o VS já tem click\n";
     out << "\n# Seções: nome, compasso inicial, número de compassos. Exemplo:\n"
            "#   section Intro 1 4\n#   section Verso 5 8\n";
