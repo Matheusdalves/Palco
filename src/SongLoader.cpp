@@ -1,4 +1,5 @@
 #include "palco/SongLoader.h"
+#include "palco/AbletonSet.h"
 #include "palco/Medley.h"
 #include <map>
 #include <sstream>
@@ -108,6 +109,13 @@ std::string cleanTitle(const std::string& name) {
 
 // Pastas que só guardam os áudios e não dizem o nome da música (pacote da
 // MultiTracks.com: "Música-Álbum-Tom-BPM\MultiTracks\*.wav").
+std::string trimSpaces(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    size_t k = 0;
+    while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
+    return s.substr(k);
+}
+
 // "#" só abre comentário no começo ou depois de espaço: "key C#  # fonte" fica "key C#".
 void stripComment(std::string& line) {
     for (size_t i = 0; i < line.size(); ++i)
@@ -177,6 +185,25 @@ fs::path nameDirFor(fs::path content, const fs::path& root) {
         content = content.parent_path();
     }
     return content;
+}
+
+// Projeto do Ableton (.als) na pasta dos áudios ou acima dela, até a pasta escolhida.
+fs::path findAbletonSet(fs::path dir, const fs::path& root) {
+    std::error_code ec;
+    const fs::path stop = fs::weakly_canonical(root, ec);
+    for (int up = 0; up < 4; ++up) {
+        std::vector<fs::path> found;
+        for (const auto& e : fs::directory_iterator(dir, ec))
+            if (e.is_regular_file(ec) && e.path().extension() == ".als" && utf8(e.path().filename()).rfind("._", 0) != 0)
+                found.push_back(e.path());
+        if (!found.empty()) {
+            std::sort(found.begin(), found.end());
+            return found.front();
+        }
+        if (fs::weakly_canonical(dir, ec) == stop || !dir.has_parent_path() || dir.parent_path() == dir) break;
+        dir = dir.parent_path();
+    }
+    return {};
 }
 
 }  // namespace
@@ -362,8 +389,9 @@ void setSpeechModel(const std::string& modelPath) {
 // Seções automáticas: 1) marcadores gravados nos WAV (com nome, quando têm);
 // 2) falas da guia ("Refrão", "Ponte"...), que avisam a seção seguinte;
 // 3) nenhuma: a música inteira vira uma seção só.
-static void detectSections(Song& song, int totalBars, ImportReport& report) {
-    std::vector<std::pair<int, std::string>> starts;  // compasso, nome
+static void detectSections(Song& song, int totalBars, ImportReport& report,
+                           const std::vector<std::pair<int, std::string>>& preset = {}) {
+    std::vector<std::pair<int, std::string>> starts = preset;  // compasso, nome
     // Marcadores úteis: os que têm nome de seção ou um rótulo próprio. Programas
     // como o Logic gravam um marcador "Tempo: 76.0" no início de todo arquivo:
     // esses não contam.
@@ -386,7 +414,9 @@ static void detectSections(Song& song, int totalBars, ImportReport& report) {
                 if (!sectionNameFromText(m.label).empty() || !junkLabel(m.label)) ++useful;
             if (useful >= 2) { markerStem = &st; break; }
         }
-    if (markerStem) {
+    if (!preset.empty()) {
+        report.sectionSource = "marcadores do projeto do Ableton (.als)";
+    } else if (markerStem) {
         for (const auto& m : markerStem->audio->markers) {
             std::string name = sectionNameFromText(m.label);
             if (name.empty() && junkLabel(m.label)) continue;
@@ -638,10 +668,55 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
         report.warnings.push_back("BPM não encontrado; usei 120. Ajuste no .palco ou coloque '72bpm' no nome da pasta");
     }
 
+    // Projeto do Ableton junto dos áudios (pacotes da MultiTracks.com): andamento,
+    // compasso e marcadores exatos. Vale mais que o nome da pasta e que o click
+    // (o click pode bater em colcheias e parecer o dobro do andamento).
+    std::vector<std::pair<int, std::string>> alsStarts;
+    if (const fs::path alsPath = findAbletonSet(dir, rootDir); !alsPath.empty()) {
+        AbletonSet als;
+        std::string alsError;
+        if (readAbletonSet(utf8(alsPath), als, alsError)) {
+            const double oldBpm = song->bpm;
+            song->bpm = als.initialBpm();
+            song->beatsPerBar = als.beatsPerBar;
+            report.bpmSource = "projeto do Ableton (" + utf8(alsPath.filename()) + ")";
+            if (oldBpm > 0 && std::fabs(oldBpm - song->bpm) > 0.6)
+                report.warnings.push_back("o projeto do Ableton diz " + std::to_string(song->bpm).substr(0, 5) +
+                                          " BPM (o click/nome sugeria " + std::to_string(int(std::lround(oldBpm))) + "): usei o do projeto");
+            // Compasso 1 = primeiro compasso inteiro depois do início dos áudios.
+            const double bpb = als.beatsPerBar * 4.0 / als.beatUnit;
+            const double barZeroBeat = als.clipStartBeat > 0 ? std::ceil(als.clipStartBeat / bpb - 1e-9) * bpb : 0.0;
+            song->gridOffset = int64_t(std::llround(std::max(0.0, als.beatToSeconds(barZeroBeat)) * song->sampleRate));
+            for (const auto& loc : als.locators) {
+                const double frames = als.beatToSeconds(loc.beat) * song->sampleRate;
+                const int bar = int(std::lround((frames - double(song->gridOffset)) / song->framesPerBar())) + 1;
+                if (bar < 1) continue;
+                std::string clean = loc.name;
+                for (char& c : clean)
+                    if (c == '-' || c == '_') c = ' ';
+                std::string low;
+                for (char c : clean) low += char(std::tolower(static_cast<unsigned char>(c)));
+                std::string name;
+                if (low.find("count") != std::string::npos || low.find("contagem") != std::string::npos) name = "Contagem";
+                else name = sectionNameFromText(clean);
+                if (name.empty()) name = trimSpaces(loc.name);
+                if (name.empty()) continue;
+                if (!alsStarts.empty() && alsStarts.back().first == bar) { alsStarts.back().second = name; continue; }
+                alsStarts.push_back({bar, name});
+            }
+            if (als.tempoChanges())
+                report.warnings.push_back("o andamento muda em algum ponto do projeto (ex.: ritardando no fim); o Palco usa " +
+                                          std::to_string(song->bpm).substr(0, 5) + " BPM");
+        } else {
+            report.warnings.push_back("projeto do Ableton não lido: " + alsError);
+        }
+    }
+
     int64_t len = 0;
     for (const auto& st : song->stems) len = std::max(len, st.numFrames());
     const int bars = std::max(1, int(std::ceil(double(len - song->gridOffset) / song->framesPerBar())));
-    detectSections(*song, bars, report);
+    while (!alsStarts.empty() && alsStarts.back().first > bars) alsStarts.pop_back();
+    detectSections(*song, bars, report, alsStarts);
     if (importCancelled()) {  // seções pela metade: não devolve nada (e ninguém grava .palco parcial)
         error = "importação cancelada";
         return nullptr;
@@ -776,12 +851,6 @@ double wavSeconds(const fs::path& p) {
 
 fs::path vsContentDir(fs::path dir) { return findContentDir(dir); }
 
-std::string trimSpaces(std::string s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-    size_t k = 0;
-    while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
-    return s.substr(k);
-}
 
 }  // namespace
 

@@ -3847,6 +3847,26 @@ void TesterApp::drawTimeline(Entry& e) {
             ImGui::TextUnformatted(sec.name.c_str());
             ImGui::PopFont();
             ImGui::TextColored(kMuted, "compasso %d  ·  %d compassos", sec.startBar, sec.lengthBars);
+            if (i > 0 && !playing) {  // início exato da seção, compasso a compasso
+                const int lo = s.sections[size_t(i - 1)].startBar + 1, hi = sec.startBar + sec.lengthBars - 1;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Começa no compasso");
+                ImGui::SameLine(0, 8 * S);
+                int nb = sec.startBar;
+                if (button("-##sb", BtnSecondary, ImVec2(30 * S, 0), "Um compasso antes") && nb > lo) --nb;
+                ImGui::SameLine(0, 4 * S);
+                ImGui::Text("%d", sec.startBar);
+                ImGui::SameLine(0, 4 * S);
+                if (button("+##sb", BtnSecondary, ImVec2(30 * S, 0), "Um compasso depois") && nb < hi) ++nb;
+                if (nb != sec.startBar) {
+                    auto secs = s.sections;
+                    const int end = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars;
+                    secs[size_t(i)].startBar = nb;
+                    secs[size_t(i)].lengthBars = end - nb;
+                    secs[size_t(i - 1)].lengthBars = nb - secs[size_t(i - 1)].startBar;
+                    setSections(e, secs);
+                }
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Renomear...")) {
                 std::snprintf(secName_, sizeof secName_, "%s", sec.name.c_str());
@@ -3929,6 +3949,48 @@ void TesterApp::drawTimeline(Entry& e) {
         }
         ImGui::EndPopup();
     }
+}
+
+// Nova grade (BPM, tempos por compasso, início do compasso 1): cada seção continua
+// começando no mesmo ponto da música, agora contado na grade nova.
+void TesterApp::applyGrid(Entry& e, double bpm, int beats, double offsetSec) {
+    if (!e.master || e.master->tempoPct != 0 || (engine_ && engine_->isPlaying())) return;
+    palco::Song& s = *e.master;
+    std::vector<std::pair<int64_t, std::string>> starts;
+    for (int i = 0; i < int(s.sections.size()); ++i) starts.push_back({s.sectionStart(i), s.sections[size_t(i)].name});
+    const int64_t endFrame = s.sections.empty() ? 0 : s.sectionEnd(int(s.sections.size()) - 1);
+    s.bpm = bpm;
+    s.beatsPerBar = beats;
+    s.gridOffset = int64_t(std::llround(offsetSec * s.sampleRate));
+    if (s.baseBpm > 0) {
+        s.baseBpm = s.bpm;
+        s.baseOffset = s.gridOffset;
+    }
+    const double fpb = s.framesPerBar();
+    const int totalBars = std::max(1, int(std::ceil((double(endFrame - s.gridOffset)) / fpb - 1e-6)));
+    std::vector<palco::Section> secs;
+    for (const auto& st : starts) {
+        int bar = int(std::lround(double(st.first - s.gridOffset) / fpb)) + 1;
+        bar = std::clamp(bar, 1, totalBars);
+        if (!secs.empty() && bar <= secs.back().startBar) continue;
+        secs.push_back({st.second, bar, 1});
+    }
+    if (secs.empty()) secs.push_back({"Música", 1, totalBars});
+    secs.front().startBar = 1;
+    for (size_t i = 0; i < secs.size(); ++i) secs[i].lengthBars = (i + 1 < secs.size() ? secs[i + 1].startBar : totalBars + 1) - secs[i].startBar;
+    char bl[64], ol[80];
+    std::snprintf(bl, sizeof bl, "bpm %.6g        # acertado à mão", bpm);
+    std::snprintf(ol, sizeof ol, "offset %.6f  # silêncio antes do tempo 1 (s)", offsetSec);
+    std::vector<std::string> lines = {bl, "beats " + std::to_string(beats)};
+    if (s.gridOffset) lines.push_back(ol);
+    std::string err;
+    if (!rewritePalcoLines(e, {"bpm ", "beats ", "offset "}, lines, err)) {
+        message_ = "Não consegui gravar a grade: " + err;
+        return;
+    }
+    e.report.bpmSource = "acertado à mão";
+    setSections(e, secs);
+    if (message_.empty()) message_ = "Grade acertada e gravada no .palco.";
 }
 
 // Aplica as seções editadas: na música da interface, no arquivo .palco e (parado) no motor.
@@ -7107,6 +7169,61 @@ void TesterApp::drawSongDetails() {
     if (!e.report.fromPalcoFile && !speechModel_)
         ImGui::TextColored(kMuted, "Sem o modelo de voz: as seções vêm só das pausas da guia, com nomes provisórios.");
     for (const auto& w : e.report.warnings) ImGui::TextColored(kAmber, "Aviso: %s", w.c_str());
+    if (!e.isClick && !e.isMedley && e.master) {
+        // Acertar a grade: quando o BPM ou o início do compasso 1 vieram errados (ex.: click
+        // em colcheias lido como o dobro), as seções caem no meio do compasso.
+        if (gridSrc_ != e.source || ImGui::IsWindowAppearing()) {
+            gridSrc_ = e.source;
+            gridBpm_ = e.master->tempoPct ? e.master->baseBpm : e.master->bpm;
+            gridBeats_ = e.master->beatsPerBar;
+            gridOffset_ = double(e.master->tempoPct ? e.master->baseOffset : e.master->gridOffset) / e.master->sampleRate;
+        }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "Acertar a grade (se as seções caem fora do compasso)");
+        ImGui::PopFont();
+        const bool playingNow = engine_ && engine_->isPlaying();
+        ImGui::BeginDisabled(playingNow || e.master->tempoPct != 0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("BPM");
+        ImGui::SameLine(0, 6 * S);
+        ImGui::SetNextItemWidth(90 * S);
+        ImGui::InputDouble("##gbpm", &gridBpm_, 0, 0, "%.2f");
+        ImGui::SameLine(0, 6 * S);
+        if (button("\xC3\xB7" "2",BtnSecondary, ImVec2(40 * S, 0), "Metade (o click bate em colcheias)")) gridBpm_ /= 2;
+        ImGui::SameLine(0, 4 * S);
+        if (button("\xC3\x97" "2",BtnSecondary, ImVec2(40 * S, 0), "Dobro")) gridBpm_ *= 2;
+        ImGui::SameLine(0, 14 * S);
+        ImGui::TextUnformatted("Tempos");
+        ImGui::SameLine(0, 6 * S);
+        ImGui::SetNextItemWidth(90 * S);
+        ImGui::InputInt("##gbeats", &gridBeats_, 1, 1);
+        gridBeats_ = std::clamp(gridBeats_, 1, 12);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Compasso 1 começa em");
+        ImGui::SameLine(0, 6 * S);
+        ImGui::SetNextItemWidth(130 * S);
+        ImGui::InputDouble("##goff", &gridOffset_, 0.01, 0.1, "%.3f s");
+        gridOffset_ = std::max(0.0, gridOffset_);
+        ImGui::SameLine(0, 8 * S);
+        if (button("Usar o cursor", BtnSecondary, ImVec2(0, 0), "O compasso 1 começa onde o cursor está (pare no tempo 1)") && engine_)
+            gridOffset_ = double(engine_->positionFrames()) / e.master->sampleRate;
+        gridBpm_ = std::clamp(gridBpm_, 20.0, 400.0);
+        const bool changedGrid = std::fabs(gridBpm_ - (e.master->tempoPct ? e.master->baseBpm : e.master->bpm)) > 1e-6 ||
+                                 gridBeats_ != e.master->beatsPerBar ||
+                                 std::fabs(gridOffset_ * e.master->sampleRate -
+                                           double(e.master->tempoPct ? e.master->baseOffset : e.master->gridOffset)) > 1.0;
+        ImGui::SameLine(0, 8 * S);
+        ImGui::BeginDisabled(!changedGrid);
+        if (button("Aplicar", BtnPrimary, ImVec2(100 * S, 0), "Grava no .palco; as seções ficam no mesmo ponto da música")) applyGrid(e, gridBpm_, gridBeats_, gridOffset_);
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::PushFont(F(uiFonts().label));
+        if (e.master->tempoPct != 0) ImGui::TextColored(kMuted, "Volte o andamento para 0%% para acertar a grade.");
+        else if (playingNow) ImGui::TextColored(kMuted, "Pare a música para acertar a grade.");
+        ImGui::TextColored(kMuted, "Início de cada seção: arraste a borda dela na faixa da música, ou botão direito na seção.");
+        ImGui::PopFont();
+    }
     if (!e.report.fromPalcoFile && !e.report.stems.empty() && button("Gravar .palco na pasta (para marcar seções)", BtnSecondary)) {
         std::string err;
         const auto out = fs::u8path(e.report.folder) / fs::u8path(e.master->title + ".palco");

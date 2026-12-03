@@ -34,7 +34,7 @@ if(MSVC)
   target_compile_options(palco_core PRIVATE /bigobj)
 endif()
 
-add_library(palco_io STATIC src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp src/Speech.cpp)
+add_library(palco_io STATIC src/AbletonSet.cpp src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp src/Speech.cpp)
 target_link_libraries(palco_io PUBLIC palco_core miniaudio)
 
 # Reconhecimento de voz offline (whisper.cpp) para entender as falas da guia.
