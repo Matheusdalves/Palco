@@ -18,7 +18,7 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
   - Atalhos "Palco (mais recente).lnk" em `Versões\` e na Área de Trabalho (`C:\Users\Cleide Damasceno\OneDrive\Área de Trabalho`).
-  - **Atual: v34** (02/12/2026, Edit VS/Medley). A v33 recebeu fix1 a fix12 (guia/click do VS no tom original com andamento: `cueStretch_`) no lugar; backups `palco_tester.exe.antes-fixN`. Na v34 o modelo de voz é hardlink do da v33.
+  - **Atual: v35** (02/12/2026, visual estilo Apple + logo; tema em `tools/tester/Theme.h/.cpp`, ícone/logo em `tools/tester/res/palco.rc`). v34 = Edit VS/Medley. A v33 recebeu fix1 a fix12 (guia/click do VS no tom original com andamento: `cueStretch_`) no lugar; backups `palco_tester.exe.antes-fixN`. Na v34 o modelo de voz é hardlink do da v33.
 - **Biblioteca de VS:** `C:\Users\Cleide Damasceno\Documents\Palco\VS` (padrão; o config tem a linha `library`). Uma subpasta por VS.
 - **Falhas:** `<pasta Palco>\falhas` (a pasta acima de `Versões`): `.dmp`, `.txt` com o RVA e `ultima-falha.txt`. O Palco avisa na abertura seguinte.
   - Para mapear o RVA: `build\Release\palco_tester.map`.

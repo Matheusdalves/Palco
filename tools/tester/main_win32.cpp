@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "TesterApp.h"
+#include "Theme.h"
 #include "UiFonts.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
@@ -176,6 +177,58 @@ void* loadTexture(const std::string& pathUtf8, int& w, int& h) {
     return out;
 }
 
+// Logo da barra lateral: PNG embutido no programa (recurso RCDATA 2), carregado pelo WIC.
+void* loadLogoTexture(int& w, int& h) {
+    if (!g_device) return nullptr;
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(2), MAKEINTRESOURCEW(10));  // RT_RCDATA
+    HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
+    const void* data = g ? LockResource(g) : nullptr;
+    const DWORD size = r ? SizeofResource(nullptr, r) : 0;
+    if (!data || !size) return nullptr;
+    IWICImagingFactory* f = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return nullptr;
+    void* out = nullptr;
+    IWICStream* st = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    UINT tw = 0, th = 0;
+    if (SUCCEEDED(f->CreateStream(&st)) && SUCCEEDED(st->InitializeFromMemory((BYTE*)data, size)) &&
+        SUCCEEDED(f->CreateDecoderFromStream(st, nullptr, WICDecodeMetadataCacheOnDemand, &dec)) && SUCCEEDED(dec->GetFrame(0, &frame)) &&
+        SUCCEEDED(frame->GetSize(&tw, &th)) && tw && th && SUCCEEDED(f->CreateFormatConverter(&conv)) &&
+        SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
+        std::vector<BYTE> px(size_t(tw) * th * 4);
+        if (SUCCEEDED(conv->CopyPixels(nullptr, tw * 4, UINT(px.size()), px.data()))) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = tw;
+            d.Height = th;
+            d.MipLevels = 1;
+            d.ArraySize = 1;
+            d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.SampleDesc.Count = 1;
+            d.Usage = D3D11_USAGE_DEFAULT;
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA sub{px.data(), tw * 4, 0};
+            ID3D11Texture2D* tex = nullptr;
+            if (SUCCEEDED(g_device->CreateTexture2D(&d, &sub, &tex))) {
+                ID3D11ShaderResourceView* srv = nullptr;
+                if (SUCCEEDED(g_device->CreateShaderResourceView(tex, nullptr, &srv))) {
+                    out = srv;
+                    w = int(tw);
+                    h = int(th);
+                }
+                tex->Release();
+            }
+        }
+    }
+    if (conv) conv->Release();
+    if (frame) frame->Release();
+    if (dec) dec->Release();
+    if (st) st->Release();
+    f->Release();
+    return out;
+}
+
 // Falha inesperada: grava um minidump e um resumo em Documentos\Palco\falhas (nada no registro
 // nem no sistema). Na próxima abertura o Palco avisa ("O Palco fechou inesperadamente…").
 wchar_t g_crashDir[MAX_PATH] = {};
@@ -278,64 +331,6 @@ LRESULT WINAPI wndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-// Paleta do Palco: fundo quase preto azulado, painéis um tom acima, um único
-// acento verde-água para "tocando/ligado".
-void setupStyle() {
-    ImGui::StyleColorsDark();
-    ImGuiStyle& s = ImGui::GetStyle();
-    s.WindowRounding = 0;
-    s.ChildRounding = 8;
-    s.FrameRounding = 8;
-    s.PopupRounding = 8;
-    s.GrabRounding = 6;
-    s.ScrollbarRounding = 8;
-    s.ScrollbarSize = 10;
-    s.TabRounding = 8;
-    s.ChildBorderSize = 0;  // painéis separados só pelo tom, sem linha
-    s.FrameBorderSize = 1;
-    s.PopupBorderSize = 0;
-    s.WindowBorderSize = 0;
-    s.FramePadding = ImVec2(12, 8);
-    s.ItemSpacing = ImVec2(8, 8);
-    s.ItemInnerSpacing = ImVec2(8, 6);
-    s.WindowPadding = ImVec2(14, 12);
-    s.CellPadding = ImVec2(10, 6);
-    s.SelectableTextAlign = ImVec2(0, 0.5f);
-    const ImVec4 bg(0.055f, 0.067f, 0.086f, 1), panel(0.078f, 0.098f, 0.125f, 1), line(0.137f, 0.165f, 0.200f, 1);
-    const ImVec4 surf(0.118f, 0.141f, 0.176f, 1), accent(0.169f, 0.831f, 0.643f, 1);
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_Text] = ImVec4(0.902f, 0.929f, 0.953f, 1);
-    c[ImGuiCol_TextDisabled] = ImVec4(0.545f, 0.580f, 0.620f, 1);
-    c[ImGuiCol_WindowBg] = bg;
-    c[ImGuiCol_ChildBg] = panel;
-    c[ImGuiCol_PopupBg] = ImVec4(0.106f, 0.129f, 0.161f, 1);  // #1B2129 (dicas e menus)
-    c[ImGuiCol_Border] = line;
-    c[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_FrameBg] = bg;
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.10f, 0.12f, 0.15f, 1);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.12f, 0.145f, 0.18f, 1);
-    c[ImGuiCol_Button] = surf;
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.15f, 0.18f, 0.22f, 1);
-    c[ImGuiCol_ButtonActive] = ImVec4(0.18f, 0.21f, 0.26f, 1);
-    c[ImGuiCol_Header] = ImVec4(accent.x, accent.y, accent.z, 0.16f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.05f);
-    c[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.24f);
-    c[ImGuiCol_CheckMark] = accent;
-    c[ImGuiCol_SliderGrab] = accent;
-    c[ImGuiCol_SliderGrabActive] = ImVec4(0.45f, 0.95f, 0.8f, 1);
-    c[ImGuiCol_Separator] = line;
-    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.17f, 0.20f, 0.24f, 1);
-    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.22f, 0.26f, 0.31f, 1);
-    c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.26f, 0.30f, 0.36f, 1);
-    c[ImGuiCol_TableHeaderBg] = ImVec4(0.105f, 0.125f, 0.157f, 1);
-    c[ImGuiCol_TableBorderLight] = line;
-    c[ImGuiCol_TableBorderStrong] = line;
-    c[ImGuiCol_TableRowBgAlt] = ImVec4(1, 1, 1, 0.02f);
-    c[ImGuiCol_TextSelectedBg] = ImVec4(accent.x, accent.y, accent.z, 0.30f);
-    c[ImGuiCol_NavHighlight] = accent;
-}
-
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
@@ -356,7 +351,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         SetUnhandledExceptionFilter(onCrash);
     }
     ImGui_ImplWin32_EnableDpiAwareness();
-    WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, wndProc, 0, 0, hInst, nullptr, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, L"PalcoTester", nullptr};
+    // Ícone do Palco (palco.ico no recurso 1): janela, Alt+Tab e barra de tarefas.
+    const int bigPx = GetSystemMetrics(SM_CXICON), smallPx = GetSystemMetrics(SM_CXSMICON);
+    HICON icoBig = HICON(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, bigPx, bigPx, LR_DEFAULTCOLOR));
+    HICON icoSmall = HICON(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, smallPx, smallPx, LR_DEFAULTCOLOR));
+    WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, wndProc, 0, 0, hInst, icoBig, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, L"PalcoTester", icoSmall};
     RegisterClassExW(&wc);
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"Palco", WS_OVERLAPPEDWINDOW, 80, 60, 1280, 800,
                               nullptr, nullptr, hInst, nullptr);
@@ -364,6 +363,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         cleanupDevice();
         MessageBoxW(nullptr, L"Não consegui iniciar o DirectX 11.", L"Palco", MB_ICONERROR);
         return 1;
+    }
+    {  // ícones grandes e pequenos na medida do DPI do monitor
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const int bp = GetSystemMetricsForDpi(SM_CXICON, dpi), sp = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        if (HICON b = HICON(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, bp, bp, LR_DEFAULTCOLOR))) SendMessageW(hwnd, WM_SETICON, ICON_BIG, LPARAM(b));
+        if (HICON sm = HICON(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, sp, sp, LR_DEFAULTCOLOR))) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, LPARAM(sm));
     }
     ShowWindow(hwnd, SW_SHOWMAXIMIZED);
     UpdateWindow(hwnd);
@@ -374,31 +379,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;  // Tab/setas percorrem os controles (contorno verde-água)
     const float scale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
-    // Latim + pontuação (…, –, ·) e setas (→), que a faixa padrão do ImGui não inclui.
-    static const ImWchar latin[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x221E, 0x221E, 0};
-    // Fonte do Windows com acentos (a fonte padrão do ImGui não tem).
-    if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f * scale, nullptr, latin))
-        io.Fonts->AddFontDefault();
-    // Fontes do Windows: números grandes e finos, rótulos em semibold e os ícones do sistema.
-    UiFonts& f = uiFonts();
-    static const ImWchar iconRanges[] = {0xE700, 0xF8FF, 0};
-    f.big = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuisl.ttf", 34.0f * scale, nullptr, latin);
-    f.label = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 13.0f * scale, nullptr, latin);
-    f.mid = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 15.0f * scale, nullptr, latin);
-    f.title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 18.0f * scale, nullptr, latin);
-    f.section = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 22.0f * scale, nullptr, latin);
-    f.heavy = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 44.0f * scale, nullptr, latin);
-    f.tiny = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 9.0f * scale, nullptr, latin);
-    f.tinyBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 10.0f * scale, nullptr, latin);
-    f.iconSmall = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 14.0f * scale, nullptr, iconRanges);
-    if (!f.iconSmall) f.iconSmall = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 14.0f * scale, nullptr, iconRanges);
-    f.iconMid = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 24.0f * scale, nullptr, iconRanges);
-    if (!f.iconMid) f.iconMid = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 24.0f * scale, nullptr, iconRanges);
-    f.icon = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 18.0f * scale, nullptr, iconRanges);
-    if (!f.icon) f.icon = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 18.0f * scale, nullptr, iconRanges);
-    f.iconBig = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeIcons.ttf", 26.0f * scale, nullptr, iconRanges);
-    if (!f.iconBig) f.iconBig = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", 26.0f * scale, nullptr, iconRanges);
-    setupStyle();
+    applyTheme(scale);  // cores, medidas e fontes (Theme.cpp)
     ImGui::GetStyle().ScaleAllSizes(scale);
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
@@ -411,6 +392,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     {
         TesterApp app([hwnd] { return pickFolder(hwnd); }, toUtf8((dir + L"palco_tester_config.txt").c_str()));
         app.setImageHooks([hwnd] { return pickImage(hwnd); }, loadTexture);
+        {
+            int lw = 0, lh = 0;
+            app.setLogo(loadLogoTexture(lw, lh));
+        }
         app.setSetlistFileHook([hwnd](bool save, const std::string& def) { return pickSetlistFile(hwnd, save, def); });
         g_app = &app;
         SetUnhandledExceptionFilter(onCrash);  // de novo: bibliotecas iniciadas no caminho podem ter trocado o filtro
@@ -434,7 +419,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             ImGui::NewFrame();
             app.draw();
             ImGui::Render();
-            const float clear[4] = {0.055f, 0.067f, 0.086f, 1};
+            float clear[4];
+            themeClearColor(clear);
             g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
             g_context->ClearRenderTargetView(g_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

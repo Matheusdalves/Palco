@@ -28,6 +28,7 @@
 #include "imgui.h"
 #include "palco/Import.h"
 #include "palco/Medley.h"
+#include "Theme.h"
 #include "UiFonts.h"
 
 namespace fs = std::filesystem;
@@ -65,7 +66,7 @@ const char* kDefaultMap =
 
 float dbToGain(float db) { return db <= -59.95f ? 0.0f : std::pow(10.0f, db / 20.0f); }  // -60 = mudo (−∞ no fader)
 
-ImVec4 sectionColor(const std::string& name) {
+ImVec4 sectionColorRaw(const std::string& name) {
     std::string n = name;
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     if (n.find("contagem") == 0) return ImVec4(0.42f, 0.45f, 0.50f, 1);
@@ -77,6 +78,8 @@ ImVec4 sectionColor(const std::string& name) {
     if (n.find("final") == 0 || n.find("outro") == 0) return ImVec4(0.34f, 0.38f, 0.44f, 1);
     return ImVec4(0.18f, 0.44f, 0.84f, 1);
 }
+// Mesmas cores de sempre, só um pouco menos saturadas (tema).
+ImVec4 sectionColor(const std::string& name) { return palco_theme::soften(sectionColorRaw(name)); }
 
 std::string fmtTime(double s) {
     if (s < 0) s = 0;
@@ -1300,30 +1303,8 @@ namespace {
 
 enum Icon { IconPlay, IconPause, IconStop, IconPrev, IconNext, IconLoop, IconStopEnd, IconWave, IconFadeIn, IconFadeOut, IconMinus, IconPlus };
 
-// Paleta
-const ImVec4 kBg(0.055f, 0.067f, 0.086f, 1);
-const ImVec4 kRail(0.045f, 0.055f, 0.071f, 1);
-const ImVec4 kPanel(0.086f, 0.106f, 0.133f, 1);
-const ImVec4 kLine(0.137f, 0.165f, 0.200f, 1);
-const ImVec4 kSurf(0.125f, 0.150f, 0.188f, 1);
-const ImVec4 kSurf2(0.098f, 0.118f, 0.149f, 1);
-const ImVec4 kAccent(0.169f, 0.831f, 0.643f, 1);
-const ImVec4 kText(0.902f, 0.929f, 0.953f, 1);
-const ImVec4 kMuted(0.545f, 0.580f, 0.620f, 1);
-const ImVec4 kAmber(0.96f, 0.66f, 0.18f, 1);
-const ImVec4 kBlue(0.30f, 0.60f, 0.98f, 1);
-const ImVec4 kRed(0.93f, 0.36f, 0.36f, 1);
-const ImVec4 kField(0.071f, 0.090f, 0.114f, 1);      // #12171D: campos, dropdowns, cartões de grupo
-const ImVec4 kFieldLine(0.169f, 0.200f, 0.243f, 1);  // #2B333E
-const ImVec4 kIdle(0.165f, 0.196f, 0.239f, 1);       // #2A323D: compassos que faltam, trilhos
-const ImVec4 kDash(0.212f, 0.251f, 0.298f, 1);       // #36404C: contorno tracejado
-const ImVec4 kSegOn(0.149f, 0.180f, 0.224f, 1);      // #262E39: segmento ativo
-const ImVec4 kInk(0.04f, 0.10f, 0.09f, 1);           // texto escuro sobre o verde-água
-const ImVec4 kPanelV29(0.078f, 0.098f, 0.125f, 1);   // #141920: painéis
-const ImVec4 kBtn(0.106f, 0.129f, 0.161f, 1);        // #1B2129: botões
-const ImVec4 kBtnHover(0.133f, 0.165f, 0.200f, 1);   // #222A33: botão com o mouse em cima
-const ImVec4 kDarkText(0.043f, 0.055f, 0.071f, 1);   // #0B0E12: texto sobre cor cheia
-const ImVec4 kWhiteText(1, 1, 1, 1);
+// Paleta: fica em Theme.h (tema estilo Apple, modo escuro).
+using namespace palco_theme;
 const char* kBusShort[] = {"Banda", "Click", "Guia", "Pad"};
 
 // Ícones Segoe Fluent / MDL2
@@ -1404,6 +1385,17 @@ void softShadow(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, float strength = 1)
         dl->AddRectFilled(a - ImVec2(g, g) + ImVec2(0, 3 * S), b + ImVec2(g, g) + ImVec2(0, 3 * S),
                           col(0, 0, 0, 0.07f * strength * float(5 - i) / 4.0f), r + g);
     }
+}
+
+// Janela modal com sombra leve por fora (o fundo escurecido vem do tema).
+bool beginModal(const char* id, bool* open = nullptr, ImGuiWindowFlags fl = 0) {
+    if (!ImGui::BeginPopupModal(id, open, fl)) return false;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a = ImGui::GetWindowPos(), b = a + ImGui::GetWindowSize();
+    dl->PushClipRectFullScreen();
+    shadow(dl, a, b, ImGui::GetStyle().WindowRounding, ui(), 1.4f);
+    dl->PopClipRect();
+    return true;
 }
 
 // Valor animado (0..1) guardado por id: para transições suaves de hover.
@@ -1659,7 +1651,7 @@ void inlineChip(const char* t, const ImVec4& c) {
     chip(ImGui::GetWindowDrawList(), p, t, alpha(c, 0.14f), lighten(c, 0.15f));
 }
 
-ImVec4 busColor(int bus) {
+ImVec4 busColorRaw(int bus) {
     switch (bus) {
         case palco::BusClick: return {0.96f, 0.60f, 0.22f, 1};
         case palco::BusGuide: return {0.98f, 0.80f, 0.32f, 1};
@@ -1674,8 +1666,10 @@ ImVec4 busColor(int bus) {
     }
 }
 
-ImVec4 roleColor(const std::string& role, int bus) {
-    if (bus != palco::BusBand) return busColor(bus);
+ImVec4 busColor(int bus) { return soften(busColorRaw(bus)); }
+
+ImVec4 roleColorRaw(const std::string& role, int bus) {
+    if (bus != palco::BusBand) return busColorRaw(bus);
     if (role == "Bateria") return {0.93f, 0.36f, 0.38f, 1};
     if (role == "Baixo") return {0.62f, 0.45f, 0.98f, 1};
     if (role == "Guitarras") return {0.98f, 0.52f, 0.28f, 1};
@@ -1686,7 +1680,9 @@ ImVec4 roleColor(const std::string& role, int bus) {
     return {0.58f, 0.62f, 0.68f, 1};
 }
 
-ImVec4 songColor(const std::string& title) {
+ImVec4 roleColor(const std::string& role, int bus) { return soften(roleColorRaw(role, bus)); }
+
+ImVec4 songColorRaw(const std::string& title) {
     static const ImVec4 pal[] = {{0.22f, 0.42f, 0.86f, 1}, {0.50f, 0.32f, 0.88f, 1}, {0.84f, 0.27f, 0.36f, 1},
                                  {0.88f, 0.50f, 0.18f, 1}, {0.10f, 0.58f, 0.52f, 1}, {0.76f, 0.28f, 0.62f, 1},
                                  {0.26f, 0.56f, 0.30f, 1}};
@@ -1694,6 +1690,7 @@ ImVec4 songColor(const std::string& title) {
     for (unsigned char c : title) h = (h ^ c) * 16777619u;
     return pal[h % (sizeof pal / sizeof pal[0])];
 }
+ImVec4 songColor(const std::string& title) { return soften(songColorRaw(title)); }
 
 std::string initials(const std::string& t) {
     std::string out;
@@ -2088,10 +2085,10 @@ bool button(const char* label, BtnKind kind = BtnSecondary, ImVec2 size = ImVec2
     const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
     const float h = anim(ImGui::GetItemID(), hovered);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float r = 6 * S;
+    const float r = 8 * S;
     ImVec4 fg = kText;
-    if (kind == BtnPrimary) {  // verde-água sólido, texto escuro
-        dl->AddRectFilled(p, p + size, col(held ? darken(kAccent, 0.08f) : lighten(kAccent, 0.10f * h)), r);
+    if (kind == BtnPrimary) {  // azul do sistema cheio, texto branco
+        dl->AddRectFilled(p, p + size, col(held ? kAccentActive : mix(kAccentFill, lighten(kAccentFill, 0.08f), h)), r);
         fg = kInk;
     } else if (kind == BtnDanger) {
         dl->AddRectFilled(p, p + size, col(mix(ImVec4(0.26f, 0.10f, 0.11f, 1), ImVec4(0.38f, 0.13f, 0.14f, 1), h)), r);
@@ -2205,12 +2202,12 @@ void drawMeterBar(ImDrawList* dl, float x0, float x1, float y0, float y1, const 
     const float seg = 2 * S, gapS = 1 * S;
     for (float y = y1; y - seg >= y0; y -= seg + gapS) {
         const float dMid = -54.0f + 54.0f * (y1 - (y - seg / 2)) / (y1 - y0);
-        const ImVec4 c = dMid > -3 ? kRed : dMid > -12 ? kAmber : kAccent;
+        const ImVec4 c = dMid > -3 ? kRed : dMid > -12 ? kAmber : kGreen;
         dl->AddRectFilled(ImVec2(x0, y - seg), ImVec2(x1, y), dMid <= m.db ? col(c) : col(c, 0.07f));
     }
     if (m.peakDb > -54) {
         const float yp = yOfDb(m.peakDb);
-        const ImVec4 c = m.peakDb > -3 ? kRed : m.peakDb > -12 ? kAmber : kAccent;
+        const ImVec4 c = m.peakDb > -3 ? kRed : m.peakDb > -12 ? kAmber : kGreen;
         dl->AddRectFilled(ImVec2(x0, yp - 1.5f * S), ImVec2(x1, yp), col(lighten(c, 0.35f)));
     }
 }
@@ -2601,16 +2598,24 @@ void TesterApp::drawRail() {
     const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
     dl->AddLine(ImVec2(wp.x + W - 1, wp.y), ImVec2(wp.x + W - 1, wp.y + ws.y), col(kLine));
 
-    // marca
-    const ImVec2 lc(wp.x + W / 2, wp.y + 40 * S);
-    gradRectDiag(dl, lc - ImVec2(20 * S, 20 * S), lc + ImVec2(20 * S, 20 * S), lighten(kAccent, 0.15f), darken(kAccent, 0.35f), 11 * S);
-    // ondas estilizadas na marca
-    for (int i = 0; i < 4; ++i) {
-        const float hh = (i == 1 || i == 2 ? 11.0f : 6.0f) * S;
-        const float x = lc.x - 9 * S + float(i) * 6 * S;
-        dl->AddRectFilled(ImVec2(x, lc.y - hh), ImVec2(x + 3 * S, lc.y + hh), col(0.04f, 0.10f, 0.09f, 0.9f), 1.5f * S);
+    // marca: logo de 28 px ao lado do nome
+    {
+        const float lg = 28 * S;
+        const ImVec2 ns = textSize(uiFonts().mid, "Palco");
+        const float total = lg + 6 * S + ns.x;
+        const ImVec2 lp(std::floor(wp.x + (W - total) / 2), std::floor(wp.y + 30 * S));
+        if (logoTex_) {
+            dl->AddImageRounded(ImTextureID(logoTex_), lp, lp + ImVec2(lg, lg), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 7 * S);
+        } else {  // sem a imagem: quadradinho azul com ondas
+            gradRectDiag(dl, lp, lp + ImVec2(lg, lg), lighten(kAccentSys, 0.15f), darken(kAccentSys, 0.30f), 7 * S);
+            for (int i = 0; i < 4; ++i) {
+                const float hh = (i == 1 || i == 2 ? 7.0f : 4.0f) * S;
+                const float x = lp.x + lg / 2 - 6.5f * S + float(i) * 4 * S;
+                dl->AddRectFilled(ImVec2(x, lp.y + lg / 2 - hh), ImVec2(x + 2 * S, lp.y + lg / 2 + hh), col(1, 1, 1, 0.9f), 1 * S);
+            }
+        }
+        text(dl, uiFonts().mid, ImVec2(lp.x + lg + 6 * S, lp.y + (lg - ns.y) / 2 - 1 * S), kText, "Palco");
     }
-    textCentered(dl, uiFonts().label, ImVec2(lc.x, lc.y + 34 * S), kText, "PALCO");
 
     struct Item { const char* label; unsigned cp; int view; };
     const Item items[] = {{"Ao vivo", kIcoMusic, 0}, {"Setlist", kIcoList, 1},   {"Biblioteca", kIcoLibrary, 6}, {"Edit VS", kIcoEdit, 7},
@@ -2625,8 +2630,9 @@ void TesterApp::drawRail() {
         if (ImGui::InvisibleButton(id, b - a)) view_ = i;
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered || view_ == i);
-        if (h > 0.01f) dl->AddRectFilled(a, b, col(1, 1, 1, (view_ == i ? 0.06f : 0.035f) * h), 10 * S);
-        if (view_ == i) dl->AddRectFilled(ImVec2(wp.x, y + 14 * S), ImVec2(wp.x + 3 * S, b.y - 14 * S), col(kAccent), 2 * S);
+        // item ativo: fundo arredondado em azul translúcido (estilo barra lateral do macOS)
+        if (view_ == i) dl->AddRectFilled(a, b, col(kAccentSys, 0.22f + 0.04f * h), 10 * S);
+        else if (h > 0.01f) dl->AddRectFilled(a, b, col(1, 1, 1, 0.05f * h), 10 * S);
         focusRing(a + ImVec2(3 * S, 3 * S), b - ImVec2(3 * S, 3 * S), 8 * S);
         const ImVec4 fc = view_ == i ? kAccent : mix(kMuted, kText, h);
         icon(dl, items[k].cp, -1, ImVec2((a.x + b.x) / 2, y + 22 * S), fc);
@@ -2689,7 +2695,7 @@ void TesterApp::drawHeader() {
     dl->AddLine(ImVec2(x, wp.y + 22 * S), ImVec2(x, wp.y + ws.y - 22 * S), col(1, 1, 1, 0.05f));  // divisor bem discreto
     x += 22 * S;
 
-    const float rS = 26 * S, rP = 32 * S, gap = 12 * S;  // anterior/parar/próxima com 52 px; tocar com 64
+    const float rS = 26 * S, rP = 33 * S, gap = 12 * S;  // anterior/próxima com 52 px; tocar com 66
     const float groupW = rS * 2 * 2 + rP * 2 + gap * 2;  // anterior · tocar/parar · próxima
     const float rightW = 4 * 64 * S + 3 * 6 * S;  // largura fixa da área dos blocos (o Play não anda)
 
@@ -2815,21 +2821,29 @@ void TesterApp::drawHeader() {
     {
         // TOCAR: círculo no tom dos botões, com o play (ou a pausa) só de contorno em verde-água; brilho suave tocando
         const ImVec2 c(cx, cy);
+        const ImVec4 pc = playing ? kGreen : kAccentSys;  // azul parado, verde tocando
         if (playing) {
             const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 3.0f);
             for (int i = 3; i >= 1; --i)
-                dl->AddCircleFilled(c, rP + float(i) * (2.0f + 1.5f * pulse) * S, col(kAccent, 0.03f + 0.015f * pulse), 48);
+                dl->AddCircleFilled(c, rP + float(i) * (2.0f + 1.5f * pulse) * S, col(pc, 0.04f + 0.02f * pulse), 48);
+        } else {
+            shadow(dl, c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP, S);
         }
         ImGui::SetCursorScreenPos(ImVec2(c.x - rP, c.y - rP));
         const bool pressed = ImGui::InvisibleButton("play", ImVec2(rP * 2, rP * 2));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
-        dl->AddCircleFilled(c, rP, col(ImGui::IsItemActive() ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), 48);
-        drawOutlineIcon(dl, IconPlay, c + ImVec2(2 * S, 0), 13 * S, col(lighten(kAccent, 0.1f * h)), 2 * S);
+        const ImVec4 fill = ImGui::IsItemActive() ? darken(pc, 0.15f) : lighten(pc, 0.12f * h);
+        dl->AddCircleFilled(c, rP, col(fill), 48);
+        // play cheio: branco sobre o azul, quase preto sobre o verde (contraste)
+        const ImVec4 glyph = playing ? kDarkText : kWhiteText;
+        const float tr = 13 * S;
+        const ImVec2 tc0 = c + ImVec2(3 * S, 0);
+        dl->AddTriangleFilled(ImVec2(tc0.x - tr * 0.75f, tc0.y - tr), ImVec2(tc0.x - tr * 0.75f, tc0.y + tr), ImVec2(tc0.x + tr, tc0.y), col(glyph));
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
         if (playing) {  // tocando: borda verde-água pulsando (~1 s, sem sumir)
             const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 2.0f * 3.14159265f);
-            dl->AddCircle(c, rP - 1.5f * S, col(kAccent, 0.45f + 0.55f * pulse), 48, 2.5f * S);
+            dl->AddCircle(c, rP + 3.0f * S, col(kGreen, 0.45f + 0.55f * pulse), 48, 2.5f * S);
         }
         if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
         if (pressed && engine_) playing ? engine_->pause() : engine_->play();
@@ -3041,7 +3055,7 @@ void TesterApp::drawHeader() {
         const ImVec2 ctr = (p + q) * 0.5f;
         const ImVec2 bl(ctr.x - hw, ctr.y + hh), br(ctr.x + hw, ctr.y + hh);
         const ImVec2 top = goingIn ? ImVec2(ctr.x + hw, ctr.y - hh) : ImVec2(ctr.x - hw, ctr.y - hh);
-        const ImVec4 ink = silent ? kInk : alpha(fade != 0 ? lighten(kAmber, 0.2f) : mix(lighten(kMuted, 0.35f), kText, h), blink);
+        const ImVec4 ink = silent ? kDarkText : alpha(fade != 0 ? lighten(kAmber, 0.2f) : mix(lighten(kMuted, 0.35f), kText, h), blink);
         if (fade != 0) {  // enche de baixo para cima conforme o volume da música
             const float fillY = bl.y - level * (bl.y - top.y);
             dl->PushClipRect(ImVec2(p.x, fillY), q, true);
@@ -3068,7 +3082,7 @@ void TesterApp::drawFooter() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos() + ImVec2(4 * S, 6 * S);
     const float h = ImGui::GetTextLineHeight();
-    const ImVec4 dot = deviceLost_ ? kAmber : deviceOpen_ ? kAccent : kRed;
+    const ImVec4 dot = deviceLost_ ? kAmber : deviceOpen_ ? kGreen : kRed;
     dl->AddCircleFilled(ImVec2(p.x + 4 * S, p.y + h / 2), 6 * S, col(dot, 0.18f));
     dl->AddCircleFilled(ImVec2(p.x + 4 * S, p.y + h / 2), 3.5f * S, col(dot));
     ImGui::SetCursorScreenPos(ImVec2(p.x + 16 * S, p.y));
@@ -3224,12 +3238,13 @@ void TesterApp::drawSongStrip() {
         const float dim = done ? 0.45f : 1.0f;
 
         // cartão chapado (#1B2129, hover #222A33), sem borda; a atual com contorno verde-água
-        dl->AddRectFilled(q, qb, col(mix(kBtn, kBtnHover, h)), 8 * S);
+        shadow(dl, q, qb, 12 * S, S, 0.8f);
+        dl->AddRectFilled(q, qb, col(mix(kBtn, kBtnHover, h)), 12 * S);
         if (i == cur) {
-            dl->AddRectFilled(q, qb, col(kAccent, 0.06f), 8 * S);
-            dl->AddRect(q + ImVec2(1 * S, 1 * S), qb - ImVec2(1 * S, 1 * S), col(kAccent), 7 * S, 0, 2 * S);
+            dl->AddRectFilled(q, qb, col(kAccentSys, 0.12f), 12 * S);
+            dl->AddRect(q + ImVec2(1 * S, 1 * S), qb - ImVec2(1 * S, 1 * S), col(kAccent), 11 * S, 0, 2 * S);
         } else if (i == selected_) {
-            dl->AddRect(q + ImVec2(1 * S, 1 * S), qb - ImVec2(1 * S, 1 * S), col(1, 1, 1, 0.35f), 7 * S, 0, 1.5f * S);
+            dl->AddRect(q + ImVec2(1 * S, 1 * S), qb - ImVec2(1 * S, 1 * S), col(1, 1, 1, 0.35f), 11 * S, 0, 1.5f * S);
         }
         // "capa": quadradinho com degradê gerado pelo nome e as iniciais
         const float cs = cardH - 16 * S;
@@ -3260,7 +3275,7 @@ void TesterApp::drawSongStrip() {
         else if (e.temp)  // aberta da Biblioteca só para ouvir/editar
             chip(dl, ImVec2(cx, chy), "fora da setlist", alpha(kAmber, 0.16f), kAmber, &w);
         else if (i == cur)  // música atual: "tocando" (verde-água) ou "pronta" no lugar da duração
-            chip(dl, ImVec2(cx, chy), playing ? "tocando" : "pronta", playing ? kAccent : ImVec4(1, 1, 1, 0.85f), kDarkText, &w);
+            chip(dl, ImVec2(cx, chy), playing ? "tocando" : "pronta", playing ? kGreen : ImVec4(1, 1, 1, 0.85f), kDarkText, &w);
         else
             chip(dl, ImVec2(cx, chy), fmtTime(double(s.lengthFrames) / s.sampleRate).c_str(), chipBg, chipFg, &w);
 
@@ -4870,7 +4885,7 @@ void TesterApp::drawGuards() {
 
     if (askUnsaved_ && !ImGui::IsPopupOpen("##naosalvo")) ImGui::OpenPopup("##naosalvo");
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("##naosalvo", nullptr, mf)) {
+    if (beginModal("##naosalvo", nullptr, mf)) {
         Entry* ee = editValid ? &songs_[size_t(editSong_)] : nullptr;
         ImGui::PushFont(F(uiFonts().title));
         ImGui::TextUnformatted("Salvar o arranjo antes?");
@@ -4911,7 +4926,7 @@ void TesterApp::drawGuards() {
     // Aviso: a última execução fechou sozinha
     if (!crashNotice_.empty() && !askUnsaved_ && !ImGui::IsPopupOpen("##falha")) ImGui::OpenPopup("##falha");
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("##falha", nullptr, mf)) {
+    if (beginModal("##falha", nullptr, mf)) {
         ImGui::PushFont(F(uiFonts().title));
         ImGui::TextUnformatted("O Palco fechou inesperadamente");
         ImGui::PopFont();
@@ -4929,7 +4944,7 @@ void TesterApp::drawGuards() {
     const bool canAsk = !askUnsaved_ && !(editArr_ && editDirty_) && !(engine_ && engine_->isPlaying());
     if (canAsk && !recoverQueue_.empty() && !ImGui::IsPopupOpen("##recuperar")) ImGui::OpenPopup("##recuperar");
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("##recuperar", nullptr, mf)) {
+    if (beginModal("##recuperar", nullptr, mf)) {
         int idx = -1;
         if (!recoverQueue_.empty())
             for (int i = 0; i < int(songs_.size()); ++i)
@@ -5755,7 +5770,7 @@ void TesterApp::drawClickProjectUi() {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * S, 18 * S));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
-    if (ImGui::BeginPopupModal("##clickdel", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+    if (beginModal("##clickdel", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
         const int i = clickDeleteIdx_;
         const bool ok = i >= 0 && i < int(songs_.size()) && songs_[size_t(i)].isClick;
         ImGui::PushFont(F(uiFonts().title));
@@ -6746,7 +6761,7 @@ void TesterApp::drawSetlistFiles() {
     if (slNameMode_ && !ImGui::IsPopupOpen("##slnome")) ImGui::OpenPopup("##slnome");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
-    if (ImGui::BeginPopupModal("##slnome", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+    if (beginModal("##slnome", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
         ImGui::PushFont(F(uiFonts().title));
         ImGui::TextUnformatted(slNameMode_ == 1 ? "Nova setlist" : slNameMode_ == 2 ? "Renomear setlist" : "Salvar setlist como");
         ImGui::PopFont();
@@ -6790,7 +6805,7 @@ void TesterApp::drawSetlistFiles() {
     // excluir (com confirmação; o arquivo vira ".removido")
     if (slDeleteAsk_ && !ImGui::IsPopupOpen("##slexcluir")) ImGui::OpenPopup("##slexcluir");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("##slexcluir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+    if (beginModal("##slexcluir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
         ImGui::PushFont(F(uiFonts().title));
         ImGui::Text("Excluir a setlist \"%s\"?", setlistName_.c_str());
         ImGui::PopFont();
@@ -7403,7 +7418,7 @@ void TesterApp::drawCatalog() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x - 80 * S, 1000 * S), std::min(vp->WorkSize.y - 80 * S, 660 * S)));
-    if (!ImGui::BeginPopupModal("##catalogo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize)) return;
+    if (!beginModal("##catalogo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize)) return;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::PushFont(F(uiFonts().title));
     ImGui::TextUnformatted(catOther_ ? "Outro dispositivo" : "Adicionar interface ou mesa");
@@ -7491,8 +7506,8 @@ void TesterApp::drawCatalog() {
         else std::snprintf(info, sizeof info, "Interface · %d saídas", e.profile.channels);
         dl->AddText(ImVec2(p0.x + 10 * S, p0.y + 106 * S), col(lighten(kMuted, 0.1f)), info);
         if (conn) {
-            dl->AddCircleFilled(ImVec2(p0.x + 14 * S, p0.y + 132 * S), 3.5f * S, col(kAccent));
-            dl->AddText(ImVec2(p0.x + 22 * S, p0.y + 125 * S), col(kAccent), "conectada");
+            dl->AddCircleFilled(ImVec2(p0.x + 14 * S, p0.y + 132 * S), 3.5f * S, col(kGreen));
+            dl->AddText(ImVec2(p0.x + 22 * S, p0.y + 125 * S), col(kGreen), "conectada");
         } else if (e.verified) {
             dl->AddText(ImVec2(p0.x + 10 * S, p0.y + 125 * S), col(kMuted), "mapa medido");
         }
@@ -7548,7 +7563,7 @@ void TesterApp::drawOutputsBox() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(760 * S, 0));
-    if (!ImGui::BeginPopupModal("##saidasbox", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!beginModal("##saidasbox", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) return;
     palco::InterfaceProfile& p = boxProf_ == -2 ? combo_ : profiles_[size_t(boxProf_)];
     const auto outs = palco::physicalOutputs(p);
     if (boxAssign_.size() != outs.size()) boxAssign_.resize(outs.size(), 0);
@@ -8057,7 +8072,7 @@ void TesterApp::drawInterfaces() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * S, 18 * S));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * S);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
-    if (ImGui::BeginPopupModal("##removerperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+    if (beginModal("##removerperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
         const bool valid = removeAsk_ >= 0 && removeAsk_ < int(profiles_.size());
         ImGui::PushFont(F(uiFonts().title));
         ImGui::TextUnformatted("Remover da lista?");
@@ -8126,7 +8141,7 @@ void TesterApp::drawInterfaces() {
     if (!devAdvanced_) return;
     ImGui::Dummy(ImVec2(0, 4 * S));
     ImGui::PushFont(F(uiFonts().label));
-    ImGui::TextColored(deviceOpen_ ? kAccent : kRed, "%s", audioStatus_.c_str());
+    ImGui::TextColored(deviceOpen_ ? kGreen : kRed, "%s", audioStatus_.c_str());
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, 4 * S));
     {
@@ -8205,7 +8220,7 @@ void TesterApp::drawRouting() {
         ImGui::SameLine(0, 10 * S);
         const ImVec2 dp = ImGui::GetCursorScreenPos();
         const float h = ImGui::GetTextLineHeight();
-        dl->AddCircleFilled(ImVec2(dp.x + 5 * S, dp.y + h / 2), 4.5f * S, col(deviceLost_ ? kAmber : deviceOpen_ ? kAccent : kRed));
+        dl->AddCircleFilled(ImVec2(dp.x + 5 * S, dp.y + h / 2), 4.5f * S, col(deviceLost_ ? kAmber : deviceOpen_ ? kGreen : kRed));
         ImGui::Dummy(ImVec2(16 * S, h));
         ImGui::SameLine(0, 14 * S);
         const ImVec2 qp = ImGui::GetCursorScreenPos();
@@ -8751,7 +8766,7 @@ void TesterApp::drawRouteWizard() {
     if (openRouteWizard_ && !ImGui::IsPopupOpen("##rotasperfil")) ImGui::OpenPopup("##rotasperfil");
     openRouteWizard_ = false;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal("##rotasperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    if (!beginModal("##rotasperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
     ImGui::PushFont(F(uiFonts().title));
     ImGui::TextUnformatted("Para onde vai cada parte?");
     ImGui::PopFont();
@@ -8844,7 +8859,7 @@ void TesterApp::drawMakeProfile() {
     if (openMkProf_ && !ImGui::IsPopupOpen("##criarperfil")) ImGui::OpenPopup("##criarperfil");
     openMkProf_ = false;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal("##criarperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    if (!beginModal("##criarperfil", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
     auto close = [&] {
         mkProf_ = false;
         ImGui::CloseCurrentPopup();
@@ -9159,7 +9174,7 @@ void TesterApp::drawLinkAsk() {
     const float S = ui();
     if (!ImGui::IsPopupOpen("##vincular")) ImGui::OpenPopup("##vincular");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal("##vincular", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    if (!beginModal("##vincular", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
     const int pi = profileForDevice(idx);
     std::string nm = pi >= 0 ? profiles_[size_t(pi)].name : devices_[size_t(idx)].name;
     while (!nm.empty() && nm.back() == ' ') nm.pop_back();
@@ -9416,7 +9431,7 @@ void TesterApp::drawEditVs() {
         if (medDeleteAsk_ >= 0 && !ImGui::IsPopupOpen("##medexcluir")) ImGui::OpenPopup("##medexcluir");
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
-        if (ImGui::BeginPopupModal("##medexcluir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+        if (beginModal("##medexcluir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
             const bool ok = medDeleteAsk_ >= 0 && medDeleteAsk_ < int(medList_.size());
             ImGui::PushFont(F(uiFonts().title));
             ImGui::Text("Excluir o medley \"%s\"?", ok ? medList_[size_t(medDeleteAsk_)].name.c_str() : "");
@@ -9748,7 +9763,7 @@ void TesterApp::drawEditVs() {
     if (medRename_ >= 0 && !ImGui::IsPopupOpen("##medren")) ImGui::OpenPopup("##medren");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
-    if (ImGui::BeginPopupModal("##medren", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+    if (beginModal("##medren", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
         ImGui::TextUnformatted("Nome deste trecho no medley");
         const bool enter = textField("##medrencampo", "Nome", medRenameBuf_, sizeof medRenameBuf_, 320 * S, ImGuiInputTextFlags_EnterReturnsTrue);
         if (button("OK", BtnPrimary, ImVec2(110 * S, 34 * S)) || enter) {
