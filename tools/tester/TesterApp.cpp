@@ -2598,23 +2598,20 @@ void TesterApp::drawRail() {
     const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
     dl->AddLine(ImVec2(wp.x + W - 1, wp.y), ImVec2(wp.x + W - 1, wp.y + ws.y), col(kLine));
 
-    // marca: logo de 28 px ao lado do nome
+    // marca: só a logo (40 px), centralizada na largura da barra, com respiro em cima e embaixo
     {
-        const float lg = 28 * S;
-        const ImVec2 ns = textSize(uiFonts().mid, "Palco");
-        const float total = lg + 6 * S + ns.x;
-        const ImVec2 lp(std::floor(wp.x + (W - total) / 2), std::floor(wp.y + 30 * S));
+        const float lg = 40 * S;
+        const ImVec2 lp(std::floor(wp.x + (W - lg) / 2), std::floor(wp.y + 30 * S));
         if (logoTex_) {
-            dl->AddImageRounded(ImTextureID(logoTex_), lp, lp + ImVec2(lg, lg), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 7 * S);
+            dl->AddImageRounded(ImTextureID(logoTex_), lp, lp + ImVec2(lg, lg), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 10 * S);
         } else {  // sem a imagem: quadradinho azul com ondas
-            gradRectDiag(dl, lp, lp + ImVec2(lg, lg), lighten(kAccentSys, 0.15f), darken(kAccentSys, 0.30f), 7 * S);
+            gradRectDiag(dl, lp, lp + ImVec2(lg, lg), lighten(kAccentSys, 0.15f), darken(kAccentSys, 0.30f), 10 * S);
             for (int i = 0; i < 4; ++i) {
-                const float hh = (i == 1 || i == 2 ? 7.0f : 4.0f) * S;
-                const float x = lp.x + lg / 2 - 6.5f * S + float(i) * 4 * S;
-                dl->AddRectFilled(ImVec2(x, lp.y + lg / 2 - hh), ImVec2(x + 2 * S, lp.y + lg / 2 + hh), col(1, 1, 1, 0.9f), 1 * S);
+                const float hh = (i == 1 || i == 2 ? 10.0f : 6.0f) * S;
+                const float x = lp.x + lg / 2 - 9.5f * S + float(i) * 6 * S;
+                dl->AddRectFilled(ImVec2(x, lp.y + lg / 2 - hh), ImVec2(x + 3 * S, lp.y + lg / 2 + hh), col(1, 1, 1, 0.9f), 1.5f * S);
             }
         }
-        text(dl, uiFonts().mid, ImVec2(lp.x + lg + 6 * S, lp.y + (lg - ns.y) / 2 - 1 * S), kText, "Palco");
     }
 
     struct Item { const char* label; unsigned cp; int view; };
