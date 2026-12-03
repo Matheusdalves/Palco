@@ -88,7 +88,7 @@ void applyTheme(float scale) {
     ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
     s.WindowRounding = 10;
-    s.ChildRounding = 10;
+    s.ChildRounding = 0;  // v37: áreas retas, separadas por linhas finas
     s.FrameRounding = 8;
     s.PopupRounding = 10;
     s.GrabRounding = 8;  // pílula
@@ -121,7 +121,7 @@ void applyTheme(float scale) {
     c[ImGuiCol_Button] = kBtn;
     c[ImGuiCol_ButtonHovered] = kBtnHover;
     c[ImGuiCol_ButtonActive] = ImVec4(0.322f, 0.322f, 0.333f, 1);
-    c[ImGuiCol_Header] = kSurf;
+    c[ImGuiCol_Header] = kSegOn;
     c[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.06f);
     c[ImGuiCol_HeaderActive] = kBtnHover;
     c[ImGuiCol_CheckMark] = kAccent;
