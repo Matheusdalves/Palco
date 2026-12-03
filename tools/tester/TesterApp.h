@@ -201,6 +201,11 @@ private:
     double pendingAt_ = 0;
     int secMenu_ = -1;     // seção do menu/renomear
     char secName_[128] = {};
+    // Acertar a grade (BPM, compasso, início) de uma música importada
+    std::string gridSrc_;
+    double gridBpm_ = 0, gridOffset_ = 0;
+    int gridBeats_ = 4;
+    void applyGrid(Entry& e, double bpm, int beats, double offsetSec);
     bool openRename_ = false;
     int dragBorder_ = -1;  // borda sendo arrastada
     bool sectionsDirty_ = false;
