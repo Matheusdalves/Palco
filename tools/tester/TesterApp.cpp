@@ -1378,6 +1378,26 @@ void gradCircle(ImDrawList* dl, ImVec2 c, float r, const ImVec4& top, const ImVe
     shade(dl, v0, ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), top, bottom);
 }
 
+// v37: anel com degradê ciano -> violeta (pontos especiais: Play tocando).
+void gradRing(ImDrawList* dl, ImVec2 c, float r, float th, const ImVec4& c0, const ImVec4& c1) {
+    const int n = 64;
+    for (int i = 0; i < n; ++i) {
+        const float a0 = -1.5708f + 6.2832f * float(i) / n, a1 = -1.5708f + 6.2832f * float(i + 1) / n;
+        const float u = 0.5f - 0.5f * std::cos(6.2832f * (float(i) + 0.5f) / n);
+        dl->PathArcTo(c, r, a0, a1 + 0.02f, 3);
+        dl->PathStroke(ImGui::ColorConvertFloat4ToU32(ImVec4(c0.x + (c1.x - c0.x) * u, c0.y + (c1.y - c0.y) * u, c0.z + (c1.z - c0.z) * u, 1)), 0, th);
+    }
+}
+
+// v37: linha de 1 px que separa áreas, no meio do espaço acima da janela atual.
+void areaLineAbove(float x0, float x1) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float y = std::floor(ImGui::GetWindowPos().y - ImGui::GetStyle().ItemSpacing.y * 0.5f) + 0.5f;
+    dl->PushClipRectFullScreen();
+    dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), ImGui::ColorConvertFloat4ToU32(palco_theme::kLine), 1.0f);
+    dl->PopClipRect();
+}
+
 void softShadow(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, float strength = 1) {
     const float S = ui();
     for (int i = 1; i <= 4; ++i) {
@@ -1605,8 +1625,7 @@ bool roundButton(const char* id, ImVec2 c, float r, unsigned cp, int fb, bool ac
     const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
     const float h = anim(ImGui::GetItemID(), hovered);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled(c, r, col(held ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), 48);
-    dl->AddCircle(c, r, col(kLine), 48, 1.0f * ui());
+    if (h > 0.01f || held) dl->AddCircleFilled(c, r - 2 * ui(), col(1, 1, 1, held ? 0.10f : 0.06f * h), 48);
     const ImVec4 fg = active ? lighten(ac, 0.15f * h) : mix(lighten(kMuted, 0.4f), kText, h);
     if (outline) drawOutlineIcon(dl, fb, c, r * 0.36f, col(fg), 2 * ui());
     else icon(dl, cp, fb, c, fg, big);
@@ -2232,7 +2251,7 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
     ImGui::PushID(id);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    dl->AddRectFilled(p0, p0 + ImVec2(w, h), col(1, 1, 1, 0.022f), 6 * S);
+    dl->AddLine(ImVec2(p0.x + w + 1.5f * S, p0.y + 24 * S), ImVec2(p0.x + w + 1.5f * S, p0.y + h - 30 * S), col(kLine), 1.0f);  // v37: linha entre canais
 
     float y = p0.y + 2 * S;
     if (mute || solo) {
@@ -2331,6 +2350,7 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
     }
     if (valHov) ImGui::SetTooltip("%s\n%s dB  ·  clique duplo: 0 dB", name.c_str(), val);
     const ImVec2 vs = textSize(lf, val);
+    dl->AddRectFilled(ImVec2(p0.x + 4 * S, vy - 1 * S), ImVec2(p0.x + w - 4 * S, vy + 13 * S), col(kLcd), 3 * S);  // valor numa caixinha embutida
     text(dl, lf, ImVec2(std::floor(p0.x + (w - vs.x) / 2), vy + (14 * S - vs.y) / 2 - 1 * S), *db > 0.05f ? kAmber : valHov ? kText : kMuted, val);
     std::string nm = name;
     if (textSize(lf, nm.c_str()).x > w - 4 * S) {
@@ -2534,17 +2554,18 @@ void TesterApp::draw() {
     ImGui::SameLine(0, 0);
 
     // Coluna principal
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 14 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("main", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
-    drawHeader();
-    ImGui::Dummy(ImVec2(0, 2 * S));
-    const float footerH = 26 * S;
+    drawHeader();  // v37: barra de controle de ponta a ponta
+    const float footerH = 30 * S;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 2 * S));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("view", ImVec2(0, -footerH), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("view", ImVec2(0, -footerH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
     switch (view_) {
         case 0: drawLive(); break;
         case 1: drawSetlistView(); break;
@@ -2576,7 +2597,17 @@ void TesterApp::draw() {
             break;
     }
     ImGui::EndChild();
-    drawFooter();
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * S, 0));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kRail);
+        ImGui::BeginChild("foot", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        const ImVec2 fp = ImGui::GetWindowPos();
+        ImGui::GetWindowDrawList()->AddLine(fp, fp + ImVec2(ImGui::GetWindowWidth(), 0), col(kLine), 1.0f);
+        drawFooter();
+        ImGui::EndChild();
+    }
     ImGui::EndChild();
     drawGuards();
     ImGui::End();
@@ -2591,7 +2622,7 @@ void TesterApp::draw() {
 
 void TesterApp::drawRail() {
     const float S = ui();
-    const float W = 84 * S;
+    const float W = 78 * S;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, kRail);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0);
     ImGui::BeginChild("rail", ImVec2(W, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
@@ -2623,7 +2654,7 @@ void TesterApp::drawRail() {
     float y = wp.y + 104 * S;
     for (int k = 0; k < 8; ++k) {
         const int i = items[k].view;
-        const ImVec2 a(wp.x + 8 * S, y), b(wp.x + W - 8 * S, y + 62 * S);
+        const ImVec2 a(wp.x + 7 * S, y), b(wp.x + W - 7 * S, y + 62 * S);
         ImGui::SetCursorScreenPos(a);
         char id[16];
         std::snprintf(id, sizeof id, "nav%d", i);
@@ -2631,7 +2662,7 @@ void TesterApp::drawRail() {
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered || view_ == i);
         // item ativo: fundo arredondado em azul translúcido (estilo barra lateral do macOS)
-        if (view_ == i) dl->AddRectFilled(a, b, col(kSurf), 10 * S);
+        if (view_ == i) dl->AddRectFilled(a, b, col(kSegOn), 8 * S);
         else if (h > 0.01f) dl->AddRectFilled(a, b, col(1, 1, 1, 0.04f * h), 10 * S);
         focusRing(a + ImVec2(3 * S, 3 * S), b - ImVec2(3 * S, 3 * S), 8 * S);
         const ImVec4 fc = view_ == i ? kText : mix(kMuted, kText, h);
@@ -2644,14 +2675,22 @@ void TesterApp::drawRail() {
 
 void TesterApp::drawHeader() {
     const float S = ui();
-    const float H = 76 * S;
+    const float H = 80 * S;
     const int cur = engine_ ? engine_->currentSong() : -1;
     const palco::Song* s = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master.get() : nullptr;
     const bool playing = engine_ && engine_->isPlaying();
 
-    ImGui::BeginChild("hdr", ImVec2(0, H), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("hdr", ImVec2(0, H), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleColor();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+    // v37: barra de controle com degradê vertical sutil, linha de luz no topo e linha fina embaixo
+    gradRect(dl, wp, wp + ws, lighten(kBar, 0.03f), darken(kBar, 0.03f), 0);
+    dl->AddLine(wp + ImVec2(0, 0.5f), ImVec2(wp.x + ws.x, wp.y + 0.5f), col(1, 1, 1, 0.05f), 1.0f);
+    dl->AddLine(ImVec2(wp.x, wp.y + ws.y - 0.5f), ImVec2(wp.x + ws.x, wp.y + ws.y - 0.5f), col(kLine), 1.0f);
+    dl->ChannelsSplit(2);  // o display (atrás) é desenhado depois de medir o conteúdo
+    dl->ChannelsSetCurrent(1);
     const float cy = wp.y + ws.y / 2;
     float x = wp.x + 22 * S;
 
@@ -2660,7 +2699,7 @@ void TesterApp::drawHeader() {
     std::snprintf(big, sizeof big, "%s", s ? "" : "--");
     if (s) std::snprintf(big, sizeof big, "%g", s->bpm);
     const ImVec2 bs = textSize(uiFonts().big, big);
-    text(dl, uiFonts().big, ImVec2(x, cy - bs.y / 2 - 9 * S), kText, big);
+    text(dl, uiFonts().big, ImVec2(x, cy - bs.y / 2 - 9 * S), kLcdText, big);
     std::snprintf(sub, sizeof sub, "BPM  ·  %d/4", s ? s->beatsPerBar : 4);
     text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + bs.y / 2 - 8 * S), kMuted, sub);
     x += 64 * S + 22 * S;  // largura fixa: o conteúdo nunca empurra o resto
@@ -2668,7 +2707,7 @@ void TesterApp::drawHeader() {
     x += 22 * S;
 
     // Tempo
-    ImVec4 tc = kText;
+    ImVec4 tc = kLcdText;
     if (s) {
         const double pos = double(engine_->positionFrames());
         const double bar = (pos - double(s->gridOffset)) / s->framesPerBar();
@@ -2722,7 +2761,7 @@ void TesterApp::drawHeader() {
         dl->AddRectFilled(ImVec2(x, topY + nameH / 2 - 4 * S), ImVec2(x + 10 * S, topY + nameH / 2 + 6 * S), col(sc), 2.5f * S);
         // nome numa linha, com "…" se não couber (o nome inteiro fica na dica)
         const std::string nmShown = ellipsize(sf, nm, blocksMax - 18 * S);
-        text(dl, sf, ImVec2(x + 18 * S, topY), kText, nmShown.c_str());
+        text(dl, sf, ImVec2(x + 18 * S, topY), kLcdText, nmShown.c_str());
         const float usedW = blocksMax;
         const float by = cy + 10 * S;
         if (sec && fpb > 0) {
@@ -2812,11 +2851,27 @@ void TesterApp::drawHeader() {
                               nextName.c_str());
     }
 
-    // Transporte (centralizado quando couber)
+    // Display LCD embutido atrás de BPM, tempo, seção e "a seguir"
+    {
+        dl->ChannelsSetCurrent(0);
+        const ImVec2 la(wp.x + 10 * S, wp.y + 8 * S), lb(leftEnd - 4 * S, wp.y + ws.y - 8 * S);
+        dl->AddRectFilled(la, lb, col(kLcd), 8 * S);
+        gradRect(dl, la, ImVec2(lb.x, la.y + 10 * S), ImVec4(0, 0, 0, 0.35f), ImVec4(0, 0, 0, 0), 8 * S, ImDrawFlags_RoundCornersTop);
+        dl->AddRect(la, lb, col(0, 0, 0, 0.6f), 8 * S, 0, 1.0f * S);
+        dl->AddLine(ImVec2(la.x + 8 * S, lb.y + 0.5f), ImVec2(lb.x - 8 * S, lb.y + 0.5f), col(1, 1, 1, 0.05f), 1.0f);
+        dl->ChannelsSetCurrent(1);
+    }
+    // Transporte (centralizado quando couber): grupo segmentado anterior · tocar · próxima
     float gx = std::max(leftEnd, wp.x + (ws.x - groupW) / 2);
     if (gx + groupW + 24 * S + rightW > wp.x + ws.x - 20 * S) gx = std::max(leftEnd, wp.x + ws.x - 20 * S - rightW - 24 * S - groupW);
+    {
+        const ImVec2 ga(gx - 6 * S, cy - rS - 4 * S), gb(gx + groupW + 6 * S, cy + rS + 4 * S);
+        gradRect(dl, ga, gb, lighten(kBtn, 0.04f), darken(kBtn, 0.04f), (gb.y - ga.y) / 2);
+        dl->AddRect(ga, gb, col(0, 0, 0, 0.45f), (gb.y - ga.y) / 2, 0, 1.0f * S);
+        dl->AddLine(ImVec2(ga.x + 20 * S, ga.y + 1.5f * S), ImVec2(gb.x - 20 * S, ga.y + 1.5f * S), col(1, 1, 1, 0.06f), 1.0f);
+    }
     float cx = gx + rS;
-    if (roundButton("prev", ImVec2(cx, cy), rS, kIcoPrev, IconPrev, true, kOrangeSoft, "Música anterior", false, true) && engine_) engine_->previousSong();
+    if (roundButton("prev", ImVec2(cx, cy), rS, kIcoPrev, IconPrev, false, kAccent, "Música anterior", false, true) && engine_) engine_->previousSong();
     cx += rS + gap + rP;
     {
         // TOCAR (v36): círculo escuro igual aos outros, com o play verde em traço; tocando, play cheio + borda verde
@@ -2825,19 +2880,21 @@ void TesterApp::drawHeader() {
         const bool pressed = ImGui::InvisibleButton("play", ImVec2(rP * 2, rP * 2));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
-        dl->AddCircleFilled(c, rP, col(ImGui::IsItemActive() ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), 48);
-        dl->AddCircle(c, rP, col(playing ? kGreen : kLine), 48, 1.0f * S);
+        dl->AddCircleFilled(c, rP + 3 * S, col(kBar), 48);  // recorte no grupo
+        gradCircle(dl, c, rP, lighten(kBtnHover, 0.06f + 0.04f * h), darken(kBtnHover, 0.10f));
+        dl->AddCircle(c, rP, col(0, 0, 0, 0.5f), 48, 1.0f * S);
+        if (playing) gradRing(dl, c, rP + 2.5f * S, 2.0f * S, kCyan, kViolet);
         const float tr = 13 * S;
         const ImVec2 tc0 = c + ImVec2(3 * S, 0);
         const ImVec2 t0(tc0.x - tr * 0.75f, tc0.y - tr), t1(tc0.x - tr * 0.75f, tc0.y + tr), t2(tc0.x + tr, tc0.y);
         if (playing) dl->AddTriangleFilled(t0, t1, t2, col(kGreen));
-        else dl->AddTriangle(t0, t1, t2, col(lighten(kGreen, 0.15f * h)), 2.2f * S);
+        else dl->AddTriangle(t0, t1, t2, col(mix(lighten(kMuted, 0.4f), kText, h)), 2.2f * S);
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
         if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
         if (pressed && engine_) playing ? engine_->pause() : engine_->play();
     }
     cx += rP + gap + rS;
-    if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, true, kOrangeSoft, "Próxima música", false, true) && engine_) engine_->nextSong();
+    if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
 
     // Controles da música: blocos de 64×52 (raio 10, 6 px entre eles) com ícone de 24 px,
     // alinhados à direita numa linha, no meio da altura do topo. O nome e o estado ficam na dica.
@@ -2846,7 +2903,13 @@ void TesterApp::drawHeader() {
     const float by = std::floor(cy - bh / 2);
     // fundo do bloco: #202630 -> #191E26 com borda #2B333E; ligado, mistura a cor do controle
     auto blockBg = [&](ImVec2 p, ImVec2 q, float h, bool held, bool on, const ImVec4& ac) {
-        surface(dl, p, q, 6 * S, h, held, on, ac);  // chapado; ligado = cor a 12% + contorno interno de 2 px
+        (void)ac;
+        gradRect(dl, p, q, lighten(mix(kBtn, kBtnHover, h), held ? 0.0f : 0.04f), darken(mix(kBtn, kBtnHover, h), 0.04f), 8 * S);
+        dl->AddRect(p, q, col(0, 0, 0, 0.45f), 8 * S, 0, 1.0f * S);
+        dl->AddLine(ImVec2(p.x + 8 * S, p.y + 1.5f * S), ImVec2(q.x - 8 * S, p.y + 1.5f * S), col(1, 1, 1, 0.06f), 1.0f);
+        const ImVec2 led(q.x - 9 * S, p.y + 9 * S);  // LED: acende em azul quando ligado
+        if (on) dl->AddCircleFilled(led, 5 * S, col(kAccent, 0.25f), 16);
+        dl->AddCircleFilled(led, 2.5f * S, on ? col(kAccent) : col(1, 1, 1, 0.12f), 12);
     };
     auto iconBtn = [&](const char* id, unsigned cp, int fb, bool on, const ImVec4& ac, const char* tip, const char* sub = nullptr) {
         const ImVec2 p(rx, by), q(rx + bw, by + bh);
@@ -2880,7 +2943,7 @@ void TesterApp::drawHeader() {
                 dl->AddRectFilled(ImVec2(p.x + 6 * S, q.y - 4 * S), ImVec2(p.x + 6 * S + (bw - 12 * S) * holdT, q.y - 2 * S), col(kAccent), 1 * S);
         }
         focusRing(p, q, 6 * S);
-        const ImVec4 ic = on ? ac : mix(lighten(kMuted, 0.35f), kText, h);
+        const ImVec4 ic = on ? kText : mix(lighten(kMuted, 0.35f), kText, h);
         if (isPad || isClick) {
             // PAD / CLICK em texto (semibold 13 px, letras um pouco espaçadas) e o tom/BPM pequeno embaixo
             ImFont* lf = uiFonts().label;
@@ -2890,13 +2953,13 @@ void TesterApp::drawHeader() {
             for (const char* k = word; *k; ++k) tw += textSize(lf, std::string(1, *k).c_str()).x + (k[1] ? sp : 0);
             float tx = std::floor((p.x + q.x - tw) / 2);
             const float ty = p.y + (sub ? 12 * S : (bh - FS(lf)) / 2 - 1 * S);
-            const ImVec4 tc = on ? ac : mix(kMuted, kText, h);
+            const ImVec4 tc = on ? kText : mix(kMuted, kText, h);
             for (const char* k = word; *k; ++k) {
                 const std::string ch(1, *k);
                 text(dl, lf, ImVec2(tx, ty), tc, ch.c_str());
                 tx += textSize(lf, ch.c_str()).x + sp;
             }
-            if (sub) textCentered(dl, uiFonts().tinyBold ? uiFonts().tinyBold : lf, ImVec2((p.x + q.x) / 2, q.y - 12 * S), on ? alpha(ac, 0.8f) : kMuted, sub);
+            if (sub) textCentered(dl, uiFonts().tinyBold ? uiFonts().tinyBold : lf, ImVec2((p.x + q.x) / 2, q.y - 12 * S), on ? lighten(kMuted, 0.3f) : kMuted, sub);
         } else if (cp == 0) {
             drawOutlineIcon(dl, fb, (p + q) * 0.5f, 10 * S, col(ic), 2 * S);
         } else {
@@ -3033,9 +3096,9 @@ void TesterApp::drawHeader() {
         const float h = anim(ImGui::GetItemID(), hovered);
         const float blink = fade != 0 ? 0.75f + 0.25f * std::sin(float(ImGui::GetTime()) * 2.0f * 3.14159265f * 2.0f) : 1.0f;
         if (silent) {
-            blockBg(p, q, h, ImGui::IsItemActive(), true, kYellow);
+            blockBg(p, q, h, ImGui::IsItemActive(), true, kAccent);
         } else {
-            blockBg(p, q, h, ImGui::IsItemActive(), fade != 0, kYellow);
+            blockBg(p, q, h, ImGui::IsItemActive(), fade != 0, kAccent);
         }
         focusRing(p, q, 6 * S);
         // triângulo de 24 px: fade out = canto alto à esquerda descendo até a direita; fade in = espelhado
@@ -3043,7 +3106,7 @@ void TesterApp::drawHeader() {
         const ImVec2 ctr = (p + q) * 0.5f;
         const ImVec2 bl(ctr.x - hw, ctr.y + hh), br(ctr.x + hw, ctr.y + hh);
         const ImVec2 top = goingIn ? ImVec2(ctr.x + hw, ctr.y - hh) : ImVec2(ctr.x - hw, ctr.y - hh);
-        const ImVec4 ink = alpha(lighten(kYellow, 0.15f * h), blink);
+        const ImVec4 ink = alpha(silent || fade != 0 ? kAccent : mix(lighten(kMuted, 0.35f), kText, h), blink);
         if (fade != 0) {  // enche de baixo para cima conforme o volume da música
             const float fillY = bl.y - level * (bl.y - top.y);
             dl->PushClipRect(ImVec2(p.x, fillY), q, true);
@@ -3062,6 +3125,7 @@ void TesterApp::drawHeader() {
             else engine_->fadeOut(4.0);
         }
     }
+    dl->ChannelsMerge();
     ImGui::EndChild();
 }
 
@@ -3170,7 +3234,8 @@ void TesterApp::drawLive() {
         return;
     }
     Entry& e = songs_[size_t(cur)];
-    ImGui::BeginChild("timeline", ImVec2(0, 186 * S), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild("timeline", ImVec2(0, 186 * S), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    areaLineAbove(ImGui::GetWindowPos().x - 16 * S, ImGui::GetWindowPos().x + ImGui::GetWindowWidth() + 16 * S);
     drawTimeline(e);
     ImGui::EndChild();
     if (editingThis(e)) drawArrangementEditor(e);  // editor de arranjo no lugar do mixer
@@ -3189,7 +3254,7 @@ void TesterApp::drawSongStrip() {
     const bool overflow = contentW > ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().WindowPadding.x;
     const float stripH = cardH + headH + 2 * ImGui::GetStyle().WindowPadding.y + 2 * S +
                          (overflow ? ImGui::GetStyle().ScrollbarSize + 4 * S : 0);
-    ImGui::BeginChild("strip", ImVec2(0, stripH), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::BeginChild("strip", ImVec2(0, stripH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const int cur = engine_ ? engine_->currentSong() : -1;
     const bool playing = engine_ && engine_->isPlaying();
@@ -3226,21 +3291,21 @@ void TesterApp::drawSongStrip() {
         const float dim = done ? 0.45f : 1.0f;
 
         // cartão chapado (#1B2129, hover #222A33), sem borda; a atual com contorno verde-água
-        shadow(dl, q, qb, 12 * S, S, 0.8f);
-        dl->AddRectFilled(q, qb, col(mix(kBtn, kBtnHover, h)), 12 * S);
-        // v36: atual = borda clara de 1 px (verde fina tocando); selecionada = borda cinza clara
-        if (i == cur) dl->AddRect(q, qb, col(playing ? kGreen : kAccent), 12 * S, 0, 1.0f * S);
-        else if (i == selected_) dl->AddRect(q, qb, col(kMuted, 0.8f), 12 * S, 0, 1.0f * S);
-        else dl->AddRect(q, qb, col(kLine), 12 * S, 0, 1.0f * S);
+        // v37: atual/selecionada = fundo um pouco mais claro; tocando = barra verde de 3 px à esquerda
+        const bool lit = i == cur || i == selected_;
+        dl->AddRectFilled(q, qb, col(mix(lit ? kBtnHover : kBtn, lighten(kBtnHover, 0.04f), h)), 6 * S);
+        if (i == cur) dl->AddRect(q, qb, col(1, 1, 1, 0.10f), 6 * S, 0, 1.0f * S);
+        if (i == cur && playing) dl->AddRectFilled(q, ImVec2(q.x + 3 * S, qb.y), col(kGreen), 6 * S, ImDrawFlags_RoundCornersLeft);
         // "capa": quadradinho com degradê gerado pelo nome e as iniciais
         const float cs = cardH - 16 * S;
         const ImVec2 ca(q.x + 8 * S, q.y + 8 * S), cb(ca.x + cs, ca.y + cs);
-        dl->AddRectFilled(ca, cb, col(c, dim), 6 * S);
+        (void)c;
+        dl->AddLine(ImVec2(cb.x + 4 * S, ca.y + 4 * S), ImVec2(cb.x + 4 * S, cb.y - 4 * S), col(kLine), 1.0f);
         if (e.isClick) {
-            drawMetronome(dl, (ca + cb) * 0.5f, cs * 0.5f, col(kMuted, dim), 2.0f * S);
+            drawMetronome(dl, (ca + cb) * 0.5f, cs * 0.4f, col(kMuted, dim), 1.6f * S);
         } else {
-            const std::string ini = initials(s.title);
-            textCentered(dl, uiFonts().title, (ca + cb) * 0.5f, alpha(kMuted, dim), ini.c_str());
+            const std::string ini = std::to_string(i + 1);  // número da música na setlist
+            textCentered(dl, uiFonts().title, (ca + cb) * 0.5f, i == cur ? kText : alpha(kMuted, dim), ini.c_str());
         }
 
         // título numa linha e uma linha de chips, à direita da capa
@@ -3269,7 +3334,7 @@ void TesterApp::drawSongStrip() {
             const float t = float(std::clamp(double(std::max<int64_t>(0, engine_->positionFrames())) / double(s.lengthFrames), 0.0, 1.0));
             dl->AddRectFilled(ImVec2(q.x + 8 * S, qb.y - 4 * S), ImVec2(qb.x - 8 * S, qb.y - 2 * S), col(0, 0, 0, 0.3f), 1 * S);
             dl->AddRectFilled(ImVec2(q.x + 8 * S, qb.y - 4 * S), ImVec2(q.x + 8 * S + (cardW - 16 * S) * t, qb.y - 2 * S),
-                              col(playing ? kGreen : kMuted), 1 * S);
+                              col(playing ? kGreen : kAccent), 1 * S);
         }
         if (cardFocus) dl->AddRect(q - ImVec2(3 * S, 3 * S), qb + ImVec2(3 * S, 3 * S), col(kAccent), 11 * S, 0, 2 * S);
         // conector com a transição para a próxima
@@ -3367,6 +3432,23 @@ void TesterApp::drawSongStrip() {
         drawLibraryPicker(p.x, p.y, p.x + sz.x, p.y + sz.y);
     }
     ImGui::EndChild();
+}
+
+// v37: bloco da trilha de arranjo (retângulo arredondado cinza, filete de 2 px na cor da seção e o nome).
+static void laneBlock(ImDrawList* dl, ImVec2 a, ImVec2 b, const ImVec4& c, const std::string& name, const std::string& code, bool on, bool sched,
+                      bool done) {
+    const float S = ui();
+    const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
+    ImVec4 bg = on ? ImVec4(0.235f, 0.235f, 0.255f, 1) : ImVec4(0.165f, 0.165f, 0.180f, 1);
+    if (sched) bg = mix(bg, kAccent, 0.25f);
+    dl->AddRectFilled(a, b, col(bg, done ? 0.75f : 1.0f), 4 * S);
+    dl->AddRectFilled(a, ImVec2(b.x, a.y + 2 * S), col(c, done ? 0.5f : 1.0f), 4 * S, ImDrawFlags_RoundCornersTop);
+    if (sched) dl->AddRect(a - ImVec2(1 * S, 1 * S), b + ImVec2(1 * S, 1 * S), col(kAccent, 0.4f + 0.6f * pulse), 5 * S, 0, 1.5f * S);
+    else if (on) dl->AddRect(a, b, col(1, 1, 1, 0.22f), 4 * S, 0, 1.0f * S);
+    ImFont* f = uiFonts().label;
+    const float room = b.x - a.x - 10 * S;
+    const char* t = textSize(f, name.c_str()).x <= room ? name.c_str() : textSize(f, code.c_str()).x <= room ? code.c_str() : nullptr;
+    if (t) text(dl, f, ImVec2(a.x + 5 * S, (a.y + b.y) / 2 - textSize(f, t).y / 2 + 0.5f * S), on || sched ? kText : done ? kMuted : lighten(kMuted, 0.25f), t);
 }
 
 void TesterApp::drawTimeline(Entry& e) {
@@ -3555,7 +3637,8 @@ void TesterApp::drawTimeline(Entry& e) {
         return;
     }
     const float w = ImGui::GetContentRegionAvail().x;
-    const float chipH = 0.0f, rulerH = 16 * S;  // sem a fileira de chips: a onda usa a altura toda
+    const float rulerH = 18 * S, laneH = 26 * S;  // v37: régua no topo, trilha de arranjo e a região da onda
+    const float chipH = rulerH + laneH + 6 * S;
     const float h = std::max(70.0f * S, ImGui::GetContentRegionAvail().y - 2 * S);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("tl", ImVec2(w, h));
@@ -3563,8 +3646,10 @@ void TesterApp::drawTimeline(Entry& e) {
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
     const double len = double(std::max<int64_t>(1, s.lengthFrames));
     auto X = [&](double f) { return p.x + float(std::clamp(f / len, 0.0, 1.0)) * w; };
-    const ImVec2 b0(p.x, p.y + chipH), b1(p.x + w, p.y + h - rulerH);
-    dl->AddRectFilled(b0, b1, col(kBg), 8 * S);
+    const ImVec2 b0(p.x, p.y + chipH), b1(p.x + w, p.y + h);
+    const float rulerY1 = p.y + rulerH - 2 * S, laneY0 = p.y + rulerH, laneY1 = laneY0 + laneH;
+    dl->AddRectFilled(b0, b1, col(kRegion), 8 * S);
+    dl->AddRect(b0, b1, col(1, 1, 1, 0.06f), 8 * S, 0, 1.0f);
 
     // seções: já tocadas a 45%, a atual com contorno branco a 80%, a agendada com contorno verde-água piscando
     const int curSec = engine_->currentSection();
@@ -3607,44 +3692,21 @@ void TesterApp::drawTimeline(Entry& e) {
             dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + bw, mid + a), col(played ? ImVec4(0.95f, 0.95f, 0.96f, 1) : waveCol));
         }
     }
-    // Selo redondo (~18 px) no topo de cada seção, com a sigla: contorno e texto na cor da seção, fundo escuro.
-    // Seção agendada: selo verde-água com texto escuro. Repetir ligado: ícone de loop à direita da seção atual.
+    // v37: trilha de arranjo acima da onda: um bloco por seção com o nome (clique pula como antes)
     int badgeHover = -1;
     {
         const int pend = engine_->pendingSection();
-        const float r = 10 * S;  // selo de ~20 px
-        ImFont* bf = uiFonts().label;
         const ImVec2 m = ImGui::GetMousePos();
         for (int i = 0; i < nSec; ++i) {
             const float x0 = secX0[size_t(i)], x1 = secX1[size_t(i)];
-            const ImVec4 c = lighten(secCol[size_t(i)], 0.15f);
             const bool sched = i == pendingSec_ || i == pend;
             const bool on = i == curSec;
-            const std::string code = sectionCode(s.sections[size_t(i)].name);
-            const float tw = textSize(bf, code.c_str()).x;
-            const float bwid = std::max(2 * r, tw + 10 * S);  // vira pílula se a sigla for comprida
-            const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
-            if (x1 - x0 < bwid + 6 * S) {
-                // não cabe o selo: só um ponto na cor da seção (o nome aparece na dica)
-                const ImVec2 dc((x0 + x1) / 2, b0.y + 4 * S + r);
-                dl->AddCircleFilled(dc, 3.5f * S, col(sched ? kAccent : c), 12);
-                if (sched) dl->AddCircle(dc, 6 * S, col(kAccent, 0.4f + 0.6f * pulse), 16, 1.5f * S);
-                if (m.x >= x0 && m.x < x1 && m.y >= b0.y && m.y <= b0.y + 2 * r + 8 * S) badgeHover = i;
-                continue;
-            }
-            const ImVec2 ba(x0 + 4 * S, b0.y + 4 * S), bb(ba.x + bwid, ba.y + 2 * r);
-            // atual: selo cheio na cor da seção; agendada: verde-água (contorno piscando); demais: contorno na cor
-            const ImVec4 fill = sched ? kAccent : on ? mix(kBg, c, 0.25f) : ImVec4(0.067f, 0.067f, 0.075f, 0.92f);
-            dl->AddRectFilled(ba, bb, col(fill), r);
-            if (sched) dl->AddRect(ba - ImVec2(2 * S, 2 * S), bb + ImVec2(2 * S, 2 * S), col(kAccent, 0.4f + 0.6f * pulse), r + 2 * S, 0, 1.5f * S);
-            else dl->AddRect(ba, bb, col(on ? lighten(c, 0.25f) : c), r, 0, (on ? 2.5f : 1.2f) * S);
-            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 1 * S), sched ? kDarkText : kText, code.c_str());
-            if (m.x >= ba.x && m.x <= bb.x && m.y >= ba.y && m.y <= bb.y) badgeHover = i;
-            if (i == curSec && engine_->isLoopEnabled() && x1 - x0 > bwid + 2 * r + 16 * S) {
-                const ImVec2 lc(x1 - 5 * S - r, ba.y + r);
-                dl->AddCircleFilled(lc, r, col(0.067f, 0.067f, 0.075f, 0.92f), 24);
-                icon(dl, kIcoRepeat, IconLoop, lc, c, false, true);
-            }
+            const ImVec2 ba(x0 + 1 * S, laneY0), bb(std::max(x0 + 2 * S, x1 - 1 * S), laneY1);
+            laneBlock(dl, ba, bb, secCol[size_t(i)], s.sections[size_t(i)].name, sectionCode(s.sections[size_t(i)].name), on, sched,
+                      !on && x1 <= xp + 0.5f);
+            if (m.x >= x0 && m.x < x1 && m.y >= laneY0 && m.y <= laneY1) badgeHover = i;
+            if (on && engine_->isLoopEnabled() && bb.x - ba.x > 60 * S)
+                icon(dl, kIcoRepeat, IconLoop, ImVec2(bb.x - 11 * S, (laneY0 + laneY1) / 2 + 1 * S), kAccent, false, true);
         }
     }
 
@@ -3660,17 +3722,17 @@ void TesterApp::drawTimeline(Entry& e) {
         for (int bar = 1; bar <= totalBars; bar += stepBars) {
             const float x = X(double(s.barToFrame(bar)));
             const bool major = (bar - 1) % labelEvery == 0;
-            dl->AddLine(ImVec2(x, b1.y + 2 * S), ImVec2(x, b1.y + (major ? 8 : 5) * S), col(1, 1, 1, major ? 0.35f : 0.12f), 1);
+            dl->AddLine(ImVec2(x, rulerY1 - (major ? 7 : 4) * S), ImVec2(x, rulerY1), col(1, 1, 1, major ? 0.35f : 0.12f), 1);
             if (major && bar > 1) {
                 std::snprintf(tag, sizeof tag, "%d", bar);
-                text(dl, uiFonts().label, ImVec2(x + 3 * S, b1.y + 1 * S), alpha(kMuted, 0.8f), tag);
+                text(dl, uiFonts().label, ImVec2(x + 3 * S, rulerY1 - 16 * S), alpha(kMuted, 0.8f), tag);
             }
         }
     }
 
     // agulha branca com um leve brilho (linhas laterais de alfa baixo)
-    dl->AddLine(ImVec2(xp, b0.y - 4 * S), ImVec2(xp, b1.y), col(kRedSys), 1.5f * S);  // v36: agulha vermelha fina
-    dl->AddCircleFilled(ImVec2(xp, b0.y - 4 * S), 4.5f * S, col(kRedSys), 24);
+    dl->AddLine(ImVec2(xp, laneY0), ImVec2(xp, b1.y), col(kRedSys), 1.5f * S);  // agulha vermelha fina com triângulo no topo
+    dl->AddTriangleFilled(ImVec2(xp - 5 * S, laneY0 - 6 * S), ImVec2(xp + 5 * S, laneY0 - 6 * S), ImVec2(xp, laneY0 + 1 * S), col(kRedSys));
     const std::string now = fmtTime(pos / s.sampleRate);
     const ImVec2 ns = textSize(uiFonts().label, now.c_str());
     const float nx = std::clamp(xp + 10 * S, b0.x + 4 * S, b1.x - ns.x - 18 * S);
@@ -3696,7 +3758,7 @@ void TesterApp::drawTimeline(Entry& e) {
     int border = -1;  // índice da seção cuja borda esquerda está sob o mouse
     for (int i = 1; i < int(s.sections.size()); ++i)
         if (std::fabs(m.x - X(double(s.barToFrame(s.sections[size_t(i)].startBar)))) < 5 * S) border = i;
-    const bool inChips = m.y < b0.y + 2 * 10 * S + 8 * S;  // faixa dos selos, no topo da onda
+    const bool inChips = m.y < b0.y;  // régua e trilha de arranjo, acima da onda
     const int cur = engine_->currentSong();
     const int cursorBar = fpb > 0 ? int(std::floor((pos - double(s.gridOffset)) / fpb)) + 1 : 1;
 
@@ -4144,8 +4206,9 @@ void TesterApp::drawMixer(Entry& e) {
     const int cur = engine_->currentSong();
     const int n = int(s.stems.size());
 
-    ImGui::BeginChild("stems", ImVec2(-busW - gap, h), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::BeginChild("stems", ImVec2(-busW - gap, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    areaLineAbove(ImGui::GetWindowPos().x - 16 * S, ImGui::GetWindowPos().x + ImGui::GetWindowWidth() + gap + busW + 16 * S);
     const bool anySolo = std::find(e.stemSolo.begin(), e.stemSolo.end(), true) != e.stemSolo.end();
     char head[64];
     std::snprintf(head, sizeof head, "Faixas  ·  %d", n);
@@ -4214,7 +4277,8 @@ void TesterApp::drawMixer(Entry& e) {
         if (ImGui::InvisibleButton("gh", ImVec2(cw, titleH))) groupCollapsed_[g] = !coll;
         const bool hv = ImGui::IsItemHovered();
         const float ha = anim(ImGui::GetItemID(), hv);
-        dl->AddRectFilled(cp, cp + ImVec2(cw, titleH), col(mix(kBtn, kBtnHover, ha)), 6 * S);
+        if (ha > 0.01f) dl->AddRectFilled(cp, cp + ImVec2(cw, titleH), col(1, 1, 1, 0.05f * ha), 4 * S);
+        dl->AddLine(ImVec2(cp.x, cp.y + titleH + 1.5f * S), ImVec2(cp.x + cw, cp.y + titleH + 1.5f * S), col(kLine), 1.0f);
         focusRing(cp, cp + ImVec2(cw, titleH), 5 * S);
         if (hv) ImGui::SetTooltip(coll ? "%s: mostrar as %d faixas" : "%s: recolher o grupo (%d faixas)", gi.name, int(members[g].size()));
         dl->AddCircleFilled(cp + ImVec2(11 * S, titleH / 2), 3.5f * S, col(gi.color), 12);
@@ -4272,12 +4336,20 @@ void TesterApp::drawMixer(Entry& e) {
     ImGui::EndChild();
     ImGui::SameLine(0, gap);
 
-    ImGui::BeginChild("buses", ImVec2(0, h), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("buses", ImVec2(0, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    {
+        // Gerais/Master separados por uma linha vertical
+        const ImVec2 bwp = ImGui::GetWindowPos();
+        ImDrawList* bl = ImGui::GetWindowDrawList();
+        bl->PushClipRectFullScreen();
+        bl->AddLine(ImVec2(bwp.x - gap / 2, bwp.y + 6 * S), ImVec2(bwp.x - gap / 2, bwp.y + ImGui::GetWindowHeight() - 6 * S), col(kLine), 1.0f);
+        bl->PopClipRect();
+    }
     {
         // título "Gerais" no mesmo estilo dos grupos, para as tiras ficarem alinhadas com as faixas
         const ImVec2 tp = ImGui::GetCursorScreenPos();
         const float tw = 4 * busStrip + masterStrip + 4 * sg;
-        ImGui::GetWindowDrawList()->AddRectFilled(tp, tp + ImVec2(tw, titleH), col(kBtn), 6 * S);
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(tp.x, tp.y + titleH + 1.5f * S), ImVec2(tp.x + tw, tp.y + titleH + 1.5f * S), col(kLine), 1.0f);
         ImGui::GetWindowDrawList()->AddCircleFilled(tp + ImVec2(11 * S, titleH / 2), 3.5f * S, col(kMuted), 12);
         text(ImGui::GetWindowDrawList(), lf, tp + ImVec2(20 * S, (titleH - FS(lf)) / 2 - 1 * S), lighten(kMuted, 0.35f), "Gerais");
         ImGui::SetCursorScreenPos(tp + ImVec2(0, titleH + 4 * S));
@@ -4354,7 +4426,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
     const palco::Song& s = *e.master;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float w = ImGui::GetContentRegionAvail().x;
-    const float rulerH = 16 * S;
+    const float rulerH = 18 * S, laneH = 26 * S;
     const float h = std::max(70.0f * S, ImGui::GetContentRegionAvail().y - 2 * S);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("tlarr", ImVec2(w, h));
@@ -4364,8 +4436,10 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
     const std::vector<ArrSeg> segs = arrangementSegs(s, order, total);
     if (total <= 0) return;
     auto X = [&](double v) { return p.x + float(std::clamp(v / double(total), 0.0, 1.0)) * w; };
-    const ImVec2 b0(p.x, p.y), b1(p.x + w, p.y + h - rulerH);
-    dl->AddRectFilled(b0, b1, col(kBg), 8 * S);
+    const ImVec2 b0(p.x, p.y + rulerH + laneH + 6 * S), b1(p.x + w, p.y + h);
+    const float rulerY1 = p.y + rulerH - 2 * S, laneY0 = p.y + rulerH, laneY1 = laneY0 + laneH;
+    dl->AddRectFilled(b0, b1, col(kRegion), 8 * S);
+    dl->AddRect(b0, b1, col(1, 1, 1, 0.06f), 8 * S, 0, 1.0f);
     const bool playing = engine_->isPlaying();
     const bool live = !editingThis(e);  // no editor, a faixa é só a prévia do que está sendo editado
     // posição do cursor no arranjo
@@ -4405,34 +4479,20 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
             dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + 1.4f * S, mid + a), col(x <= xp && live ? ImVec4(0.95f, 0.95f, 0.96f, 1) : waveCol));
         }
     }
-    // selos (um por item; ponto se não couber)
+    // v37: trilha de arranjo: um bloco por item, com o nome
     int badgeHover = -1;
     {
-        const float r = 10 * S;
-        ImFont* bf = uiFonts().label;
         const ImVec2 m = ImGui::GetMousePos();
         for (size_t i = 0; i < segs.size(); ++i) {
             const ArrSeg& g = segs[i];
             if (g.item < 0) continue;
             const float x0 = X(double(g.v)), x1 = X(double(g.v + (g.b - g.a)));
-            const ImVec4 c = lighten(sectionColor(s.sections[size_t(g.section)].name), 0.15f);
+            const auto& sec = s.sections[size_t(g.section)];
             const bool sched = g.item == pendItem;
             const bool on = int(i) == curSeg || (!live && g.item == editSel_);
-            const std::string code = sectionCode(s.sections[size_t(g.section)].name);
-            const float bwid = std::max(2 * r, textSize(bf, code.c_str()).x + 10 * S);
-            const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
-            if (x1 - x0 < bwid + 6 * S) {
-                const ImVec2 dc((x0 + x1) / 2, b0.y + 4 * S + r);
-                dl->AddCircleFilled(dc, 3.5f * S, col(sched ? kAccent : c), 12);
-                if (m.x >= x0 && m.x < x1 && m.y >= b0.y && m.y <= b0.y + 2 * r + 8 * S) badgeHover = int(i);
-                continue;
-            }
-            const ImVec2 ba(x0 + 4 * S, b0.y + 4 * S), bb(ba.x + bwid, ba.y + 2 * r);
-            dl->AddRectFilled(ba, bb, col(sched ? kAccent : on ? mix(kBg, c, 0.25f) : ImVec4(0.067f, 0.067f, 0.075f, 0.92f)), r);
-            if (sched) dl->AddRect(ba - ImVec2(2 * S, 2 * S), bb + ImVec2(2 * S, 2 * S), col(kAccent, 0.4f + 0.6f * pulse), r + 2 * S, 0, 1.5f * S);
-            else dl->AddRect(ba, bb, col(on ? lighten(c, 0.25f) : c), r, 0, (on ? 2.5f : 1.2f) * S);
-            textCentered(dl, bf, (ba + bb) * 0.5f - ImVec2(0, 1 * S), sched ? kDarkText : kText, code.c_str());
-            if (m.x >= ba.x && m.x <= bb.x && m.y >= ba.y && m.y <= bb.y) badgeHover = int(i);
+            laneBlock(dl, ImVec2(x0 + 1 * S, laneY0), ImVec2(std::max(x0 + 2 * S, x1 - 1 * S), laneY1), sectionColor(sec.name), sec.name,
+                      sectionCode(sec.name), on, sched, live && !on && x1 <= xp + 0.5f);
+            if (m.x >= x0 && m.x < x1 && m.y >= laneY0 && m.y <= laneY1) badgeHover = int(i);
         }
     }
     // régua: um traço por compasso do arranjo, número a cada 8
@@ -4449,18 +4509,19 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
                 const float x = X(double(g.v) + double(k) * fpb);
                 const bool major = (barN - 1) % every == 0;
                 if (ppb >= 4 * S || major)
-                    dl->AddLine(ImVec2(x, b1.y + 2 * S), ImVec2(x, b1.y + (major ? 8 : 5) * S), col(1, 1, 1, major ? 0.35f : 0.12f), 1);
+                    dl->AddLine(ImVec2(x, rulerY1 - (major ? 7 : 4) * S), ImVec2(x, rulerY1), col(1, 1, 1, major ? 0.35f : 0.12f), 1);
                 if (major && barN > 1) {
                     char t[16];
                     std::snprintf(t, sizeof t, "%d", barN);
-                    text(dl, uiFonts().label, ImVec2(x + 3 * S, b1.y + 1 * S), alpha(kMuted, 0.8f), t);
+                    text(dl, uiFonts().label, ImVec2(x + 3 * S, rulerY1 - 16 * S), alpha(kMuted, 0.8f), t);
                 }
             }
         }
     }
     // agulha
     if (live) {
-        dl->AddLine(ImVec2(xp, b0.y), ImVec2(xp, b1.y), col(kRedSys), 1.5f * S);
+        dl->AddLine(ImVec2(xp, laneY0), ImVec2(xp, b1.y), col(kRedSys), 1.5f * S);
+        dl->AddTriangleFilled(ImVec2(xp - 5 * S, laneY0 - 6 * S), ImVec2(xp + 5 * S, laneY0 - 6 * S), ImVec2(xp, laneY0 + 1 * S), col(kRedSys));
         const std::string now = fmtTime(vpos / s.sampleRate);
         const ImVec2 ns = textSize(uiFonts().label, now.c_str());
         const float nx = std::clamp(xp + 10 * S, b0.x + 4 * S, b1.x - ns.x - 18 * S);
@@ -4479,7 +4540,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
     int segAt = -1;
     for (size_t i = 0; i < segs.size(); ++i)
         if (vAt >= double(segs[i].v) && vAt < double(segs[i].v + (segs[i].b - segs[i].a))) segAt = int(i);
-    const bool inBand = m.y < b0.y + 28 * S;
+    const bool inBand = m.y < b0.y;
     if (hov && segAt >= 0) {
         const ArrSeg& g = segs[size_t(segAt)];
         if (g.item < 0) ImGui::SetTooltip("Contagem (toca antes do 1º item do arranjo)");

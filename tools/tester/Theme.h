@@ -5,21 +5,25 @@
 
 namespace palco_theme {
 
-// Superfícies (v36: monocromático e plano)
-inline const ImVec4 kBg(0.067f, 0.067f, 0.075f, 1);        // #111113 fundo da janela
-inline const ImVec4 kRail(0.082f, 0.082f, 0.090f, 1);      // #151517 barra lateral
-inline const ImVec4 kPanel(0.102f, 0.102f, 0.110f, 1);     // #1A1A1C painéis/cartões
-inline const ImVec4 kPanelV29(0.102f, 0.102f, 0.110f, 1);  // #1A1A1C painéis (nome antigo)
+// Superfícies (v37: áreas de ponta a ponta, tons próximos, linhas de 1 px)
+inline const ImVec4 kBg(0.098f, 0.098f, 0.106f, 1);        // #19191B conteúdo
+inline const ImVec4 kRail(0.086f, 0.086f, 0.094f, 1);      // #161618 barra lateral
+inline const ImVec4 kBar(0.118f, 0.118f, 0.129f, 1);       // #1E1E21 barra de controle (topo)
+inline const ImVec4 kPanel(0.098f, 0.098f, 0.106f, 1);     // #19191B painéis (= conteúdo)
+inline const ImVec4 kPanelV29(0.098f, 0.098f, 0.106f, 1);
 inline const ImVec4 kSurf(0.137f, 0.137f, 0.149f, 1);      // #232326 elevação
-inline const ImVec4 kSurf2(0.090f, 0.090f, 0.098f, 1);     // #171719 trilhos de rolagem
-inline const ImVec4 kLine(0.173f, 0.173f, 0.188f, 1);      // #2C2C30 bordas de 1 px e separadores
-inline const ImVec4 kField(0.122f, 0.122f, 0.133f, 1);     // #1F1F22 campos, menus, cartões de grupo
-inline const ImVec4 kFieldLine(0.173f, 0.173f, 0.188f, 1); // #2C2C30 contorno discreto de campos
-inline const ImVec4 kIdle(0.173f, 0.173f, 0.188f, 1);      // #2C2C30 compassos que faltam, trilhos
+inline const ImVec4 kSurf2(0.086f, 0.086f, 0.094f, 1);     // trilhos de rolagem
+inline const ImVec4 kLine(0.165f, 0.165f, 0.176f, 1);      // #2A2A2D linhas de 1 px
+inline const ImVec4 kField(0.118f, 0.118f, 0.129f, 1);     // #1E1E21 campos, menus
+inline const ImVec4 kFieldLine(0.165f, 0.165f, 0.176f, 1); // #2A2A2D contorno de campos
+inline const ImVec4 kIdle(0.165f, 0.165f, 0.176f, 1);      // #2A2A2D compassos que faltam
 inline const ImVec4 kDash(0.227f, 0.227f, 0.243f, 1);      // #3A3A3E contorno tracejado
-inline const ImVec4 kSegOn(0.173f, 0.173f, 0.188f, 1);     // #2C2C30 segmento ativo
-inline const ImVec4 kBtn(0.137f, 0.137f, 0.149f, 1);       // #232326 botões
-inline const ImVec4 kBtnHover(0.173f, 0.173f, 0.188f, 1);  // #2C2C30 botão com o mouse em cima
+inline const ImVec4 kSegOn(0.165f, 0.165f, 0.180f, 1);     // #2A2A2E item ativo
+inline const ImVec4 kBtn(0.145f, 0.145f, 0.157f, 1);       // #252528 botões
+inline const ImVec4 kBtnHover(0.180f, 0.180f, 0.196f, 1);  // #2E2E32 botão com o mouse em cima
+inline const ImVec4 kLcd(0.055f, 0.059f, 0.063f, 1);       // #0E0F10 display embutido
+inline const ImVec4 kLcdText(0.910f, 0.933f, 0.949f, 1);   // #E8EEF2 dígitos do display
+inline const ImVec4 kRegion(0.125f, 0.125f, 0.141f, 1);    // #202024 região da onda
 
 // Texto (contraste ≥ 4.5:1 sobre #1C1C1E, #2C2C2E e #3A3A3C)
 inline const ImVec4 kText(0.949f, 0.949f, 0.957f, 1);   // #F2F2F4
@@ -28,14 +32,16 @@ inline const ImVec4 kDarkText(0.043f, 0.043f, 0.047f, 1);  // #0B0B0C texto sobr
 inline const ImVec4 kInk(0.949f, 0.949f, 0.957f, 1);  // texto do botão primário
 inline const ImVec4 kWhiteText(1, 1, 1, 1);
 
-// Destaque (v36): neutro. Cor só em coisas específicas (Play, seções, grupos, avisos).
-inline const ImVec4 kAccentSys(0.227f, 0.227f, 0.243f, 1);  // #3A3A3E fundos de seleção
-inline const ImVec4 kAccent(0.898f, 0.898f, 0.918f, 1);     // #E5E5EA texto/contornos em destaque
-inline const ImVec4 kAccentHover(0.949f, 0.949f, 0.957f, 1);
-inline const ImVec4 kAccentActive(0.173f, 0.173f, 0.188f, 1);
-inline const ImVec4 kAccentFill(0.137f, 0.137f, 0.149f, 1);  // botão primário: mesmo cinza, com contorno claro
-inline const ImVec4 kOrangeSoft(1.0f, 0.659f, 0.373f, 1);   // #FFA85F anterior/próxima
-inline const ImVec4 kYellow(1.0f, 0.839f, 0.039f, 1);       // #FFD60A fade, solo
+// Destaque (v37): um só, frio e moderno (combina com a logo). Verde só para "tocando".
+inline const ImVec4 kAccentSys(0.227f, 0.227f, 0.243f, 1);  // #3A3A3E fundos de seleção neutros
+inline const ImVec4 kAccent(0.369f, 0.608f, 1.0f, 1);       // #5E9BFF seleção/foco
+inline const ImVec4 kAccentHover(0.478f, 0.678f, 1.0f, 1);
+inline const ImVec4 kAccentActive(0.165f, 0.165f, 0.180f, 1);
+inline const ImVec4 kAccentFill(0.145f, 0.145f, 0.157f, 1);  // botão primário: cinza com contorno
+inline const ImVec4 kCyan(0.298f, 0.820f, 1.0f, 1);         // #4CD1FF início do degradê especial
+inline const ImVec4 kViolet(0.643f, 0.486f, 1.0f, 1);       // #A47CFF fim do degradê especial
+inline const ImVec4 kOrangeSoft(1.0f, 0.659f, 0.373f, 1);
+inline const ImVec4 kYellow(1.0f, 0.839f, 0.039f, 1);       // #FFD60A só o S (solo) aceso
 
 // Estados
 inline const ImVec4 kGreen(0.188f, 0.820f, 0.345f, 1);  // #30D158 tocando / ok
