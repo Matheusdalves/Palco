@@ -50,6 +50,7 @@ public:
     // Fotos das interfaces (Devices): escolher arquivo e carregar como textura do ImGui.
     // Janela de arquivo .setlist (save = exportar; senão importar). Devolve "" se cancelar.
     void setSetlistFileHook(std::function<std::string(bool save, const std::string& defName)> f) { pickSetlistFile_ = std::move(f); }
+    void setLogo(void* tex) { logoTex_ = tex; }  // textura da logo (barra lateral); nula = desenho
     void setImageHooks(std::function<std::string()> pickImage, std::function<void*(const std::string&, int&, int&)> loadTexture) {
         pickImage_ = std::move(pickImage);
         loadTexture_ = std::move(loadTexture);
@@ -443,6 +444,7 @@ private:
     int imageFor_ = -1;               // perfil que vai receber a foto escolhida
     std::function<std::string()> pickImage_;
     std::function<void*(const std::string&, int&, int&)> loadTexture_;
+    void* logoTex_ = nullptr;
     struct Tex { void* id = nullptr; int w = 0, h = 0; };
     std::map<std::string, Tex> textures_;
     const Tex* textureFor(const palco::InterfaceProfile& p);
