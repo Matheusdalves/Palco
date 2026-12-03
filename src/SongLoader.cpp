@@ -106,6 +106,79 @@ std::string cleanTitle(const std::string& name) {
     return t.empty() ? name : t;
 }
 
+// Pastas que só guardam os áudios e não dizem o nome da música (pacote da
+// MultiTracks.com: "Música-Álbum-Tom-BPM\MultiTracks\*.wav").
+// "#" só abre comentário no começo ou depois de espaço: "key C#  # fonte" fica "key C#".
+void stripComment(std::string& line) {
+    for (size_t i = 0; i < line.size(); ++i)
+        if (line[i] == '#' && (i == 0 || std::isspace(static_cast<unsigned char>(line[i - 1])))) {
+            line.resize(i);
+            return;
+        }
+}
+
+bool isGenericFolderName(const std::string& name) {
+    std::string n;
+    for (char c : name) n += char(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* g : {"multitracks", "multitrack", "multi tracks", "stems", "tracks", "audio", "audios", "wav", "wavs", "faixas"})
+        if (n == g) return true;
+    return false;
+}
+
+bool ignoredSubfolder(const std::string& name) {
+    return name == "__MACOSX" || name.rfind('.', 0) == 0 || name == "Ableton Project Info" || name == "Samples";
+}
+
+bool hasAudioDirectly(const fs::path& dir) {
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+        if (e.is_regular_file(ec) && (isAudioFile(e.path()) || e.path().extension() == ".palco") &&
+            utf8(e.path().filename()).rfind("._", 0) != 0)
+            return true;
+    return false;
+}
+
+// Acha a pasta com os áudios: desce por pasta dentro de pasta (zip extraído),
+// pela subpasta "MultiTracks" do pacote da MultiTracks.com (que vem junto com
+// "Ableton Project Info") e, se houver uma cópia repetida dentro, fica com a
+// subpasta que já tem os áudios.
+fs::path findContentDir(fs::path dir) {
+    std::error_code ec;
+    for (int depth = 0; depth < 4; ++depth) {
+        if (hasAudioDirectly(dir)) break;
+        std::vector<fs::path> subdirs;
+        for (const auto& e : fs::directory_iterator(dir, ec))
+            if (e.is_directory(ec) && !ignoredSubfolder(utf8(e.path().filename()))) subdirs.push_back(e.path());
+        std::sort(subdirs.begin(), subdirs.end());
+        if (subdirs.size() == 1) {
+            dir = subdirs.front();
+            continue;
+        }
+        std::vector<fs::path> withAudio;
+        for (const auto& d : subdirs)
+            if (hasAudioDirectly(d)) withAudio.push_back(d);
+        if (withAudio.empty()) break;
+        fs::path pick = withAudio.front();
+        for (const auto& d : withAudio)
+            if (isGenericFolderName(utf8(d.filename()))) { pick = d; break; }
+        if (withAudio.size() > 1 && !isGenericFolderName(utf8(pick.filename()))) break;  // várias músicas: não escolhe
+        dir = pick;
+    }
+    return dir;
+}
+
+// Pasta cujo nome vale como nome da música: sobe enquanto o nome for genérico
+// ("MultiTracks", "Stems"...), sem passar da pasta escolhida pelo usuário.
+fs::path nameDirFor(fs::path content, const fs::path& root) {
+    std::error_code ec;
+    const fs::path stop = fs::weakly_canonical(root, ec);
+    while (isGenericFolderName(utf8(content.filename())) && content.has_parent_path()) {
+        if (fs::weakly_canonical(content, ec) == stop) break;
+        content = content.parent_path();
+    }
+    return content;
+}
+
 }  // namespace
 
 std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, std::string& error) {
@@ -130,7 +203,7 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     while (std::getline(in, line)) {
         ++lineNo;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
+        stripComment(line);
         std::istringstream ss(line);
         std::string key;
         if (!(ss >> key)) continue;
@@ -449,17 +522,8 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
         error = "pasta não encontrada: " + folder;
         return nullptr;
     }
-    // Zip extraído costuma ter uma pasta dentro da outra: desce enquanto só houver uma subpasta.
-    for (int depth = 0; depth < 3; ++depth) {
-        std::vector<fs::path> subdirs;
-        bool hasAudio = false;
-        for (const auto& e : fs::directory_iterator(dir, ec)) {
-            if (e.is_directory() && utf8(e.path().filename()) != "__MACOSX") subdirs.push_back(e.path());
-            else if (isAudioFile(e.path()) || e.path().extension() == ".palco") hasAudio = true;
-        }
-        if (hasAudio || subdirs.size() != 1) break;
-        dir = subdirs.front();
-    }
+    const fs::path rootDir = dir;
+    dir = findContentDir(dir);
     report.folder = utf8(dir);
 
     // Um .palco na pasta: usa ele. Mais de um (ex.: o mesmo nome com acento
@@ -503,8 +567,13 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
 
     auto song = std::make_unique<Song>();
     song->sampleRate = sampleRate;
-    const std::string folderName = utf8(dir.filename());
+    const std::string folderName = utf8(nameDirFor(dir, rootDir).filename());
     song->title = composeAccents(cleanTitle(folderName));
+    if (folderName.find(" - ") == std::string::npos) {  // "Música-Álbum-Tom-BPM" (MultiTracks.com): só a música
+        std::string t, a;
+        splitTitleArtist(folderName, t, a);
+        if (!a.empty() && !t.empty()) song->title = composeAccents(t);
+    }
 
     const Stem* clickStem = nullptr;
     for (const auto& file : audio) {
@@ -705,21 +774,7 @@ double wavSeconds(const fs::path& p) {
     return double(dataSize / blockAlign) / rate;
 }
 
-// Pasta de zip extraído com uma pasta dentro da outra: desce enquanto só houver uma subpasta.
-fs::path vsContentDir(fs::path dir) {
-    std::error_code ec;
-    for (int depth = 0; depth < 3; ++depth) {
-        std::vector<fs::path> subdirs;
-        bool hasAudio = false;
-        for (const auto& e : fs::directory_iterator(dir, ec)) {
-            if (e.is_directory(ec) && utf8(e.path().filename()) != "__MACOSX") subdirs.push_back(e.path());
-            else if (isAudioFile(e.path()) || e.path().extension() == ".palco") hasAudio = true;
-        }
-        if (hasAudio || subdirs.size() != 1) break;
-        dir = subdirs.front();
-    }
-    return dir;
-}
+fs::path vsContentDir(fs::path dir) { return findContentDir(dir); }
 
 std::string trimSpaces(std::string s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
@@ -742,6 +797,17 @@ void splitTitleArtist(const std::string& text, std::string& title, std::string& 
         if (d == std::string::npos) break;
         at = d + 3;
     }
+    // Nome no padrão da MultiTracks.com, com hífen sem espaço: "Música-Álbum-Tom-BPM".
+    static const std::regex mtStyle(R"(^[^-]+(-[^-]+)*-[A-G][#b]?m?(-\d{2,3}([\.,]\d+)?\s*[bB][pP][mM])?\s*$)");
+    if (parts.size() < 2 && text.find(" - ") == std::string::npos && std::regex_match(text, mtStyle)) {
+        parts.clear();
+        for (size_t at = 0;;) {
+            const size_t d = clean.find('-', at);
+            parts.push_back(trimSpaces(clean.substr(at, d == std::string::npos ? std::string::npos : d - at)));
+            if (d == std::string::npos) break;
+            at = d + 1;
+        }
+    }
     if (parts.size() < 2) return;
     title = parts[0];
     for (size_t i = 1; i < parts.size(); ++i) {
@@ -756,6 +822,7 @@ bool scanVs(const std::string& folder, VsInfo& out) {
     out = VsInfo{};
     std::error_code ec;
     const fs::path dir = vsContentDir(pathFromUtf8(folder));
+    const fs::path nameDir = nameDirFor(dir, pathFromUtf8(folder));
     std::vector<fs::path> audio, palcos;
     for (const auto& e : fs::directory_iterator(dir, ec)) {
         if (!e.is_regular_file(ec)) continue;
@@ -766,7 +833,7 @@ bool scanVs(const std::string& folder, VsInfo& out) {
     }
     if (audio.empty() && palcos.empty()) return false;
     out.folder = utf8(dir);
-    const std::string folderName = composeAccents(utf8(dir.filename()));
+    const std::string folderName = composeAccents(utf8(nameDir.filename()));
     std::string nameText = folderName;
     // tom e BPM pelo nome da pasta (ou dos arquivos), como na importação
     out.key = keyFromText(folderName);
@@ -790,7 +857,7 @@ bool scanVs(const std::string& folder, VsInfo& out) {
         int stemLines = 0, missing = 0;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
+            stripComment(line);
             std::istringstream ss(line);
             std::string k;
             if (!(ss >> k)) continue;
@@ -836,9 +903,14 @@ std::vector<VsInfo> scanLibrary(const std::string& root) {
     std::error_code ec;
     const fs::path dir = pathFromUtf8(resolvePath(root));
     std::vector<fs::path> subs;
-    for (const auto& e : fs::directory_iterator(dir, ec))
-        if (e.is_directory(ec) && utf8(e.path().filename()) != "__MACOSX" && utf8(e.path().filename()).rfind('.', 0) != 0)
-            subs.push_back(e.path());
+    const fs::path content = findContentDir(dir);
+    if (hasAudioDirectly(dir) || (content != dir && isGenericFolderName(utf8(content.filename())) &&
+                                  !isGenericFolderName(utf8(dir.filename())))) {
+        subs.push_back(dir);  // a pasta escolhida já é uma música (não uma biblioteca)
+    } else {
+        for (const auto& e : fs::directory_iterator(dir, ec))
+            if (e.is_directory(ec) && !ignoredSubfolder(utf8(e.path().filename()))) subs.push_back(e.path());
+    }
     for (const auto& s : subs) {
         VsInfo v;
         try {
@@ -992,7 +1064,7 @@ bool loadSetlistFile(const std::string& path, double sampleRate, LoadedSetlist& 
     while (std::getline(in, line)) {
         ++lineNo;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
+        stripComment(line);
         std::istringstream ss(line);
         std::string cmd;
         if (!(ss >> cmd)) continue;
