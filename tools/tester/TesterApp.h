@@ -392,6 +392,8 @@ private:
     const palco::Song* medSong(const std::string& folder);
     std::string medTitleOf(const std::string& folder) const;
     void medPush();
+    bool medRefOf(int i, const palco::Song*& so, int& pct);
+    double medSegSeconds(int i);
     bool saveMedley();
     void previewMedley(int fromSeg);
     void drawEditVs();

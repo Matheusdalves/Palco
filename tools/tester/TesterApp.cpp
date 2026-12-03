@@ -69,7 +69,7 @@ float dbToGain(float db) { return db <= -59.95f ? 0.0f : std::pow(10.0f, db / 20
 ImVec4 sectionColorRaw(const std::string& name) {
     std::string n = name;
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    if (n.find("contagem") == 0) return ImVec4(0.42f, 0.45f, 0.50f, 1);
+    if (n.find("contagem") == 0 || n.find("pausa") == 0) return ImVec4(0.42f, 0.45f, 0.50f, 1);
     if (n.find("intro") == 0) return ImVec4(0.23f, 0.49f, 0.55f, 1);
     if (n.find("verso") == 0 || n.find("verse") == 0) return ImVec4(0.18f, 0.44f, 0.84f, 1);
     if (n.find("pr") == 0) return ImVec4(0.55f, 0.36f, 0.96f, 1);
@@ -2710,8 +2710,14 @@ void TesterApp::drawHeader() {
     ImVec4 tc = kLcdText;
     if (s) {
         const double pos = double(engine_->positionFrames());
-        const double bar = (pos - double(s->gridOffset)) / s->framesPerBar();
-        const int beat = int(std::floor((bar - std::floor(bar)) * s->beatsPerBar)) + 1;
+        double bar = (pos - double(s->gridOffset)) / s->framesPerBar();
+        int beat = int(std::floor((bar - std::floor(bar)) * s->beatsPerBar)) + 1;
+        if (!s->tempoMap.empty() && pos >= double(s->gridOffset)) {  // andamento que muda: pela grade de verdade
+            const int64_t f = int64_t(pos);
+            const int b = s->barAt(f);
+            bar = double(b - 1);
+            beat = int(s->beatAt(f) - s->barToBeat(b)) + 1;
+        }
         if (pos < 0) {
             std::snprintf(big, sizeof big, "contagem");
             tc = kAccent;
@@ -9412,6 +9418,41 @@ const palco::Song* TesterApp::medSong(const std::string& folder) {
     return s.get();
 }
 
+// VS de referência (andamento e compasso) de um item: o próprio trecho, ou, nos compassos vazios,
+// o trecho seguinte/anterior.
+bool TesterApp::medRefOf(int i, const palco::Song*& so, int& pct) {
+    so = nullptr;
+    pct = 0;
+    if (i < 0 || i >= int(med_.segments.size())) return false;
+    const auto& sg = med_.segments[size_t(i)];
+    if (!sg.rest) {
+        so = medSong(sg.source);
+        pct = sg.tempoPct;
+        return so != nullptr;
+    }
+    for (int d = 0; d < 2; ++d) {
+        const bool next = (sg.restRef == 0) == (d == 0);
+        for (int j = i + (next ? 1 : -1); j >= 0 && j < int(med_.segments.size()); j += next ? 1 : -1)
+            if (!med_.segments[size_t(j)].rest) return medRefOf(j, so, pct);
+    }
+    return false;
+}
+
+// Duração (s) de um item, com a pausa "antes da próxima" dele.
+double TesterApp::medSegSeconds(int i) {
+    const palco::Song* so = nullptr;
+    int pct = 0;
+    if (!medRefOf(i, so, pct)) return 0;
+    const auto& sg = med_.segments[size_t(i)];
+    const double spb = 60.0 / (so->bpm * (1.0 + pct / 100.0));
+    if (sg.rest) return double(sg.restBars * so->beatsPerBar) * spb;
+    double d = sg.section < int(so->sections.size()) ? double(so->sections[size_t(sg.section)].lengthBars * so->beatsPerBar) * spb : 0;
+    const bool other = i > 0 && (med_.segments[size_t(i - 1)].rest || sg.source != med_.segments[size_t(i - 1)].source);
+    if (other && sg.gapBars > 0) d += double(sg.gapBars * so->beatsPerBar) * spb;
+    if (other && sg.gapBars == -1) d += double(std::max(1, so->beatsPerBar / 2)) * spb;
+    return d;
+}
+
 void TesterApp::medPush() {
     medUndo_.push_back(med_.segments);
     if (medUndo_.size() > 100) medUndo_.erase(medUndo_.begin());
@@ -9433,7 +9474,8 @@ bool TesterApp::saveMedley() {
     palco::Medley m = med_;
     m.name = nm;
     const std::string root = libraryRoot();
-    for (auto& s : m.segments) s.source = palco::toSetlistPath(s.source, root);  // relativo à biblioteca
+    for (auto& s : m.segments)
+        if (!s.rest) s.source = palco::toSetlistPath(s.source, root);  // relativo à biblioteca
     std::error_code ec;
     fs::create_directories(fs::u8path(medleysDir()), ec);
     std::string file = palco::profileFileName(nm);
@@ -9464,6 +9506,10 @@ void TesterApp::previewMedley(int fromSeg) {
     if (med_.segments.empty() || !engine_) return;
     std::vector<const palco::Song*> src;
     for (const auto& s : med_.segments) {
+        if (s.rest) {  // compassos vazios: sem VS
+            src.push_back(nullptr);
+            continue;
+        }
         const palco::Song* so = medSong(s.source);
         if (!so) return;
         src.push_back(so);
@@ -9491,7 +9537,9 @@ void TesterApp::previewMedley(int fromSeg) {
     int secIdx = 0;
     for (int i = 0; i < fromSeg && i < int(med_.segments.size()); ++i) {
         ++secIdx;
-        if (i + 1 < int(med_.segments.size()) && med_.segments[size_t(i + 1)].gapBars > 0 && med_.segments[size_t(i + 1)].source != med_.segments[size_t(i)].source) ++secIdx;
+        if (i + 1 < int(med_.segments.size()) && !med_.segments[size_t(i + 1)].rest && med_.segments[size_t(i + 1)].gapBars != 0 &&
+            (med_.segments[size_t(i)].rest || med_.segments[size_t(i + 1)].source != med_.segments[size_t(i)].source))
+            ++secIdx;
     }
     const int64_t at = secIdx < int(song->sections.size()) ? song->sectionStart(secIdx) : 0;
     e.master = std::move(song);
@@ -9663,14 +9711,7 @@ void TesterApp::drawEditVs() {
         }
         // duração total
         double total = 0;
-        for (size_t i = 0; i < med_.segments.size(); ++i) {
-            const auto& sg = med_.segments[i];
-            const palco::Song* so = medSong(sg.source);
-            if (!so || sg.section >= int(so->sections.size())) continue;
-            const double bpm = so->bpm * (1.0 + sg.tempoPct / 100.0);
-            total += double(so->sections[size_t(sg.section)].lengthBars * so->beatsPerBar) * 60.0 / bpm;
-            if (i > 0 && sg.gapBars > 0 && sg.source != med_.segments[i - 1].source) total += double(sg.gapBars * so->beatsPerBar) * 60.0 / bpm;
-        }
+        for (size_t i = 0; i < med_.segments.size(); ++i) total += medSegSeconds(int(i));
         ImGui::SameLine(0, 16 * S);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 10 * S);
         ImGui::TextColored(kMuted, "%d trecho(s)  ·  %s", int(med_.segments.size()), fmtTime(total).c_str());
@@ -9769,11 +9810,8 @@ void TesterApp::drawEditVs() {
         const float W = ImGui::GetContentRegionAvail().x, H = 46 * S;
         std::vector<double> dur;
         double sum = 0;
-        for (const auto& sg : med_.segments) {
-            const palco::Song* so = medSong(sg.source);
-            double d = 1;
-            if (so && sg.section < int(so->sections.size()))
-                d = double(so->sections[size_t(sg.section)].lengthBars * so->beatsPerBar) * 60.0 / (so->bpm * (1.0 + sg.tempoPct / 100.0));
+        for (size_t i = 0; i < med_.segments.size(); ++i) {
+            const double d = std::max(0.2, medSegSeconds(int(i)));
             dur.push_back(d);
             sum += d;
         }
@@ -9784,8 +9822,10 @@ void TesterApp::drawEditVs() {
         float x = p0.x;
         for (size_t i = 0; i < med_.segments.size(); ++i) {
             const float bw = float(dur[i] / std::max(1e-9, sum)) * W;
-            const palco::Song* so = medSong(med_.segments[i].source);
-            const std::string sname = so && med_.segments[i].section < int(so->sections.size()) ? so->sections[size_t(med_.segments[i].section)].name : "?";
+            const bool rs = med_.segments[i].rest;
+            const palco::Song* so = rs ? nullptr : medSong(med_.segments[i].source);
+            const std::string sname = rs ? "Pausa " + std::to_string(med_.segments[i].restBars)
+                                         : so && med_.segments[i].section < int(so->sections.size()) ? so->sections[size_t(med_.segments[i].section)].name : "?";
             const ImVec4 c = sectionColor(sname);
             dl->AddRectFilled(ImVec2(x + 1, p0.y + 3 * S), ImVec2(x + bw - 1, p0.y + H - 3 * S), col(alpha(c, int(i) == medSel_ ? 0.95f : 0.65f)), 5 * S);
             if (bw > 40 * S) {
@@ -9800,15 +9840,91 @@ void TesterApp::drawEditVs() {
     int action = 0, actionAt = -1;  // 1 subir, 2 descer, 3 duplicar, 4 excluir
     static const std::vector<std::string> joinNames = {"Corte no compasso", "Crossfade 1 compasso", "Crossfade 2 compassos", "Crossfade 3 compassos",
                                                        "Crossfade 4 compassos"};
+    int insertRest = -1;  // "+ Compassos": onde inserir
     for (int i = 0; i < int(med_.segments.size()); ++i) {
         auto& sg = med_.segments[size_t(i)];
+        if (sg.rest) {  // compassos vazios: bloco cinza "Pausa N"
+            ImGui::PushID(i);
+            const ImVec2 rp = ImGui::GetCursorScreenPos();
+            const float W = ImGui::GetContentRegionAvail().x;
+            const float rowH = 84 * S;
+            ImGui::InvisibleButton("row", ImVec2(W, rowH));
+            if (ImGui::IsItemClicked()) medSel_ = i;
+            acceptDrop(i);
+            dl->AddRectFilled(rp, rp + ImVec2(W, rowH - 4 * S), col(i == medSel_ ? kSurf : kPanelV29), 8 * S);
+            dl->AddRectFilled(rp, rp + ImVec2(6 * S, rowH - 4 * S), col(sectionColor("Pausa")), 3 * S);
+            char head[160];
+            std::snprintf(head, sizeof head, "%d. %s", i + 1, sg.label.empty() ? ("Pausa " + std::to_string(sg.restBars)).c_str() : sg.label.c_str());
+            text(dl, uiFonts().mid, rp + ImVec2(16 * S, 6 * S), kText, head);
+            const palco::Song* rso = nullptr;
+            int rpct = 0;
+            medRefOf(i, rso, rpct);
+            char sub[200];
+            std::snprintf(sub, sizeof sub, "Compassos vazios (a banda fica em silêncio)  ·  andamento do trecho %s%s", sg.restRef == 0 ? "seguinte" : "anterior",
+                          rso ? ("  ·  " + std::to_string(int(std::lround(rso->bpm * (1.0 + rpct / 100.0)))) + " BPM").c_str() : "");
+            text(dl, uiFonts().label, rp + ImVec2(16 * S, 26 * S), kMuted, sub);
+            float x = rp.x + 16 * S;
+            const float y = rp.y + 48 * S;
+            ImGui::PushID("n");
+            if (chipButton("m", ImVec2(x, y), ImVec2(24 * S, 24 * S), "\xE2\x88\x92", false, kMuted, "Menos compassos") && sg.restBars > 1) {
+                medPush();
+                --sg.restBars;
+            }
+            char nl[32];
+            std::snprintf(nl, sizeof nl, "%d compasso(s)", sg.restBars);
+            text(dl, uiFonts().label, ImVec2(x + 30 * S, y + 4 * S), kText, nl);
+            const float nw = textSize(uiFonts().label, nl).x;
+            if (chipButton("p", ImVec2(x + 36 * S + nw, y), ImVec2(24 * S, 24 * S), "+", false, kMuted, "Mais compassos (até 16)") && sg.restBars < 16) {
+                medPush();
+                ++sg.restBars;
+            }
+            ImGui::PopID();
+            x += 76 * S + nw;
+            auto toggle = [&](const char* id, const char* lab, bool on, const char* tip) {
+                const float w = textSize(uiFonts().label, lab).x + 22 * S;
+                const bool r = chipButton(id, ImVec2(x, y), ImVec2(w, 24 * S), lab, on, kAccent, tip);
+                x += w + 8 * S;
+                return r;
+            };
+            if (toggle("ref", sg.restRef == 0 ? "Andamento: seguinte" : "Andamento: anterior", true, "Andamento e compasso iguais aos do trecho seguinte ou do anterior")) {
+                medPush();
+                sg.restRef = 1 - sg.restRef;
+            }
+            if (toggle("ck", "Click", sg.restClick, "Click nos compassos vazios")) {
+                medPush();
+                sg.restClick = !sg.restClick;
+            }
+            if (toggle("pad", "Pad sustentando", sg.restPad, "O pad do Palco continua soando na pausa")) {
+                medPush();
+                sg.restPad = !sg.restPad;
+            }
+            ImGui::BeginDisabled();
+            toggle("cnt", "Contagem falada", false, nullptr);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Ainda não há amostras de voz \"1, 2, 3, 4\" no Palco");
+            float bx = std::max(rp.x + 300 * S, rp.x + W - 380 * S);
+            auto smallBtn = [&](const char* id, const char* lab, const char* tip) {
+                const bool r = chipButton(id, ImVec2(bx, rp.y + 8 * S), ImVec2(textSize(uiFonts().label, lab).x + 18 * S, 24 * S), lab, false, kMuted, tip);
+                bx += textSize(uiFonts().label, lab).x + 24 * S;
+                return r;
+            };
+            if (smallBtn("up", "Subir", "Subir") && i > 0) action = 1, actionAt = i;
+            if (smallBtn("dn", "Descer", "Descer") && i + 1 < int(med_.segments.size())) action = 2, actionAt = i;
+            if (smallBtn("dup", "Duplicar", "Duplicar")) action = 3, actionAt = i;
+            if (smallBtn("ins", "+ Compassos", "Inserir compassos vazios antes desta pausa")) insertRest = i;
+            if (smallBtn("del", "\xC3\x97", "Excluir")) action = 4, actionAt = i;
+            ImGui::SetCursorScreenPos(rp + ImVec2(0, rowH));
+            ImGui::Dummy(ImVec2(0, 0));
+            ImGui::PopID();
+            continue;
+        }
         const palco::Song* so = medSong(sg.source);
         const std::string sname = so && sg.section < int(so->sections.size()) ? so->sections[size_t(sg.section)].name : "?";
-        const bool other = i > 0 && sg.source != med_.segments[size_t(i - 1)].source;
+        const bool other = i > 0 && (med_.segments[size_t(i - 1)].rest || sg.source != med_.segments[size_t(i - 1)].source);
         ImGui::PushID(i);
         const ImVec2 rp = ImGui::GetCursorScreenPos();
         const float W = ImGui::GetContentRegionAvail().x;
-        const float rowH = other ? 84 * S : 48 * S;
+        const float rowH = other ? 112 * S : 80 * S;
         ImGui::InvisibleButton("row", ImVec2(W, rowH));
         if (ImGui::IsItemClicked()) medSel_ = i;
         acceptDrop(i);
@@ -9822,16 +9938,17 @@ void TesterApp::drawEditVs() {
         std::snprintf(sub, sizeof sub, "%s  ·  %s  ·  %.4g BPM", medTitleOf(sg.source).c_str(), sname.c_str(), bpm);
         text(dl, uiFonts().label, rp + ImVec2(16 * S, 26 * S), kMuted, sub);
         // tom e andamento do trecho
-        float x = rp.x + W - 720 * S;
+        float x = rp.x + 16 * S;
+        const float cy = rp.y + 46 * S;
         auto chipStep = [&](const char* id, float& xx, const char* lab, int* v, int lo, int hi, const char* tip) {
             ImGui::PushID(id);
-            if (chipButton("m", ImVec2(xx, rp.y + 8 * S), ImVec2(24 * S, 24 * S), "\xE2\x88\x92", false, kMuted, tip) && *v > lo) {
+            if (chipButton("m", ImVec2(xx, cy), ImVec2(24 * S, 24 * S), "\xE2\x88\x92", false, kMuted, tip) && *v > lo) {
                 medPush();
                 --*v;
             }
             const float tw = textSize(uiFonts().label, lab).x + 14 * S;
-            text(dl, uiFonts().label, ImVec2(xx + 30 * S, rp.y + 12 * S), *v ? kAmber : kText, lab);
-            if (chipButton("p", ImVec2(xx + 30 * S + tw, rp.y + 8 * S), ImVec2(24 * S, 24 * S), "+", false, kMuted, tip) && *v < hi) {
+            text(dl, uiFonts().label, ImVec2(xx + 30 * S, cy + 4 * S), *v ? kAmber : kText, lab);
+            if (chipButton("p", ImVec2(xx + 30 * S + tw, cy), ImVec2(24 * S, 24 * S), "+", false, kMuted, tip) && *v < hi) {
                 medPush();
                 ++*v;
             }
@@ -9844,7 +9961,7 @@ void TesterApp::drawEditVs() {
         chipStep("t", x, tl, &sg.transpose, -12, 12, "Transpor este trecho (semitons)");
         chipStep("a", x, al, &sg.tempoPct, -20, 20, "Andamento deste trecho (%), sem mudar o tom");
         // mover, duplicar, renomear, excluir, tocar daqui
-        float bx = rp.x + W - 380 * S;
+        float bx = std::max(rp.x + 300 * S, rp.x + W - 470 * S);
         auto smallBtn = [&](const char* id, const char* lab, const char* tip) {
             const bool r = chipButton(id, ImVec2(bx, rp.y + 8 * S), ImVec2(textSize(uiFonts().label, lab).x + 18 * S, 24 * S), lab, false, kMuted, tip);
             bx += textSize(uiFonts().label, lab).x + 24 * S;
@@ -9853,6 +9970,7 @@ void TesterApp::drawEditVs() {
         if (smallBtn("up", "Subir", "Subir este trecho") && i > 0) action = 1, actionAt = i;
         if (smallBtn("dn", "Descer", "Descer este trecho") && i + 1 < int(med_.segments.size())) action = 2, actionAt = i;
         if (smallBtn("dup", "Duplicar", "Duplicar este trecho")) action = 3, actionAt = i;
+        if (smallBtn("ins", "+ Compassos", "Inserir compassos vazios antes deste trecho")) insertRest = i;
         if (smallBtn("ren", "Nome", "Renomear este trecho")) {
             medRename_ = i;
             std::snprintf(medRenameBuf_, sizeof medRenameBuf_, "%s", sg.label.empty() ? sname.c_str() : sg.label.c_str());
@@ -9864,7 +9982,7 @@ void TesterApp::drawEditVs() {
         }
         // junção com a música anterior: corte ou crossfade, e pausa/contagem
         if (other) {
-            ImGui::SetCursorScreenPos(rp + ImVec2(16 * S, 48 * S));
+            ImGui::SetCursorScreenPos(rp + ImVec2(16 * S, 80 * S));
             int js = sg.join == 0 ? 0 : sg.xfadeBars;
             ImGui::PushFont(F(uiFonts().label));
             ImGui::TextColored(kMuted, "Entrada:");
@@ -9880,31 +9998,49 @@ void TesterApp::drawEditVs() {
             ImGui::SameLine(0, 16 * S);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 6 * S);
             ImGui::PushFont(F(uiFonts().label));
-            ImGui::TextColored(kMuted, "Pausa/contagem:");
+            ImGui::TextColored(kMuted, "Antes da próxima:");
             ImGui::PopFont();
             ImGui::SameLine(0, 8 * S);
             float gx = ImGui::GetCursorScreenPos().x;
-            const float gy0 = rp.y + 48 * S;
-            char gl[32];
-            std::snprintf(gl, sizeof gl, sg.gapBars ? "%d compasso(s)" : "nenhuma", sg.gapBars);
+            const float gy0 = rp.y + 80 * S;
             ImGui::PushID("gap");
-            if (chipButton("m", ImVec2(gx, gy0), ImVec2(24 * S, 24 * S), "\xE2\x88\x92", false, kMuted, "Menos compassos de pausa") && sg.gapBars > 0) {
-                medPush();
-                --sg.gapBars;
+            static const int gapVals[] = {0, -1, 1, 2};
+            static const char* gapLabs[] = {"0", "\xC2\xBD", "1", "2"};
+            for (int gvi = 0; gvi < 4; ++gvi) {
+                ImGui::PushID(gvi);
+                const bool on = sg.gapBars == gapVals[gvi];
+                if (chipButton("g", ImVec2(gx, gy0), ImVec2(34 * S, 24 * S), gapLabs[gvi], on, kAccent,
+                               gvi == 1 ? "Meio compasso: os tempos finais (3, 4 num 4/4) com click; a seção entra no tempo 1"
+                                        : "Compassos com click antes da seção que entra (a banda fica em silêncio)") &&
+                    !on) {
+                    medPush();
+                    sg.gapBars = gapVals[gvi];
+                    if (sg.gapBars != 0) sg.join = 0;
+                }
+                gx += 40 * S;
+                ImGui::PopID();
             }
-            text(dl, uiFonts().label, ImVec2(gx + 30 * S, gy0 + 4 * S), sg.gapBars ? kAmber : kText, gl);
-            if (chipButton("p", ImVec2(gx + 30 * S + textSize(uiFonts().label, gl).x + 10 * S, gy0), ImVec2(24 * S, 24 * S), "+", false, kMuted,
-                           "Compassos de pausa com click antes deste trecho") &&
-                sg.gapBars < 8) {
-                medPush();
-                ++sg.gapBars;
-                sg.join = 0;
-            }
+            text(dl, uiFonts().label, ImVec2(gx + 4 * S, gy0 + 4 * S), kMuted, "compassos");
             ImGui::PopID();
         }
         ImGui::SetCursorScreenPos(rp + ImVec2(0, rowH));
         ImGui::Dummy(ImVec2(0, 0));
         ImGui::PopID();
+    }
+    {  // compassos vazios no fim (ou num medley vazio)
+        if (chipButton("insend", ImGui::GetCursorScreenPos(), ImVec2(150 * S, 26 * S), "+ Compassos vazios", false, kMuted,
+                       "Inserir compassos vazios no fim (para pôr em outro lugar, use \"+ Compassos\" no trecho)"))
+            insertRest = int(med_.segments.size());
+        ImGui::Dummy(ImVec2(0, 30 * S));
+    }
+    if (insertRest >= 0) {
+        medPush();
+        palco::MedleySegment r;
+        r.rest = true;
+        r.restBars = 1;
+        r.restRef = insertRest < int(med_.segments.size()) ? 0 : 1;
+        med_.segments.insert(med_.segments.begin() + std::clamp(insertRest, 0, int(med_.segments.size())), r);
+        medSel_ = insertRest;
     }
     {  // soltar depois do último
         const ImVec2 p0 = ImGui::GetCursorScreenPos();

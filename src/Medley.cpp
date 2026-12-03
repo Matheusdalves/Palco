@@ -13,7 +13,11 @@ std::string medleyToText(const Medley& m) {
     o << "nome " << m.name << "\n";
     o << "# trecho <tom> <andamento %> <junção 0 corte|1 crossfade> <compassos do crossfade> <compassos de pausa> <seção>\\t<VS>\\t<rótulo>\n";
     for (const auto& s : m.segments)
-        o << "trecho " << s.transpose << " " << s.tempoPct << " " << s.join << " " << s.xfadeBars << " " << s.gapBars << " " << (s.section + 1) << "\t"
+        if (s.rest)
+            o << "compassos " << s.restBars << " " << s.restRef << " " << (s.restClick ? 1 : 0) << " " << (s.restCount ? 1 : 0) << " " << (s.restPad ? 1 : 0)
+              << "\t" << s.label << "\n";
+        else
+            o << "trecho " << s.transpose << " " << s.tempoPct << " " << s.join << " " << s.xfadeBars << " " << s.gapBars << " " << (s.section + 1) << "\t"
           << s.source << "\t" << s.label << "\n";
     return o.str();
 }
@@ -28,6 +32,24 @@ bool medleyFromText(const std::string& text, Medley& m, std::string& err) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (n == 1 && line.size() >= 3 && (unsigned char)line[0] == 0xEF) line = line.substr(3);
         if (line.rfind("nome ", 0) == 0) m.name = line.substr(5);
+        else if (line.rfind("compassos ", 0) == 0) {  // compassos vazios
+            const size_t t1 = line.find('\t');
+            std::istringstream ss(line.substr(10, t1 == std::string::npos ? std::string::npos : t1 - 10));
+            MedleySegment s;
+            s.rest = true;
+            int ck = 1, ct = 0, pd = 1;
+            if (!(ss >> s.restBars >> s.restRef >> ck >> ct >> pd)) {
+                err = "linha " + std::to_string(n) + ": compassos inválidos";
+                return false;
+            }
+            s.restBars = std::clamp(s.restBars, 1, 16);
+            s.restRef = std::clamp(s.restRef, 0, 1);
+            s.restClick = ck != 0;
+            s.restCount = ct != 0;
+            s.restPad = pd != 0;
+            if (t1 != std::string::npos) s.label = line.substr(t1 + 1);
+            m.segments.push_back(s);
+        }
         else if (line.rfind("trecho ", 0) == 0) {
             const size_t t1 = line.find('\t');
             if (t1 == std::string::npos) {
@@ -49,7 +71,7 @@ bool medleyFromText(const std::string& text, Medley& m, std::string& err) {
             s.tempoPct = std::clamp(s.tempoPct, -20, 20);
             s.join = std::clamp(s.join, 0, 1);
             s.xfadeBars = std::clamp(s.xfadeBars, 1, 4);
-            s.gapBars = std::clamp(s.gapBars, 0, 8);
+            s.gapBars = std::clamp(s.gapBars, -1, 8);
             m.segments.push_back(s);
         }
     }
@@ -62,13 +84,21 @@ std::unique_ptr<Song> buildMedleySong(const Medley& m, const std::vector<const S
         err = "medley vazio";
         return nullptr;
     }
-    for (size_t i = 0; i < src.size(); ++i)
+    const Song* any = nullptr;
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (m.segments[i].rest) continue;  // compassos vazios: sem VS
         if (!src[i] || m.segments[i].section < 0 || m.segments[i].section >= int(src[i]->sections.size())) {
             err = "trecho " + std::to_string(i + 1) + ": seção não encontrada no VS";
             return nullptr;
         }
+        if (!any) any = src[i];
+    }
+    if (!any) {
+        err = "o medley só tem compassos vazios";
+        return nullptr;
+    }
     auto out = std::make_unique<Song>();
-    const double sr = src[0]->sampleRate;
+    const double sr = any->sampleRate;
     out->title = m.name;
     out->sampleRate = sr;
     out->isMedley = true;
@@ -102,11 +132,43 @@ std::unique_ptr<Song> buildMedleySong(const Medley& m, const std::vector<const S
     bool anyPitch = false, anyCue = false;
     for (size_t i = 0; i < m.segments.size(); ++i) {
         const MedleySegment& seg = m.segments[i];
+        if (seg.rest) {  // compassos vazios: andamento/compasso/tom do trecho seguinte (ou anterior); a banda fica em silêncio
+            int ref = -1;
+            for (int d = 0; d < 2 && ref < 0; ++d) {
+                const bool next = (seg.restRef == 0) == (d == 0);
+                for (int j = int(i) + (next ? 1 : -1); j >= 0 && j < int(m.segments.size()); j += next ? 1 : -1)
+                    if (!m.segments[size_t(j)].rest) {
+                        ref = j;
+                        break;
+                    }
+            }
+            const Song& rs = *src[size_t(ref)];
+            const MedleySegment& rg = m.segments[size_t(ref)];
+            const double k = 1.0 + double(rg.tempoPct) / 100.0;
+            const double bpm = rs.bpm * k, fpb = sr * 60.0 / bpm;
+            const int bpb = rs.beatsPerBar;
+            out->tempoMap.push_back({F, B, R, bpm, bpb, seg.restClick});
+            const double semis = double(rs.transpose + rg.transpose) + rs.pitchFix - 12.0 * std::log2(k);
+            const double cue = rs.pitchFix - 12.0 * std::log2(k);
+            const int key = rs.key >= 0 ? (((rs.key + rs.transpose + rg.transpose) % 12) + 12) % 12 : -1;
+            PitchSeg ps{F, semis, cue, key};
+            ps.padOff = !seg.restPad;
+            out->pitchMap.push_back(ps);
+            anyPitch = anyPitch || std::fabs(semis) > 1e-9;
+            anyCue = anyCue || std::fabs(cue) > 1e-9;
+            const int64_t D = std::llround(double(seg.restBars) * bpb * fpb);
+            out->sections.push_back({seg.label.empty() ? "Pausa " + std::to_string(seg.restBars) : seg.label, R, seg.restBars});
+            pos[i] = {F, F + D, fpb, bpb, k};
+            F += D;
+            B += int64_t(seg.restBars) * bpb;
+            R += seg.restBars;
+            continue;
+        }
         const Song& s = *src[i];
         const double k = 1.0 + double(seg.tempoPct) / 100.0;
         const double bpm = s.bpm * k, fpb = sr * 60.0 / bpm;
         const int bpb = s.beatsPerBar;
-        const bool otherSong = i == 0 || src[i] != src[i - 1];
+        const bool otherSong = i == 0 || src[i] != src[i - 1] || m.segments[i - 1].rest;
         const bool contiguous = !otherSong && seg.section == m.segments[i - 1].section + 1 && seg.tempoPct == m.segments[i - 1].tempoPct &&
                                 seg.transpose == m.segments[i - 1].transpose;
         // contagem/pausa entre músicas: compassos com o click do trecho seguinte
@@ -116,6 +178,16 @@ std::unique_ptr<Song> buildMedleySong(const Medley& m, const std::vector<const S
             F += std::llround(double(seg.gapBars) * bpb * fpb);
             B += int64_t(seg.gapBars) * bpb;
             R += seg.gapBars;
+        } else if (i > 0 && otherSong && seg.gapBars == -1) {
+            // meio compasso (anacruse): os tempos finais do compasso, sem acento; a seção entra no tempo 1
+            const int half = std::max(1, bpb / 2);
+            TempoSeg ts{F, B, R, bpm, half, true};
+            ts.noAccent = true;
+            out->tempoMap.push_back(ts);
+            out->sections.push_back({"Pausa \xC2\xBD", R, 1});
+            F += std::llround(double(half) * fpb);
+            B += half;
+            R += 1;
         }
         out->tempoMap.push_back({F, B, R, bpm, bpb, s.generateClick});
         const double semis = double(s.transpose + seg.transpose) + s.pitchFix - 12.0 * std::log2(k);
@@ -128,7 +200,7 @@ std::unique_ptr<Song> buildMedleySong(const Medley& m, const std::vector<const S
         const int L = sec.lengthBars;
         const int64_t D = std::llround(double(L) * bpb * fpb);
         const int64_t S0 = s.sectionStart(seg.section);  // frames do VS (no andamento dele)
-        const bool xfade = i > 0 && otherSong && seg.join == 1 && seg.gapBars == 0;
+        const bool xfade = i > 0 && otherSong && seg.join == 1 && seg.gapBars == 0 && !m.segments[i - 1].rest;
         const int64_t X = xfade ? std::min<int64_t>(std::llround(double(seg.xfadeBars) * pos[i - 1].bpb * pos[i - 1].fpb), pos[i - 1].end - pos[i - 1].start) : 0;
         if (xfade)  // a música anterior sai devagar nos últimos compassos dela
             for (auto& lane : out->stems)
@@ -173,7 +245,8 @@ std::unique_ptr<Song> buildMedleySong(const Medley& m, const std::vector<const S
     // próprio VS daquele trecho (o que vem antes da seção), para a guia anunciar o trecho seguinte.
     for (size_t i = 1; i < m.segments.size(); ++i) {
         const MedleySegment& seg = m.segments[i];
-        const bool otherSong = src[i] != src[i - 1];
+        if (seg.rest) continue;
+        const bool otherSong = src[i] != src[i - 1] || m.segments[i - 1].rest;
         const bool contiguous = !otherSong && seg.section == m.segments[i - 1].section + 1;
         if (contiguous) continue;
         const Song& s = *src[i];
@@ -210,6 +283,7 @@ std::unique_ptr<Song> buildMedleySong(const Medley& m, const std::vector<const S
         lane.pieces.erase(std::remove_if(lane.pieces.begin(), lane.pieces.end(), [](const StemPiece& p) { return p.len <= 0; }), lane.pieces.end());
         std::sort(lane.pieces.begin(), lane.pieces.end(), [](const StemPiece& a, const StemPiece& b) { return a.dst < b.dst; });
     }
+    for (const auto& ps : out->pitchMap) anyPitch = anyPitch || ps.padOff;  // (só para o motor olhar o mapa)
     out->bpm = out->tempoMap.front().bpm;
     out->beatsPerBar = out->tempoMap.front().bpb;
     out->key = out->pitchMap.front().key;

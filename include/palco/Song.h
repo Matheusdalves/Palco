@@ -102,6 +102,7 @@ struct TempoSeg {
     double bpm = 120;
     int bpb = 4;
     bool click = true;   // gerar click neste trecho (o VS não tem click próprio)
+    bool noAccent = false;  // meio compasso antes da seção (anacruse): os tempos finais, sem acento no 1º
 };
 // Medley: tom por trecho (semitons no stretcher da música, correção no de click/guia e tom do pad).
 struct PitchSeg {
@@ -109,6 +110,7 @@ struct PitchSeg {
     double semis = 0;    // transpose do trecho + correção do andamento
     double cueFix = 0;   // só a correção do andamento (click/guia do VS)
     int key = -1;        // tom do pad neste trecho (já com o transpose)
+    bool padOff = false; // compassos vazios sem pad: o pad do Palco sai (com rampa)
 };
 
 struct Song {
@@ -147,6 +149,39 @@ struct Song {
     std::vector<PitchSeg> pitchMap;
     bool isMedley = false;
     bool pitchMapActive = false, cueMapActive = false;  // algum trecho muda o tom (música / click e guia)
+
+    // VS com andamento que muda (ex.: ritardando no fim, música ao vivo): BPM de cada
+    // compasso a partir de onde muda (compasso, BPM), sem o ajuste de andamento. O
+    // tempoMap é montado a partir disso, sempre no começo dos compassos.
+    std::vector<std::pair<int, double>> barTempos;
+    void rebuildBarTempoMap() {
+        if (barTempos.empty() || isMedley) return;
+        tempoMap.clear();
+        const double k = tempo > 0 ? tempo : 1.0;
+        double frame = double(gridOffset), cur = bpm;
+        int bar = 1;
+        auto seg = [&](int64_t f, int b, double v) {
+            TempoSeg t;
+            t.frame = f;
+            t.beat = int64_t(b - 1) * beatsPerBar;
+            t.bar = b;
+            t.bpm = v;
+            t.bpb = beatsPerBar;
+            t.click = generateClick;
+            tempoMap.push_back(t);
+        };
+        seg(gridOffset, 1, bpm);
+        for (const auto& bt : barTempos) {
+            if (bt.first <= bar) {
+                tempoMap.back().bpm = cur = bt.second * k;
+                continue;
+            }
+            frame += double(bt.first - bar) * beatsPerBar * sampleRate * 60.0 / cur;
+            bar = bt.first;
+            cur = bt.second * k;
+            seg(int64_t(std::llround(frame)), bar, cur);
+        }
+    }
 
     double framesPerBeat() const { return sampleRate * 60.0 / bpm; }
     double framesPerBar() const { return framesPerBeat() * beatsPerBar; }
@@ -196,6 +231,7 @@ struct Song {
     bool isDownbeat(int64_t k) const {
         if (tempoMap.empty()) return ((k % beatsPerBar) + beatsPerBar) % beatsPerBar == 0;
         const TempoSeg& s = segForBeat(k);
+        if (s.noAccent) return false;
         return ((k - s.beat) % s.bpb + s.bpb) % s.bpb == 0;
     }
     bool clickAt(int64_t f) const {  // o motor gera o click neste ponto?
@@ -239,6 +275,7 @@ struct Song {
         tempo = k;
         tempoPct = pct;
         pitchFix = pct == 0 ? 0.0 : -12.0 * std::log2(k);
+        rebuildBarTempoMap();
         finalize();
     }
 

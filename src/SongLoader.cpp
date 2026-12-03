@@ -260,6 +260,10 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
             int t = 0;
             ss >> t;
             song->transpose = std::clamp(t, -12, 12);
+        } else if (key == "tempo_bar") {  // andamento muda neste compasso: "tempo_bar <compasso> <bpm>"
+            int b = 0;
+            double v = 0;
+            if (ss >> b >> v && b >= 1 && v >= 20 && v <= 400) song->barTempos.push_back({b, v});
         } else if (key == "tempo_pct") {  // andamento ajustado (-20..20 %)
             ss >> tempoPct;
         } else if (key == "mix") {  // mix desta música: "mix <dB> <mudo> <solo> <nome do stem>"
@@ -313,6 +317,8 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
         return nullptr;
     }
     song->gridOffset = std::llround(offsetSeconds * sampleRate);
+    std::sort(song->barTempos.begin(), song->barTempos.end());
+    song->rebuildBarTempoMap();
     // Arranjos: cada item acha a seção pelo compasso inicial (sobrevive a uma reimportação
     // que mude a numeração); sem o compasso, pelo índice. Seção que sumiu: conta como faltando.
     for (const auto& it : rawItems) {
@@ -687,9 +693,25 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
             const double bpb = als.beatsPerBar * 4.0 / als.beatUnit;
             const double barZeroBeat = als.clipStartBeat > 0 ? std::ceil(als.clipStartBeat / bpb - 1e-9) * bpb : 0.0;
             song->gridOffset = int64_t(std::llround(std::max(0.0, als.beatToSeconds(barZeroBeat)) * song->sampleRate));
+            // Andamento que muda: o BPM de cada compasso, para a grade acompanhar o click do VS.
+            if (als.tempoChanges()) {
+                int64_t total = 0;
+                for (const auto& st : song->stems) total = std::max(total, st.numFrames());
+                const double totalSec = double(total) / song->sampleRate;
+                double last = song->bpm;
+                for (int b = 0; b < 100000; ++b) {
+                    const double s0 = als.beatToSeconds(barZeroBeat + b * bpb), s1 = als.beatToSeconds(barZeroBeat + (b + 1) * bpb);
+                    if (s0 > totalSec || s1 <= s0) break;
+                    const double v = std::round(als.beatsPerBar * 60.0 / (s1 - s0) * 10000.0) / 10000.0;
+                    if (std::fabs(v - last) > 0.005) {
+                        song->barTempos.push_back({b + 1, v});
+                        last = v;
+                    }
+                }
+                song->rebuildBarTempoMap();
+            }
             for (const auto& loc : als.locators) {
-                const double frames = als.beatToSeconds(loc.beat) * song->sampleRate;
-                const int bar = int(std::lround((frames - double(song->gridOffset)) / song->framesPerBar())) + 1;
+                const int bar = int(std::lround((loc.beat - barZeroBeat) / bpb)) + 1;
                 if (bar < 1) continue;
                 std::string clean = loc.name;
                 for (char& c : clean)
@@ -704,9 +726,9 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
                 if (!alsStarts.empty() && alsStarts.back().first == bar) { alsStarts.back().second = name; continue; }
                 alsStarts.push_back({bar, name});
             }
-            if (als.tempoChanges())
-                report.warnings.push_back("o andamento muda em algum ponto do projeto (ex.: ritardando no fim); o Palco usa " +
-                                          std::to_string(song->bpm).substr(0, 5) + " BPM");
+            if (!song->barTempos.empty())
+                report.warnings.push_back("o andamento muda em " + std::to_string(song->barTempos.size()) +
+                                          " compasso(s) (ex.: ritardando): a grade acompanha o click do VS");
         } else {
             report.warnings.push_back("projeto do Ableton não lido: " + alsError);
         }
@@ -714,7 +736,8 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
 
     int64_t len = 0;
     for (const auto& st : song->stems) len = std::max(len, st.numFrames());
-    const int bars = std::max(1, int(std::ceil(double(len - song->gridOffset) / song->framesPerBar())));
+    int bars = std::max(1, int(std::ceil(double(len - song->gridOffset) / song->framesPerBar())));
+    if (!song->tempoMap.empty()) bars = std::max(1, song->barAt(len - 1));
     while (!alsStarts.empty() && alsStarts.back().first > bars) alsStarts.pop_back();
     detectSections(*song, bars, report, alsStarts);
     if (importCancelled()) {  // seções pela metade: não devolve nada (e ninguém grava .palco parcial)
@@ -745,6 +768,10 @@ bool writeSongFile(const Song& song, const ImportReport& report, const std::stri
     if (song.padKey >= 0) out << "pad_key " << keys[song.padKey] << "       # tom do pad escolhido à mão\n";
     if (offBase) out << "offset " << double(offBase) / song.sampleRate << "  # silêncio antes do tempo 1 (s)\n";
     if (song.tempoPct) out << "tempo_pct " << song.tempoPct << "     # andamento ajustado (%)\n";
+    if (!song.barTempos.empty()) {
+        out << "# Andamento que muda (o click do VS acompanha): compasso e BPM a partir dele\n";
+        for (const auto& bt : song.barTempos) out << "tempo_bar " << bt.first << " " << bt.second << "\n";
+    }
     if (!song.generateClick) out << "click off       # o VS já tem click\n";
     out << "\n# Seções: nome, compasso inicial, número de compassos. Exemplo:\n"
            "#   section Intro 1 4\n#   section Verso 5 8\n";
@@ -1211,6 +1238,10 @@ std::unique_ptr<Song> openMedleyFile(const std::string& path, const std::string&
     std::map<std::string, std::unique_ptr<Song>> cache;
     std::vector<const Song*> src;
     for (const auto& seg : m.segments) {
+        if (seg.rest) {  // compassos vazios: sem VS
+            src.push_back(nullptr);
+            continue;
+        }
         const std::string real = fromSetlistPath(seg.source, libRoot);
         auto it = cache.find(real);
         if (it == cache.end()) {
