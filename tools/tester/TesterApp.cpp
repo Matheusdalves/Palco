@@ -2632,14 +2632,14 @@ void TesterApp::drawRail() {
     const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
     dl->AddLine(ImVec2(wp.x + W - 1, wp.y), ImVec2(wp.x + W - 1, wp.y + ws.y), col(kLine));
 
-    // marca: só a logo (40 px), centralizada na largura da barra, com respiro em cima e embaixo
+    // marca: só a esfera (40 px, cantos transparentes), centralizada na largura da barra
     {
         const float lg = 40 * S;
         const ImVec2 lp(std::floor(wp.x + (W - lg) / 2), std::floor(wp.y + 30 * S));
         if (logoTex_) {
-            dl->AddImageRounded(ImTextureID(logoTex_), lp, lp + ImVec2(lg, lg), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 10 * S);
-        } else {  // sem a imagem: quadradinho azul com ondas
-            gradRectDiag(dl, lp, lp + ImVec2(lg, lg), lighten(kAccentSys, 0.15f), darken(kAccentSys, 0.30f), 10 * S);
+            dl->AddImage(ImTextureID(logoTex_), lp, lp + ImVec2(lg, lg));
+        } else {  // sem a imagem: círculo azul com ondas
+            dl->AddCircleFilled(lp + ImVec2(lg / 2, lg / 2), lg / 2, col(kAccentSys), 48);
             for (int i = 0; i < 4; ++i) {
                 const float hh = (i == 1 || i == 2 ? 10.0f : 6.0f) * S;
                 const float x = lp.x + lg / 2 - 9.5f * S + float(i) * 6 * S;
