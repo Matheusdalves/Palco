@@ -226,6 +226,7 @@ private:
     // A música passa pelo stretcher: tom mudado ou andamento mudado (correção de tom).
     bool stretching() const { return transpose_ != 0 || (main_.song && (main_.song->pitchFix != 0.0 || main_.song->pitchMapActive)); }
     const PitchSeg* appliedPitch_ = nullptr;  // medley: trecho cujo tom está aplicado
+    float padGate_ = 1.0f;                    // medley: pad nos compassos vazios (1 = soando)
     void renderClick(int offset, int numFrames);
     void applyDefaultRouting();
     // Arranjo: a música toca os itens de Song::order em sequência; no fim de cada item há um

@@ -1000,6 +1000,17 @@ void Engine::processBlock(float* const* outputs, int n) {
         for (int i = 0; i < kPadParamCount; ++i) pp.v[i] = padParams_[i].load(std::memory_order_relaxed);
         pad_.setParams(pp);
         pad_.render(bus(BusPad, 0), bus(BusPad, 1), n);
+        const float target = appliedPitch_ && appliedPitch_->padOff && playing_ ? 0.0f : 1.0f;
+        if (padGate_ != 1.0f || target != 1.0f) {  // medley: compassos vazios sem pad
+            const float step = 1.0f / float(std::max(1.0, config_.sampleRate * 0.02));
+            float* pl = bus(BusPad, 0);
+            float* pr = bus(BusPad, 1);
+            for (int i = 0; i < n; ++i) {
+                padGate_ += std::clamp(target - padGate_, -step, step);
+                pl[i] *= padGate_;
+                pr[i] *= padGate_;
+            }
+        }
     }
 
     // Ganho dos barramentos com rampa (sem estalos) e mixagem pela matriz.

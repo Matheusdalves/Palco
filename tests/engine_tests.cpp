@@ -1373,6 +1373,76 @@ static void test_medley_transpose_tempo_and_crossfade() {
     CHECK(std::fabs(fb / 740.8 - 1.0) < 0.015);
 }
 
+// Medley: 1 compasso vazio entre 120 e 100 BPM (andamento do trecho seguinte) e meio compasso (anacruse).
+static void test_medley_rest_and_pickup() {
+    auto a = medleySource(120, 0, 440, 300);
+    auto b = medleySource(100, 2, 660, 800);
+    // 1) compassos vazios: A (Verso) + 1 compasso vazio + B (Refrão)
+    Medley m;
+    m.segments.push_back({"A", 1, "", 0, 0, 0, 1, 0});
+    MedleySegment rest;
+    rest.rest = true;
+    rest.restBars = 1;
+    m.segments.push_back(rest);
+    m.segments.push_back({"B", 2, "", 0, 0, 0, 1, 0});
+    Medley back;
+    std::string err;
+    CHECK(medleyFromText(medleyToText(m), back, err) && back.segments.size() == 3 && back.segments[1].rest && back.segments[1].restBars == 1);
+    auto med = buildMedleySong(m, {a.get(), nullptr, b.get()}, err);
+    CHECK(med != nullptr);
+    if (!med) return;
+    const int64_t aEnd = std::llround(16 * kSr * 60.0 / 120.0), bar100 = std::llround(4 * kSr * 60.0 / 100.0);
+    CHECK(med->sections.size() == 3 && med->sections[1].name == "Pausa 1");
+    CHECK(med->sectionStart(1) == aEnd && med->sectionStart(2) == aEnd + bar100);  // B entra no tempo 1 seguinte
+    CHECK(med->beatToFrame(17) == aEnd + std::llround(kSr * 60.0 / 100.0));       // o click da pausa já no andamento de B
+    Rig rig(4, 512, true);
+    const int64_t total = med->sectionStart(2) + 48000;
+    rig.engine.setSong(std::move(med));
+    rig.engine.play();
+    std::vector<float> click, band, guide;
+    for (int64_t done = 0; done < total; done += 4800) {
+        rig.run(4800);
+        click.insert(click.end(), rig.out[2].begin(), rig.out[2].end());
+        band.insert(band.end(), rig.out[0].begin(), rig.out[0].end());
+        guide.insert(guide.end(), rig.out[3].begin(), rig.out[3].end());
+    }
+    auto loud = [&](const std::vector<float>& x, int64_t f, int64_t len) {
+        float pk = 0;
+        for (int64_t i = f; i < f + len; ++i) pk = std::max(pk, std::fabs(x[size_t(i)]));
+        return pk;
+    };
+    // click nos tempos da pausa (100 BPM) e silêncio entre eles
+    CHECK(loud(click, aEnd, 400) > 0.05f && loud(click, aEnd + 28800, 400) > 0.05f && loud(click, aEnd + 6000, 6000) < 0.01f);
+    // banda em silêncio na pausa (fora das emendas de 5 ms); B entra no tempo 1
+    CHECK(loud(band, aEnd + 600, bar100 - 1200) < 0.01f && loud(band, aEnd + bar100 + 600, 4800) > 0.1f);
+    // guia: no fim da pausa, o aviso do VS B (fim do Verso de B: 900 Hz)
+    const double g = freqAt(guide, aEnd + bar100 - 14000, 9600);
+    std::printf("  medley com pausa: guia no fim da pausa %.0f Hz (esperado 900)\n", g);
+    CHECK(std::fabs(g / 900.0 - 1.0) < 0.02);
+
+    // 2) meio compasso antes da seção que entra: os tempos 3 e 4 sem acento, a seção no 1 com acento
+    Medley h;
+    h.segments.push_back({"A", 1, "", 0, 0, 0, 1, 0});
+    h.segments.push_back({"B", 2, "", 0, 0, 0, 1, -1});
+    CHECK(medleyFromText(medleyToText(h), back, err) && back.segments[1].gapBars == -1);
+    auto hm = buildMedleySong(h, {a.get(), b.get()}, err);
+    CHECK(hm != nullptr);
+    if (!hm) return;
+    const int64_t beat100 = std::llround(kSr * 60.0 / 100.0);
+    CHECK(hm->sectionStart(1) == aEnd && hm->sectionStart(2) == aEnd + 2 * beat100);
+    Rig r2(4, 512, true);
+    r2.engine.setSong(std::move(hm));
+    r2.engine.play();
+    std::vector<float> c2;
+    for (int64_t done = 0; done < aEnd + 3 * beat100 + 9600; done += 4800) {
+        r2.run(4800);
+        c2.insert(c2.end(), r2.out[2].begin(), r2.out[2].end());
+    }
+    const double f3 = freqAt(c2, aEnd + 10, 470), f4 = freqAt(c2, aEnd + beat100 + 10, 470), f1 = freqAt(c2, aEnd + 2 * beat100 + 10, 470);
+    std::printf("  meio compasso: tempos 3 e 4 %.0f / %.0f Hz (sem acento: 1000), tempo 1 da seção %.0f Hz (acento: 1600)\n", f3, f4, f1);
+    CHECK(std::fabs(f3 - 1000) < 80 && std::fabs(f4 - 1000) < 80 && std::fabs(f1 - 1600) < 120);
+}
+
 // Ponte da 2ª interface: relógios diferentes por 10 minutos simulados.
 static void runLink(double secClock, int& under, int& over, double& minFill, double& maxFill, double& lastRatio, bool& smooth) {
     DeviceLink link;
@@ -1553,6 +1623,7 @@ int main() {
         {"andamento: custo de CPU", test_tempo_cpu_cost},
         {"medley: 2 músicas, click, emenda, guia e pad", test_medley_two_songs},
         {"medley: tom, andamento e crossfade por trecho", test_medley_transpose_tempo_and_crossfade},
+        {"medley: compassos vazios e meio compasso", test_medley_rest_and_pickup},
         {"2ª interface: blocos iguais", test_device_link_same_blocks},
         {"2ª interface: deriva de relógio por 10 min", test_device_link_drift},
         {"duas interfaces: portas e rotas", test_two_devices_mapping},

@@ -6,6 +6,7 @@
 // Arquivo .medley (texto UTF-8, em Documentos\Palco\VS\Medleys):
 //   nome Louvor de abertura
 //   trecho <tom> <andamento %> <junção 0 corte|1 crossfade> <compassos do crossfade> <compassos de pausa> <seção>\t<VS>\t<rótulo>
+//   compassos <N> <0 seguinte|1 anterior> <click> <contagem falada> <pad>\t<rótulo>   (compassos vazios)
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,7 +23,13 @@ struct MedleySegment {
     int tempoPct = 0;    // andamento a mais neste trecho (%)
     int join = 0;        // entrada vindo de outra música: 0 corte no compasso, 1 crossfade
     int xfadeBars = 1;   // 1..4
-    int gapBars = 0;     // contagem/pausa antes deste trecho (vindo de outra música)
+    int gapBars = 0;     // contagem/pausa antes deste trecho (vindo de outra música); -1 = meio compasso (os tempos finais)
+    // "Compassos vazios" (pausa em qualquer ponto): a banda fica em silêncio; andamento e compasso
+    // do trecho seguinte (ou do anterior); click e pad opcionais.
+    bool rest = false;
+    int restBars = 1;      // 1..16
+    int restRef = 0;       // 0 = trecho seguinte, 1 = trecho anterior
+    bool restClick = true, restCount = false, restPad = true;
 };
 
 struct Medley {
