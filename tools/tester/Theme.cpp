@@ -14,7 +14,9 @@ ImVec4 soften(const ImVec4& c, float t) {
 }
 
 void shadow(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, float S, float strength) {
-    // Desenhada por fora (contornos crescentes), então não escurece o conteúdo do cartão.
+    // v36: visual plano, sem sombras (mantida a assinatura para não mexer nas chamadas).
+    (void)dl, (void)a, (void)b, (void)r, (void)S, (void)strength;
+    if (true) return;
     for (int i = 1; i <= 6; ++i) {
         const float g = float(i) * 1.5f * S;
         const float dy = 2.0f * S;
@@ -85,8 +87,8 @@ void applyTheme(float scale) {
 
     ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
-    s.WindowRounding = 12;
-    s.ChildRounding = 12;
+    s.WindowRounding = 10;
+    s.ChildRounding = 10;
     s.FrameRounding = 8;
     s.PopupRounding = 10;
     s.GrabRounding = 8;  // pílula
@@ -119,15 +121,15 @@ void applyTheme(float scale) {
     c[ImGuiCol_Button] = kBtn;
     c[ImGuiCol_ButtonHovered] = kBtnHover;
     c[ImGuiCol_ButtonActive] = ImVec4(0.322f, 0.322f, 0.333f, 1);
-    c[ImGuiCol_Header] = ImVec4(kAccentSys.x, kAccentSys.y, kAccentSys.z, 0.22f);
+    c[ImGuiCol_Header] = kSurf;
     c[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.06f);
-    c[ImGuiCol_HeaderActive] = ImVec4(kAccentSys.x, kAccentSys.y, kAccentSys.z, 0.32f);
+    c[ImGuiCol_HeaderActive] = kBtnHover;
     c[ImGuiCol_CheckMark] = kAccent;
-    c[ImGuiCol_SliderGrab] = kAccentSys;
-    c[ImGuiCol_SliderGrabActive] = kAccentHover;
+    c[ImGuiCol_SliderGrab] = kMuted;
+    c[ImGuiCol_SliderGrabActive] = kText;
     c[ImGuiCol_Separator] = kLine;
-    c[ImGuiCol_SeparatorHovered] = kAccentHover;
-    c[ImGuiCol_SeparatorActive] = kAccentSys;
+    c[ImGuiCol_SeparatorHovered] = kMuted;
+    c[ImGuiCol_SeparatorActive] = kText;
     c[ImGuiCol_Tab] = kBtn;
     c[ImGuiCol_TabHovered] = kBtnHover;
     c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
@@ -138,7 +140,7 @@ void applyTheme(float scale) {
     c[ImGuiCol_TableBorderLight] = kLine;
     c[ImGuiCol_TableBorderStrong] = kLine;
     c[ImGuiCol_TableRowBgAlt] = ImVec4(1, 1, 1, 0.025f);
-    c[ImGuiCol_TextSelectedBg] = ImVec4(kAccentSys.x, kAccentSys.y, kAccentSys.z, 0.35f);
+    c[ImGuiCol_TextSelectedBg] = ImVec4(1, 1, 1, 0.20f);
     c[ImGuiCol_NavHighlight] = kAccent;
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.55f);
     c[ImGuiCol_ResizeGrip] = ImVec4(0, 0, 0, 0);
