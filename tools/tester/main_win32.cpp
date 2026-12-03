@@ -202,17 +202,20 @@ void* loadLogoTexture(int& w, int& h) {
             D3D11_TEXTURE2D_DESC d{};
             d.Width = tw;
             d.Height = th;
-            d.MipLevels = 1;
+            // com mipmaps: o PNG de 256 px reduzido a ~40 px fica liso (filtro linear entre níveis)
+            d.MipLevels = 0;
             d.ArraySize = 1;
             d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             d.SampleDesc.Count = 1;
             d.Usage = D3D11_USAGE_DEFAULT;
-            d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            D3D11_SUBRESOURCE_DATA sub{px.data(), tw * 4, 0};
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
             ID3D11Texture2D* tex = nullptr;
-            if (SUCCEEDED(g_device->CreateTexture2D(&d, &sub, &tex))) {
+            if (SUCCEEDED(g_device->CreateTexture2D(&d, nullptr, &tex))) {
+                g_context->UpdateSubresource(tex, 0, nullptr, px.data(), tw * 4, 0);
                 ID3D11ShaderResourceView* srv = nullptr;
                 if (SUCCEEDED(g_device->CreateShaderResourceView(tex, nullptr, &srv))) {
+                    g_context->GenerateMips(srv);
                     out = srv;
                     w = int(tw);
                     h = int(th);
