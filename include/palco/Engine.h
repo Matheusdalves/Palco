@@ -53,6 +53,9 @@ public:
     // contagem antes do primeiro item). Sem arranjo é igual a seek().
     bool seekItem(int item, int64_t frame);
     bool goToSong(int index);    // parado: prepara a música; tocando: troca usando a transição da atual
+    // Toca a música `index` do início. Parado: só começa. Tocando outra: a atual sai com fade
+    // (fadeSeconds) e a nova começa já, cheia. Tocando a própria: nada muda.
+    bool playSong(int index, double fadeSeconds);
     bool nextSong();
     bool previousSong();
     // Com arranjo ativo (Song::order), o índice é o do ITEM do arranjo; sem arranjo, o da seção.
@@ -180,7 +183,7 @@ private:
     };
     enum class CmdType {
         SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad, PadKey, Transpose, Fade,
-        StemGain, StemMute, BusGain, Route, ClearRoutes, FreeClick, Tempo
+        StemGain, StemMute, BusGain, Route, ClearRoutes, FreeClick, Tempo, PlaySong
     };
     struct Command {
         CmdType type{};

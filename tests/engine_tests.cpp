@@ -871,6 +871,30 @@ static void test_setlist_crossfade() {
     CHECK(rig.out[0][47999] == kSong2 + 72000.0f);  // só a nova, volume cheio
 }
 
+static void test_play_song_fades_out_current() {
+    Rig rig(2);
+    setTwo(rig.engine, Transition{TransitionMode::Stop, 0, 0});
+    rig.engine.playSong(1, 1.0);  // parado: só começa a escolhida
+    rig.run(10);
+    CHECK(rig.engine.isPlaying());
+    CHECK(rig.engine.currentSong() == 1);
+    CHECK(rig.out[0][0] == kSong2);
+    rig.engine.playSong(0, 1.0);  // tocando a 2: ela sai com fade de 1 s e a 1 começa cheia
+    rig.run(24000);
+    CHECK(rig.engine.currentSong() == 0);
+    CHECK(rig.engine.isCrossfading());
+    rig.run(1);  // meio do fade: metade da 2 (no frame 24010) + a 1 inteira (frame 24000)
+    const float expected = 0.5f * (kSong2 + 24010.0f) + 24000.0f;
+    CHECK(std::fabs(rig.out[0][0] - expected) / expected < 0.001f);
+    rig.run(30000);
+    CHECK(!rig.engine.isCrossfading());
+    CHECK(rig.out[0][29999] == 54000.0f);  // só a nova
+    rig.engine.playSong(0, 1.0);  // a própria: nada muda
+    rig.run(1);
+    CHECK(!rig.engine.isCrossfading());
+    CHECK(rig.out[0][0] == 54001.0f);
+}
+
 static void test_seek_past_crossfade_point() {
     Rig rig(2);
     setTwo(rig.engine, Transition{TransitionMode::Crossfade, 0, 1.0});
@@ -1611,6 +1635,7 @@ int main() {
         {"setlist: automático com contagem", test_setlist_auto_advance_with_count_in},
         {"setlist: crossfade", test_setlist_crossfade},
         {"setlist: avançar além do ponto de crossfade", test_seek_past_crossfade_point},
+        {"setlist: tocar outra música com fade da atual", test_play_song_fades_out_current},
         {"setlist: ir para música, próxima e anterior", test_go_to_song_and_steps},
         {"pad contínuo entre músicas", test_pad_continuous_between_songs},
         {"MIDI: mapa padrão", test_midi_default_map},
