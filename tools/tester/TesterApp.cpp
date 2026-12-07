@@ -3607,8 +3607,6 @@ void TesterApp::drawSongStrip() {
             setLiveLayout(0);
         if (chipButton("toapar", ImVec2(rx + bwP + 6 * S, headP.y - 3 * S), ImVec2(bwA, bhh), "Aparência", false, kAccent, "Tema e layout da tela Ao vivo"))
             openAppearance_ = true;
-        const float pw = std::min(440 * S, rx - headP.x - 200 * S);
-        if (pw > 160 * S) livePill("livepill", ImVec2(rx - 12 * S - pw, headP.y - 5 * S), ImVec2(pw, 26 * S));
         ImGui::SetCursorScreenPos(back);
     }
 
@@ -3649,7 +3647,8 @@ void TesterApp::drawSongStrip() {
         const ImVec4 cbg = i == foc ? mix(kBtn, kAccent, 0.16f) : lit ? kBtnHover : kBtn;  // v38b: a da tela tingida com a cor do tema
         dl->AddRectFilled(q, qb, col(mix(cbg, lighten(kBtnHover, 0.04f), h * 0.6f)), cr);
         if (i == foc) dl->AddRect(q, qb, col(kAccent, 0.85f), cr, 0, 1.5f * S);
-        const bool cued = i == foc && foc != cur;  // aberta enquanto outra toca
+        if (i == cur && foc != cur && playing)  // a que toca, com outra aberta na tela: borda piscando suave (~1 s)
+            dl->AddRect(q, qb, col(kGreen, 0.3f + 0.6f * (0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 6.2832f))), cr, 0, 2.0f * S);
         // "capa": quadradinho com degradê gerado pelo nome e as iniciais
         const float cs = cardH - 16 * S;
         const ImVec2 ca(q.x + 8 * S, q.y + 8 * S), cb(ca.x + cs, ca.y + cs);
@@ -3679,8 +3678,6 @@ void TesterApp::drawSongStrip() {
             chip(dl, ImVec2(cx, chy), e.clickBars > 0 ? "só click" : "só click · sem fim", chipBg, lighten(chipFg, 0.3f), &w);
         else if (e.temp)  // aberta da Biblioteca só para ouvir/editar
             chip(dl, ImVec2(cx, chy), "fora da setlist", alpha(kAmber, 0.16f), kAmber, &w);
-        else if (cued)  // escolhida com um clique enquanto outra toca
-            chip(dl, ImVec2(cx, chy), "aberta \xC2\xB7 Play troca", alpha(kAccent, 0.18f), kAccent, &w);
         else if (i == cur)  // música atual: "tocando" (verde-água) ou "pronta" no lugar da duração
             chip(dl, ImVec2(cx, chy), playing ? "tocando" : "pronta", ImVec4(0, 0, 0, 0), kGreen, &w);
         else
@@ -5119,14 +5116,13 @@ void TesterApp::drawStageSetlist(float h) {
         const float hh = anim(ImGui::GetItemID(), hv);
         if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) selectSong(i);
         if (hv) ImGui::SetTooltip("%s\nClique: abrir esta música (a que toca continua; Play troca com fade)", s.title.c_str());
-        const bool cued = i == foc && foc != cur;  // aberta enquanto outra toca
         const bool isCur = i == foc;  // a da tela
         const bool isLive = i == cur;  // a que toca
         const bool done = cur >= 0 && i < cur;
         const float dim = done ? 0.55f : 1.0f;
         cl->AddRectFilled(a, b, col(mix(isCur ? T.surf2 : T.surf, lighten(T.surf2, 0.04f), hh)), rr);
         if (isCur) cl->AddRect(a, b, col(kAccent), rr, 0, 2.0f * S);
-        else if (isLive && playing) cl->AddRect(a, b, col(kGreen, 0.7f), rr, 0, 1.5f * S);
+        else if (isLive && playing) cl->AddRect(a, b, col(kGreen, 0.3f + 0.6f * (0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 6.2832f))), rr, 0, 2.0f * S);  // a que toca, com outra aberta: borda piscando (~1 s)
         else if (i == selected_) cl->AddRect(a, b, col(kMuted, 0.5f), rr, 0, 1.0f * S);
         char num[8];
         std::snprintf(num, sizeof num, "%d", i + 1);
@@ -5138,8 +5134,8 @@ void TesterApp::drawStageSetlist(float h) {
         char sub[64];
         const int kk = s.key >= 0 ? ((s.key + s.transpose) % 12 + 12) % 12 : -1;
         std::snprintf(sub, sizeof sub, "%s  \xC2\xB7  %g BPM%s", kk >= 0 ? kKeys[kk] : (e.isClick ? "click" : "?"), s.bpm,
-                      isLive && playing ? "  \xC2\xB7  tocando" : cued ? "  \xC2\xB7  aberta" : "");
-        text(cl, uiFonts().mid, ImVec2(tx, b.y - 27 * S), isLive && playing ? kGreen : cued ? kAccent : alpha(lighten(kMuted, 0.1f), dim),
+                      isLive && playing ? "  \xC2\xB7  tocando" : "");
+        text(cl, uiFonts().mid, ImVec2(tx, b.y - 27 * S), isLive && playing ? kGreen : alpha(lighten(kMuted, 0.1f), dim),
              ellipsize(uiFonts().mid, sub, tw).c_str());
         if (isLive && s.lengthFrames > 0 && engine_) {  // progresso fino com o gradiente da logo (a que toca)
             const float t = float(std::clamp(double(std::max<int64_t>(0, engine_->positionFrames())) / double(s.lengthFrames), 0.0, 1.0));
@@ -5237,11 +5233,8 @@ void TesterApp::drawStageNow(Entry* e, ImVec2 a, ImVec2 b) {
     float y = a.y + 16 * S;
     const palco::Song* s = e ? e->master.get() : nullptr;
     {
-        const bool open = !viewLive();
-        const std::string head = s ? (open ? "Aberta  \xC2\xB7  " : "Agora  \xC2\xB7  ") + s->title : std::string("Agora");
-        const float pw = open ? std::min(380 * S, (x1 - x0) * 0.62f) : 0.0f;
-        text(dl, uiFonts().mid, ImVec2(x0, y), open ? kAccent : kMuted, ellipsize(uiFonts().mid, head, x1 - x0 - pw - 10 * S).c_str());
-        if (open) livePill("livepillst", ImVec2(x1 - pw, y - 5 * S), ImVec2(pw, 28 * S));
+        const std::string head = s ? "Agora  ·  " + s->title : std::string("Agora");
+        text(dl, uiFonts().mid, ImVec2(x0, y), kMuted, ellipsize(uiFonts().mid, head, x1 - x0).c_str());
     }
     y += 22 * S;
     if (!s || !engine_) {
