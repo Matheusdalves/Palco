@@ -16,6 +16,12 @@ struct UiFonts {
     ImFont* heavy = nullptr;    // marca d'água dos cartões
     ImFont* icon = nullptr;     // Segoe Fluent Icons / MDL2
     ImFont* iconBig = nullptr;
+    // v38, modo Palco (leitura a 2 m): carregadas nos tamanhos de uso para não borrar
+    ImFont* stageName = nullptr;  // seção atual, 86 px extra-bold (Segoe UI Black)
+    ImFont* stageNext = nullptr;  // próxima seção, 44 px bold
+    ImFont* numHuge = nullptr;    // tempo decorrido, 104 px, dígitos tabulares (Bahnschrift)
+    ImFont* num48 = nullptr;      // números médios (48 px)
+    ImFont* num28 = nullptr;      // números das caixinhas (28 px)
 };
 
 UiFonts& uiFonts();

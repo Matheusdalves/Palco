@@ -18,6 +18,7 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
   - Atalhos "Palco (mais recente).lnk" em `Versões\` e na Área de Trabalho (`C:\Users\Cleide Damasceno\OneDrive\Área de Trabalho`).
+  - **v38 (07/12/2026, TESTE, atalho "Palco v38 (teste)"; "mais recente" ainda aponta para a v37):** modo Palco na tela Ao vivo (`drawStage*`, padrão) x Completo/Preparar (Tab); temas em `Theme.cpp` (struct `Tokens`, `setTheme`, config `tema`/`layout_ao_vivo`); popup Aparência.
   - **Atual: v35** (02/12/2026, visual estilo Apple + logo; tema em `tools/tester/Theme.h/.cpp`, ícone/logo em `tools/tester/res/palco.rc`). v34 = Edit VS/Medley. A v33 recebeu fix1 a fix12 (guia/click do VS no tom original com andamento: `cueStretch_`) no lugar; backups `palco_tester.exe.antes-fixN`. Na v34 o modelo de voz é hardlink do da v33.
 - **Biblioteca de VS:** `C:\Users\Cleide Damasceno\Documents\Palco\VS` (padrão; o config tem a linha `library`). Uma subpasta por VS.
 - **Falhas:** `<pasta Palco>\falhas` (a pasta acima de `Versões`): `.dmp`, `.txt` com o RVA e `ultima-falha.txt`. O Palco avisa na abertura seguinte.
@@ -26,7 +27,8 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
 - **Ganchos de ambiente** (capturas/testes; com PALCO_BIBLIOTECA o config nunca é gravado):
   - `PALCO_TELA=0..7`: tela inicial (7 Edit VS; 0 Ao vivo, 1 Setlist, 2 Pad, 3 Devices, 4 MIDI, 5 Ajuda, 6 Biblioteca).
   - `PALCO_CAPTURA="música|seção|seção do pulo[|arranjo|editor|secao|padkey]"`: toca em SILÊNCIO e agenda um pulo; nada de rascunho nem de pergunta ao fechar.
-  - `PALCO_ABRIR=seletor|click|soclick|catalogo|saidas|medley`: abre uma das caixas ao iniciar (catalogo = "+" de Devices; saidas = "Saídas da …" da interface ativa). `PALCO_BIBLIOTECA=<pasta>`: outra biblioteca, só nesta execução.
+  - `PALCO_TEMA=premium|dourado|calmo|aurora|preto` e `PALCO_LAYOUT=palco|completo` (v38: só nesta execução).
+  - `PALCO_ABRIR=seletor|click|soclick|catalogo|saidas|medley|aparencia`: abre uma das caixas ao iniciar (catalogo = "+" de Devices; saidas = "Saídas da …" da interface ativa). `PALCO_BIBLIOTECA=<pasta>`: outra biblioteca, só nesta execução.
   - Testes: `PALCO_TESTE_EDICAO`, `_RESPOSTA`, `_TROCA`, `_PASTA`, `_SAIDAS`, `_FALHA`, `_BIB`, `_SOCLICK` (ver `TesterApp.cpp`).
 - **Scripts auxiliares** (ficam no scratchpad da sessão e podem sumir; refazer se preciso):
   - `shots.ps1 -Exe -Out [-Tela] [-Captura] [-Wait]`: fecha o Palco SÓ se não houver `edicao-nao-salva.txt`, abre com os ganchos, captura a janela (PrintWindow) e fecha.
