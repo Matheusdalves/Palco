@@ -2430,11 +2430,13 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
     const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
     const float hv = anim(ImGui::GetItemID(), hovered || active);
     float* tpos = ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("t"), 0.0f);
+    bool* rst = ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("rst"), false);  // depois do clique duplo: ignora o arraste até soltar
+    if (!active) *rst = false;
     const ImGuiIO& io = ImGui::GetIO();
     const ImVec2 m = ImGui::GetMousePos();
     const bool onCap = std::fabs(m.y - capY) <= capH / 2 + 3 * S;
     if (ImGui::IsItemActivated()) *tpos = onCap ? faderPos(*db) : std::clamp((fy1 - m.y) / (fy1 - fy0), 0.0f, 1.0f);
-    if (active) {
+    if (active && !*rst) {
         if (!ImGui::IsItemActivated()) *tpos = std::clamp(*tpos - io.MouseDelta.y / (fy1 - fy0) * (io.KeyCtrl ? 0.15f : 1.0f), 0.0f, 1.0f);
         const float v = faderDb(*tpos);
         if (std::fabs(v - *db) > 1e-4f) {
@@ -2446,15 +2448,17 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
         *db = std::clamp(*db + io.MouseWheel * (io.KeyCtrl ? 0.1f : 1.0f), kFaderMin, kFaderMax);
         changed = true;
     }
-    if (hovered && onCap && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {  // capa ou trilho: 0 dB
         *db = 0;
+        *tpos = faderPos(0);
+        *rst = true;
         changed = true;
     }
     char val[24];
     if (faderIsOff(*db)) std::snprintf(val, sizeof val, "-\xE2\x88\x9E");
     else std::snprintf(val, sizeof val, "%+.1f", *db);
     if (std::fabs(*db) < 0.05f) std::snprintf(val, sizeof val, "0.0");
-    if (hovered && !active) ImGui::SetTooltip("%s: %s dB\nArraste (Ctrl = fino), rodinha do mouse\nClique duplo na capa: 0 dB", name.c_str(), val);
+    if (hovered && !active) ImGui::SetTooltip("%s: %s dB\nArraste (Ctrl = fino), rodinha do mouse\nClique duplo: 0 dB", name.c_str(), val);
 
     // capa 30×16 clara (#E9EDF2 -> #9AA3AD) com sombra e um risco central na cor do canal
     const float cy = std::round(yOf(*db));
@@ -5446,7 +5450,9 @@ void TesterApp::drawStageFooter(ImVec2 a, ImVec2 b) {
         const float tx0 = gx, tx1 = gx + colW;
         const float trackY = cy + 6 * S, trackH = 10 * S;
         bool changed = false;
-        if (act && !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        bool* rst = ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("rst"), false);  // depois do clique duplo: ignora o arraste até soltar
+        if (!act) *rst = false;
+        if (act && !*rst && !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             const float nd = faderDb((ImGui::GetMousePos().x - tx0) / (tx1 - tx0));
             const float sn = std::fabs(nd) < 0.6f ? 0.0f : nd;  // encaixa no 0 dB
             if (sn != *g.db) {
@@ -5456,6 +5462,7 @@ void TesterApp::drawStageFooter(ImVec2 a, ImVec2 b) {
         }
         if (hv && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             *g.db = 0;
+            *rst = true;
             changed = true;
         }
         if (hv && ImGui::GetIO().MouseWheel != 0) {
@@ -5463,6 +5470,7 @@ void TesterApp::drawStageFooter(ImVec2 a, ImVec2 b) {
             changed = true;
         }
         if (changed) applyBusGains();
+        if (hv && !act) ImGui::SetTooltip("%s\nArraste ou use a rodinha do mouse\nClique duplo: 0 dB", g.name);
         const bool off = faderIsOff(*g.db);
         dl->AddCircleFilled(ImVec2(gx + 5 * S, ty + FS(uiFonts().mid) / 2 + 1 * S), 4.5f * S, col(off ? alpha(g.c, 0.35f) : g.c), 16);
         text(dl, uiFonts().mid, ImVec2(gx + 16 * S, ty), off ? kMuted : kText, g.name);
@@ -8276,6 +8284,7 @@ bool knob(const char* id, const char* label, float* v, float mn, float mx, float
     }
     if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         *v = def;
+        *acc = def;
         changed = true;
     }
     if (hovered && !active) ImGui::SetTooltip("%s: %s\nArraste para cima/baixo (Shift = fino), rodinha do mouse\nClique duplo: volta ao padrão", label, valueText);
