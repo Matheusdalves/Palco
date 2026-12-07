@@ -117,6 +117,7 @@ bool MidiController::handleMessage(const uint8_t* data, size_t size) {
 }
 
 void MidiController::run(const MidiBinding& b, int value) {
+    if (intercept && intercept(b.action)) return;
     // argumentFromValue: program/nota 0 vira música/seção 1.
     const int arg = (b.argumentFromValue ? value + 1 : b.argument) - 1;
     switch (b.action) {

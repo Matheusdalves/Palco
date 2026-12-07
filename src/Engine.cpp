@@ -131,6 +131,7 @@ bool Engine::play() { Command c; c.type = CmdType::Play; return send(c); }
 bool Engine::pause() { Command c; c.type = CmdType::Pause; return send(c); }
 bool Engine::seek(int64_t frame) { Command c; c.type = CmdType::Seek; c.frame = frame; return send(c); }
 bool Engine::goToSong(int i) { Command c; c.type = CmdType::GoToSong; c.a = i; return send(c); }
+bool Engine::playSong(int i, double sec) { Command c; c.type = CmdType::PlaySong; c.a = i; c.value = float(std::max(0.0, sec)); return send(c); }
 bool Engine::nextSong() { Command c; c.type = CmdType::StepSong; c.a = 1; return send(c); }
 bool Engine::previousSong() { Command c; c.type = CmdType::StepSong; c.a = -1; return send(c); }
 bool Engine::seekItem(int item, int64_t frame) { Command c; c.type = CmdType::Seek; c.frame = frame; c.b = item; c.c = 1; return send(c); }
@@ -337,6 +338,24 @@ void Engine::applyCommand(const Command& c) {
             if (target < 0 || target >= numSongs) break;
             if (playing_) changeSong(target, true);
             else { out_.active = false; loadIntoMain(target, 0); }
+            break;
+        }
+        case CmdType::PlaySong: {
+            if (c.a < 0 || c.a >= numSongs) break;
+            if (playing_ && main_.song) {
+                if (c.a == main_.index) break;  // a que já toca: nada muda
+                // a atual sai com fade (já com o fade da música aplicado) e a nova começa cheia
+                const float frames = std::max(1.0f, c.value * float(config_.sampleRate));
+                out_ = main_;
+                out_.fade *= master_;
+                out_.fadeStep = -out_.fade / frames;
+                if (out_.fade <= 0.0f) out_.active = false;
+                loadIntoMain(c.a, 0);
+            } else {
+                out_.active = false;
+                if (c.a != main_.index || !main_.song) loadIntoMain(c.a, 0);
+                playing_ = main_.song != nullptr;
+            }
             break;
         }
         case CmdType::Jump: {

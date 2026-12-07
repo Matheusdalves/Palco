@@ -442,6 +442,18 @@ void TesterApp::openAudio() {
         cbOutputs_ = engine_->config().numOutputs;  // a thread de áudio só usa este (não o outputs_ da tela, que muda a qualquer hora)
         prefetch_ = std::make_unique<palco::Prefetcher>(*engine_);
         midi_ = std::make_unique<palco::MidiController>(*engine_);
+        {
+            palco::Engine* eng = engine_.get();
+            midi_->intercept = [this, eng](palco::MidiAction a) {
+                using A = palco::MidiAction;
+                if ((a == A::PlayPause || a == A::Play) && cue_.load() >= 0 && eng->isPlaying()) {
+                    midiCuePlay_ = true;  // a interface faz a troca (fade da atual e começa a escolhida)
+                    return true;
+                }
+                if (a == A::NextSong || a == A::PreviousSong || a == A::GoToSong) cue_ = -1;
+                return false;
+            };
+        }
         std::string err;
         midi_->loadMap(mapText_, err);
     }
@@ -2779,7 +2791,53 @@ void TesterApp::draw() {
     // (com o foco do teclado visível num controle, o espaço aciona o controle)
     if (engine_ && !ImGui::GetIO().WantTextInput && !ImGui::GetIO().NavVisible && learnAction_ < 0 && !keyIsLearned(ImGuiKey_Space) &&
         ImGui::IsKeyPressed(ImGuiKey_Space, false))
-        engine_->isPlaying() ? engine_->pause() : engine_->play();
+        togglePlay();
+    // Música escolhida com um clique (tocando outra): fica "pronta" até o Play.
+    if (engine_) {
+        if (midiCuePlay_.exchange(false)) togglePlay();
+        const int cq = cue_.load();
+        if (cq >= 0) {
+            if (cq >= int(songs_.size()) || cq == engine_->currentSong()) cue_ = -1;
+            else if (!engine_->isPlaying()) {  // parou (Parar, fim da música): a escolhida vira a atual
+                engine_->goToSong(cq);
+                cue_ = -1;
+            }
+        }
+    }
+}
+
+// Um clique numa música: parado, ela vira a atual (pronta para tocar); tocando outra, fica
+// "pronta" e a atual continua. Clicar na que toca não muda nada.
+void TesterApp::playTooltip() {
+    const int cq = cue_.load();
+    if (engine_ && engine_->isPlaying() && cq >= 0 && cq < int(songs_.size()))
+        ImGui::SetTooltip("Tocar \"%s\": a atual sai com fade de %g s  ·  espaço", songs_[size_t(cq)].master->title.c_str(), kSwitchFadeSeconds);
+    else
+        ImGui::SetTooltip(engine_ && engine_->isPlaying() ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
+}
+
+void TesterApp::selectSong(int i) {
+    if (!engine_ || i < 0 || i >= int(songs_.size())) return;
+    const int cur = engine_->currentSong();
+    if (!engine_->isPlaying()) {
+        cue_ = -1;
+        if (i != cur) engine_->goToSong(i);
+    } else {
+        cue_ = i == cur ? -1 : i;
+    }
+}
+
+// Play/Parar. Com uma música pronta e outra tocando: a atual sai com fade e a pronta começa.
+void TesterApp::togglePlay() {
+    if (!engine_) return;
+    const int cq = cue_.exchange(-1);
+    if (engine_->isPlaying()) {
+        if (cq >= 0 && cq < int(songs_.size()) && cq != engine_->currentSong()) engine_->playSong(cq, kSwitchFadeSeconds);
+        else engine_->pause();
+    } else {
+        if (cq >= 0 && cq < int(songs_.size())) engine_->playSong(cq, kSwitchFadeSeconds);
+        else engine_->play();
+    }
 }
 
 void TesterApp::drawRail() {
@@ -3045,10 +3103,11 @@ void TesterApp::drawHeader() {
         const bool pressed = ImGui::InvisibleButton("play", ImVec2(rP * 2, rP * 2));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
-        drawPlayDisc(dl, c, rP, playing, h);  // v38: Play do tema (gradiente da logo no Premium)
+        const bool cueing = playing && cue_.load() >= 0;  // outra música pronta: o Play troca para ela
+        drawPlayDisc(dl, c, rP, playing && !cueing, h);  // v38: Play do tema (gradiente da logo no Premium)
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
-        if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
-        if (pressed && engine_) playing ? engine_->pause() : engine_->play();
+        if (hovered) playTooltip();
+        if (pressed) togglePlay();
     }
     cx += rP + gap + rS;
     if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
@@ -3455,10 +3514,13 @@ void TesterApp::drawSongStrip() {
         const palco::Song& s = *e.master;
         ImGui::PushID(i);
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        if (ImGui::InvisibleButton("card", ImVec2(cardW, cardH))) selected_ = i;
+        if (ImGui::InvisibleButton("card", ImVec2(cardW, cardH))) {
+            selected_ = i;
+            selectSong(i);  // um clique: escolhe a música (tocando outra, ela fica pronta até o Play)
+        }
         const bool hovered = ImGui::IsItemHovered();
         const bool cardFocus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
-        if (cardFocus && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && engine_) engine_->goToSong(i);
+        if (cardFocus && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) selectSong(i);
         const float h = anim(ImGui::GetItemID(), hovered);
         if (e.isClick) {  // só click: clique duplo edita; botão direito abre o menu
             if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) requestClickProject(i, p.x, p.y, p.x + cardW, p.y + cardH);
@@ -3466,10 +3528,9 @@ void TesterApp::drawSongStrip() {
                 clickMenuIdx_ = i;
                 openClickMenu_ = true;
             }
-            if (hovered) ImGui::SetTooltip("%s (só click)\nClique: selecionar  ·  clique duplo: editar  ·  botão direito: editar, duplicar, excluir", s.title.c_str());
+            if (hovered) ImGui::SetTooltip("%s (só click)\nClique: escolher  ·  clique duplo: editar  ·  botão direito: editar, duplicar, excluir", s.title.c_str());
         } else {
-            if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && engine_) engine_->goToSong(i);
-            if (hovered) ImGui::SetTooltip("%s\nClique duplo: ir para esta música", s.title.c_str());
+            if (hovered) ImGui::SetTooltip("%s\nClique: escolher esta música (tocando outra, ela fica pronta: aperte Play para trocar com fade)", s.title.c_str());
         }
         const ImVec2 q = p;
         const ImVec2 qb = q + ImVec2(cardW, cardH);
@@ -3484,6 +3545,8 @@ void TesterApp::drawSongStrip() {
         const ImVec4 cbg = i == cur ? mix(kBtn, kAccent, 0.16f) : lit ? kBtnHover : kBtn;  // v38b: a atual tingida com a cor do tema
         dl->AddRectFilled(q, qb, col(mix(cbg, lighten(kBtnHover, 0.04f), h * 0.6f)), cr);
         if (i == cur) dl->AddRect(q, qb, col(kAccent, 0.85f), cr, 0, 1.5f * S);
+        const bool cued = i == cue_.load();
+        if (cued) dl->AddRect(q, qb, col(kAccent, 0.35f + 0.4f * (0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 5.0f))), cr, 0, 2.0f * S);
         // "capa": quadradinho com degradê gerado pelo nome e as iniciais
         const float cs = cardH - 16 * S;
         const ImVec2 ca(q.x + 8 * S, q.y + 8 * S), cb(ca.x + cs, ca.y + cs);
@@ -3513,6 +3576,8 @@ void TesterApp::drawSongStrip() {
             chip(dl, ImVec2(cx, chy), e.clickBars > 0 ? "só click" : "só click · sem fim", chipBg, lighten(chipFg, 0.3f), &w);
         else if (e.temp)  // aberta da Biblioteca só para ouvir/editar
             chip(dl, ImVec2(cx, chy), "fora da setlist", alpha(kAmber, 0.16f), kAmber, &w);
+        else if (cued)  // escolhida com um clique enquanto outra toca
+            chip(dl, ImVec2(cx, chy), "pronta \xC2\xB7 aperte Play", alpha(kAccent, 0.18f), kAccent, &w);
         else if (i == cur)  // música atual: "tocando" (verde-água) ou "pronta" no lugar da duração
             chip(dl, ImVec2(cx, chy), playing ? "tocando" : "pronta", ImVec4(0, 0, 0, 0), kGreen, &w);
         else
@@ -4942,17 +5007,21 @@ void TesterApp::drawStageSetlist(float h) {
         ImGui::PushID(i);
         const ImVec2 a(o.x + float(i) * (cw + cg), o.y), b(a.x + cw, a.y + ch);
         ImGui::SetCursorScreenPos(a);
-        if (ImGui::InvisibleButton("sc", b - a)) selected_ = i;
+        if (ImGui::InvisibleButton("sc", b - a)) {
+            selected_ = i;
+            selectSong(i);  // um clique: escolhe (tocando outra, fica pronta até o Play)
+        }
         const bool hv = ImGui::IsItemHovered();
         const float hh = anim(ImGui::GetItemID(), hv);
-        if (hv && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && engine_) engine_->goToSong(i);
-        if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && engine_) engine_->goToSong(i);
-        if (hv) ImGui::SetTooltip("%s\nClique duplo: ir para esta música", s.title.c_str());
+        if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) selectSong(i);
+        if (hv) ImGui::SetTooltip("%s\nClique: escolher esta música (tocando outra, ela fica pronta: aperte Play para trocar com fade)", s.title.c_str());
+        const bool cued = i == cue_.load();
         const bool isCur = i == cur;
         const bool done = cur >= 0 && i < cur;
         const float dim = done ? 0.55f : 1.0f;
         cl->AddRectFilled(a, b, col(mix(isCur ? T.surf2 : T.surf, lighten(T.surf2, 0.04f), hh)), rr);
         if (isCur) cl->AddRect(a, b, col(kAccent), rr, 0, 2.0f * S);
+        else if (cued) cl->AddRect(a, b, col(kAccent, 0.35f + 0.4f * (0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 5.0f))), rr, 0, 2.0f * S);
         else if (i == selected_) cl->AddRect(a, b, col(kMuted, 0.5f), rr, 0, 1.0f * S);
         char num[8];
         std::snprintf(num, sizeof num, "%d", i + 1);
@@ -4964,8 +5033,9 @@ void TesterApp::drawStageSetlist(float h) {
         char sub[64];
         const int kk = s.key >= 0 ? ((s.key + s.transpose) % 12 + 12) % 12 : -1;
         std::snprintf(sub, sizeof sub, "%s  \xC2\xB7  %g BPM%s", kk >= 0 ? kKeys[kk] : (e.isClick ? "click" : "?"), s.bpm,
-                      isCur && playing ? "  \xC2\xB7  tocando" : "");
-        text(cl, uiFonts().mid, ImVec2(tx, b.y - 27 * S), isCur && playing ? kGreen : alpha(lighten(kMuted, 0.1f), dim), ellipsize(uiFonts().mid, sub, tw).c_str());
+                      isCur && playing ? "  \xC2\xB7  tocando" : cued ? "  \xC2\xB7  pronta: Play" : "");
+        text(cl, uiFonts().mid, ImVec2(tx, b.y - 27 * S), isCur && playing ? kGreen : cued ? kAccent : alpha(lighten(kMuted, 0.1f), dim),
+             ellipsize(uiFonts().mid, sub, tw).c_str());
         if (isCur && s.lengthFrames > 0 && engine_) {  // progresso fino com o gradiente da logo
             const float t = float(std::clamp(double(std::max<int64_t>(0, engine_->positionFrames())) / double(s.lengthFrames), 0.0, 1.0));
             const ImVec2 pa(a.x + rr, b.y - 5 * S), pb(b.x - rr, b.y - 2.5f * S);
@@ -5412,10 +5482,11 @@ void TesterApp::drawStageFooter(ImVec2 a, ImVec2 b) {
         ImGui::SetCursorScreenPos(c - ImVec2(rP, rP));
         const bool pressed = ImGui::InvisibleButton("splay", ImVec2(rP * 2, rP * 2));
         const bool hovered = ImGui::IsItemHovered();
-        drawPlayDisc(dl, c, rP, playing, anim(ImGui::GetItemID(), hovered));
+        const bool cueing = playing && cue_.load() >= 0;
+        drawPlayDisc(dl, c, rP, playing && !cueing, anim(ImGui::GetItemID(), hovered));
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
-        if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
-        if (pressed && engine_) playing ? engine_->pause() : engine_->play();
+        if (hovered) playTooltip();
+        if (pressed) togglePlay();
     }
     x += rP * 2 + 16 * S;
     if (roundButton("snext", ImVec2(x + rS, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
@@ -7995,16 +8066,16 @@ void TesterApp::drawSetlistList() {
         ImGui::PushID(i);
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float w = ImGui::GetContentRegionAvail().x;
-        if (ImGui::InvisibleButton("row", ImVec2(w, rowH))) selected_ = i;
+        if (ImGui::InvisibleButton("row", ImVec2(w, rowH))) {
+            selected_ = i;
+            selectSong(i);  // um clique: escolhe (tocando outra, fica pronta até o Play)
+        }
         const bool hovered = ImGui::IsItemHovered();
         if (e.isClick && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
             clickMenuIdx_ = i;
             openClickMenu_ = true;
         }
-        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            if (e.isClick) requestClickProject(i, p.x, p.y, p.x + w, p.y + rowH);
-            else if (engine_) engine_->goToSong(i);
-        }
+        if (hovered && e.isClick && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) requestClickProject(i, p.x, p.y, p.x + w, p.y + rowH);
         const float h = anim(ImGui::GetItemID(), hovered);
         const bool sel = selected_ == i;
         dl->AddRectFilled(p, p + ImVec2(w, rowH), col(sel ? alpha(kAccent, 0.10f) : ImVec4(1, 1, 1, 0.03f * h)), 10 * S);
@@ -9634,7 +9705,8 @@ void TesterApp::runLearned(const std::string& action) {
     if (!engine_) return;
     const bool playing = engine_->isPlaying();
     if (action == "tocar") {
-        playing ? engine_->pause() : engine_->play();
+        (void)playing;
+        togglePlay();
     } else if (action == "proxima") {
         engine_->nextSong();
     } else if (action == "anterior") {

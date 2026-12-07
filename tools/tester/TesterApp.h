@@ -232,6 +232,10 @@ private:
     void drawStageFooter(ImVec2 a, ImVec2 b);
     void drawAppearance();
     void setLiveLayout(int l);
+    void selectSong(int i);   // um clique numa música (tocando outra: fica pronta até o Play)
+    void togglePlay();        // Play/Parar; com uma música pronta, troca com fade
+    void playTooltip();
+    static constexpr double kSwitchFadeSeconds = 2.0;
     int liveLayout_ = 0;            // 0 Palco (padrão), 1 Completo (Preparar); salvo no config
     bool openAppearance_ = false;
     bool themeSaved_ = false;       // o config já tem um tema escolhido
@@ -346,6 +350,8 @@ private:
     // Setlist
     std::vector<Entry> songs_;
     int selected_ = -1;
+    std::atomic<int> cue_{-1};             // música escolhida com um clique enquanto outra toca (-1 nenhuma)
+    std::atomic<bool> midiCuePlay_{false};  // Play do pedal com música pronta: a interface troca
     int lastSong_ = -1;
     std::string message_;
     char pathBuf_[1024] = {};

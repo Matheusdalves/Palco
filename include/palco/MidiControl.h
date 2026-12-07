@@ -2,6 +2,7 @@
 // Controle do motor por MIDI: pedaleiras, teclados e controladores.
 // Não depende de driver: recebe bytes MIDI crus (de RtMidi, CoreMIDI, Android
 // MIDI, Web MIDI...) e chama os métodos de controle do Engine.
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -51,6 +52,10 @@ public:
 
     // Processa uma mensagem MIDI. Retorna true se acionou alguma ação.
     bool handleMessage(const uint8_t* data, size_t size);
+
+    // Opcional: chamado (na thread do MIDI) antes de cada ação; devolver true = a interface
+    // cuida dela e o padrão não roda. Definir antes de começar a receber MIDI.
+    std::function<bool(MidiAction)> intercept;
 
     const std::vector<MidiBinding>& bindings() const { return bindings_; }
 
