@@ -235,6 +235,21 @@ private:
     void selectSong(int i);   // um clique numa música (tocando outra: fica pronta até o Play)
     void togglePlay();        // Play/Parar; com uma música pronta, troca com fade
     void playTooltip();
+    // Música em foco (a da tela): a que toca, ou a aberta com um clique enquanto outra toca.
+    int viewSong() const;
+    bool viewLive() const;      // a da tela é a que está no motor
+    bool viewPlaying() const;   // a da tela está tocando
+    int64_t viewPos() const;
+    int viewSection() const;
+    int viewPending() const;
+    int viewItem() const;
+    int viewPendingItem() const;
+    bool viewLoop() const;
+    void viewSeek(int64_t frame);
+    void viewSeekItem(int item, int64_t frame);
+    void viewJump(int index, palco::Quantize q);
+    void viewTranspose(int semitones);
+    void livePill(const char* id, ImVec2 a, ImVec2 size);
     static constexpr double kSwitchFadeSeconds = 2.0;
     int liveLayout_ = 0;            // 0 Palco (padrão), 1 Completo (Preparar); salvo no config
     bool openAppearance_ = false;
@@ -351,7 +366,9 @@ private:
     std::vector<Entry> songs_;
     int selected_ = -1;
     std::atomic<int> cue_{-1};             // música escolhida com um clique enquanto outra toca (-1 nenhuma)
-    std::atomic<bool> midiCuePlay_{false};  // Play do pedal com música pronta: a interface troca
+    std::atomic<bool> midiCuePlay_{false};
+    int64_t focusPos_ = 0;  // música aberta: de onde ela começa no Play
+    int focusItem_ = -1;    // e o item do arranjo (-1 = pelo ponto)  // Play do pedal com música pronta: a interface troca
     int lastSong_ = -1;
     std::string message_;
     char pathBuf_[1024] = {};

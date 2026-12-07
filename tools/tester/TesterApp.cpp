@@ -635,14 +635,14 @@ void TesterApp::pushSetlist() {
 }
 
 void TesterApp::applyStemState(int i) {
-    if (i < 0 || i >= int(songs_.size())) return;
+    if (!engine_ || i < 0 || i >= int(songs_.size()) || i != engine_->currentSong()) return;  // outra música: fica guardado nela
     const Entry& e = songs_[size_t(i)];
     for (size_t s = 0; s < e.stemDb.size(); ++s) engine_->setStemGain(int(s), dbToGain(e.stemDb[s]));
     applyStemMutes(i);
 }
 
 void TesterApp::applyStemMutes(int i) {
-    if (!engine_ || i < 0 || i >= int(songs_.size())) return;
+    if (!engine_ || i < 0 || i >= int(songs_.size()) || i != engine_->currentSong()) return;
     const Entry& e = songs_[size_t(i)];
     const bool anySolo = std::find(e.stemSolo.begin(), e.stemSolo.end(), true) != e.stemSolo.end();
     for (size_t s = 0; s < e.stemMute.size(); ++s) engine_->setStemMute(int(s), e.stemMute[s] || (anySolo && !e.stemSolo[s]));
@@ -2798,16 +2798,17 @@ void TesterApp::draw() {
         const int cq = cue_.load();
         if (cq >= 0) {
             if (cq >= int(songs_.size()) || cq == engine_->currentSong()) cue_ = -1;
-            else if (!engine_->isPlaying()) {  // parou (Parar, fim da música): a escolhida vira a atual
+            else if (!engine_->isPlaying()) {  // parou (Parar, fim da música): a aberta vira a atual
                 engine_->goToSong(cq);
+                if (focusItem_ >= 0) engine_->seekItem(focusItem_, focusPos_);
+                else if (focusPos_ > 0) engine_->seek(focusPos_);
                 cue_ = -1;
             }
         }
     }
 }
 
-// Um clique numa música: parado, ela vira a atual (pronta para tocar); tocando outra, fica
-// "pronta" e a atual continua. Clicar na que toca não muda nada.
+// Dica do Play (com uma música aberta, diz que a que toca sai com fade).
 void TesterApp::playTooltip() {
     const int cq = cue_.load();
     if (engine_ && engine_->isPlaying() && cq >= 0 && cq < int(songs_.size()))
@@ -2816,27 +2817,127 @@ void TesterApp::playTooltip() {
         ImGui::SetTooltip(engine_ && engine_->isPlaying() ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
 }
 
+// Um clique numa música: parado, ela vira a atual; tocando outra, ela ABRE na tela (em foco)
+// e a que toca continua por baixo. Clicar na que toca volta o foco para ela.
 void TesterApp::selectSong(int i) {
     if (!engine_ || i < 0 || i >= int(songs_.size())) return;
     const int cur = engine_->currentSong();
     if (!engine_->isPlaying()) {
         cue_ = -1;
         if (i != cur) engine_->goToSong(i);
-    } else {
-        cue_ = i == cur ? -1 : i;
+    } else if (i == cur) {
+        cue_ = -1;
+    } else if (i != cue_.load()) {
+        cue_ = i;
+        focusPos_ = 0;
+        focusItem_ = -1;
     }
+}
+
+// ---- Música em foco: a que toca, ou a aberta com um clique enquanto outra toca ----
+int TesterApp::viewSong() const {
+    const int cq = cue_.load();
+    if (cq >= 0 && cq < int(songs_.size())) return cq;
+    return engine_ ? engine_->currentSong() : -1;
+}
+bool TesterApp::viewLive() const { return !engine_ || viewSong() == engine_->currentSong(); }
+bool TesterApp::viewPlaying() const { return engine_ && engine_->isPlaying() && viewLive(); }
+int64_t TesterApp::viewPos() const { return !engine_ ? 0 : viewLive() ? engine_->positionFrames() : focusPos_; }
+int TesterApp::viewSection() const {
+    if (!engine_) return -1;
+    if (viewLive()) return engine_->currentSection();
+    const int v = viewSong();
+    if (v < 0) return -1;
+    const palco::Song& s = *songs_[size_t(v)].master;
+    if (focusItem_ >= 0 && focusItem_ < int(s.order.size())) return s.order[size_t(focusItem_)];
+    for (int i = 0; i < int(s.sections.size()); ++i)
+        if (focusPos_ >= s.sectionStart(i) && focusPos_ < s.sectionEnd(i)) return i;
+    return -1;
+}
+int TesterApp::viewPending() const { return engine_ && viewLive() ? engine_->pendingSection() : -1; }
+int TesterApp::viewItem() const { return !engine_ ? -1 : viewLive() ? engine_->currentItem() : focusItem_; }
+int TesterApp::viewPendingItem() const { return engine_ && viewLive() ? engine_->pendingItem() : -1; }
+bool TesterApp::viewLoop() const { return engine_ && viewLive() && engine_->isLoopEnabled(); }
+// Na música aberta (não tocando), clicar numa seção/ponto marca de onde ela começa no Play.
+void TesterApp::viewSeek(int64_t f) {
+    if (!engine_) return;
+    if (viewLive()) engine_->seek(f);
+    else focusPos_ = std::max<int64_t>(0, f), focusItem_ = -1;
+}
+void TesterApp::viewSeekItem(int item, int64_t f) {
+    if (!engine_) return;
+    if (viewLive()) engine_->seekItem(item, f);
+    else focusPos_ = std::max<int64_t>(0, f), focusItem_ = item;
+}
+void TesterApp::viewJump(int idx, palco::Quantize q) {
+    if (!engine_) return;
+    if (viewLive()) {
+        engine_->jumpToSection(idx, q);
+        return;
+    }
+    const int v = viewSong();
+    if (v < 0) return;
+    const palco::Song& s = *songs_[size_t(v)].master;
+    const bool arr = !s.order.empty();
+    const int sec = arr ? (idx >= 0 && idx < int(s.order.size()) ? s.order[size_t(idx)] : -1) : idx;
+    if (sec < 0 || sec >= int(s.sections.size())) return;
+    focusPos_ = s.sectionStart(sec);
+    focusItem_ = arr ? idx : -1;
+}
+void TesterApp::viewTranspose(int semis) {
+    if (engine_ && viewLive()) engine_->setTranspose(semis);  // aberta: vale quando ela começar
+}
+
+// Indicador da música que toca por baixo (quando outra está aberta). Clique: volta o foco.
+void TesterApp::livePill(const char* id, ImVec2 a, ImVec2 size) {
+    if (!engine_ || !engine_->isPlaying() || viewLive()) return;
+    const int cur = engine_->currentSong();
+    if (cur < 0 || cur >= int(songs_.size())) return;
+    const float S = ui();
+    const palco::Song& s = *songs_[size_t(cur)].master;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 b = a + size;
+    ImGui::SetCursorScreenPos(a);
+    const bool pressed = ImGui::InvisibleButton(id, size);
+    const float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered());
+    dl->AddRectFilled(a, b, col(mix(kBtn, kBtnHover, hv)), size.y / 2);
+    dl->AddRect(a, b, col(kGreen, 0.55f + 0.3f * hv), size.y / 2, 0, 1.5f * S);
+    const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 4.0f);
+    const ImVec2 dc(a.x + size.y / 2 + 2 * S, (a.y + b.y) / 2);
+    dl->AddCircleFilled(dc, 4.5f * S + 1.5f * S * pulse, col(kGreen, 0.25f), 16);
+    dl->AddCircleFilled(dc, 4 * S, col(kGreen), 16);
+    const int sec = engine_->currentSection();
+    const int64_t pos = std::max<int64_t>(0, engine_->positionFrames());
+    std::string t = "Tocando: " + s.title;
+    if (sec >= 0 && sec < int(s.sections.size())) t += "  \xC2\xB7  " + s.sections[size_t(sec)].name;
+    t += "  \xC2\xB7  " + fmtTime(double(pos) / s.sampleRate);
+    ImFont* f = uiFonts().label;
+    const float tx = dc.x + 10 * S;
+    text(dl, f, ImVec2(tx, (a.y + b.y) / 2 - textSize(f, "A").y / 2), kText, ellipsize(f, t, b.x - tx - 12 * S).c_str());
+    if (s.lengthFrames > 0) {
+        const float pr = float(std::clamp(double(pos) / double(s.lengthFrames), 0.0, 1.0));
+        const float r = size.y / 2;
+        hGrad(dl, ImVec2(a.x + r, b.y - 3 * S), ImVec2(a.x + r + std::max(2 * S, (size.x - 2 * r) * pr), b.y - 1.5f * S),
+              palco_theme::theme().wave0, palco_theme::theme().wave1, 1 * S);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s está tocando por baixo\nClique: voltar para ela", s.title.c_str());
+    if (pressed) cue_ = -1;
 }
 
 // Play/Parar. Com uma música pronta e outra tocando: a atual sai com fade e a pronta começa.
 void TesterApp::togglePlay() {
     if (!engine_) return;
     const int cq = cue_.exchange(-1);
-    if (engine_->isPlaying()) {
-        if (cq >= 0 && cq < int(songs_.size()) && cq != engine_->currentSong()) engine_->playSong(cq, kSwitchFadeSeconds);
-        else engine_->pause();
+    if (cq >= 0 && cq < int(songs_.size()) && cq != engine_->currentSong()) {
+        // a aberta começa (do início ou da seção marcada); a que tocava sai com fade
+        engine_->playSong(cq, kSwitchFadeSeconds);
+        if (focusItem_ >= 0) engine_->seekItem(focusItem_, focusPos_);
+        else if (focusPos_ > 0) engine_->seek(focusPos_);
+        engine_->setTranspose(songs_[size_t(cq)].master->transpose);  // tom mudado enquanto estava aberta
+    } else if (engine_->isPlaying()) {
+        engine_->pause();
     } else {
-        if (cq >= 0 && cq < int(songs_.size())) engine_->playSong(cq, kSwitchFadeSeconds);
-        else engine_->play();
+        engine_->play();
     }
 }
 
@@ -2896,9 +2997,9 @@ void TesterApp::drawRail() {
 void TesterApp::drawHeader() {
     const float S = ui();
     const float H = 80 * S;
-    const int cur = engine_ ? engine_->currentSong() : -1;
+    const int cur = engine_ ? viewSong() : -1;
     const palco::Song* s = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master.get() : nullptr;
-    const bool playing = engine_ && engine_->isPlaying();
+    const bool playing = engine_ && viewPlaying();
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("hdr", ImVec2(0, H), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
@@ -2928,7 +3029,7 @@ void TesterApp::drawHeader() {
     // Tempo
     ImVec4 tc = kLcdText;
     if (s) {
-        const double pos = double(engine_->positionFrames());
+        const double pos = double(viewPos());
         double bar = (pos - double(s->gridOffset)) / s->framesPerBar();
         int beat = int(std::floor((bar - std::floor(bar)) * s->beatsPerBar)) + 1;
         if (!s->tempoMap.empty() && pos >= double(s->gridOffset)) {  // andamento que muda: pela grade de verdade
@@ -2967,11 +3068,11 @@ void TesterApp::drawHeader() {
     const float leftEnd = x + 240 * S + 18 * S + 180 * S + 16 * S;  // fixo: com ou sem música, o transporte não anda
     if (s && engine_) {
         const int ns = int(s->sections.size());
-        const int curSec = engine_->currentSection();
-        int pend = engine_->pendingSection();
+        const int curSec = viewSection();
+        int pend = viewPending();
         if (pend < 0 && pendingSec_ >= 0 && pendingSong_ == cur) pend = pendingSec_;
         const double fpb = s->framesPerBar();
-        const double posF = double(engine_->positionFrames());
+        const double posF = double(viewPos());
         // Larguras FIXAS (não dependem do nome da seção nem da música): seção atual 240 px,
         // "a seguir" 180 px. Assim o transporte e os botões da direita nunca mudam de lugar.
         const float cardW = 180 * S;
@@ -3032,11 +3133,11 @@ void TesterApp::drawHeader() {
             const int q = std::clamp(quantize_, 0, 3);
             const float room = cardW - 24 * S;
             lab = textSize(uiFonts().label, longL[q]).x <= room ? longL[q] : textSize(uiFonts().label, midL[q]).x <= room ? midL[q] : shortL[q];
-        } else if (engine_->isLoopEnabled() && hasSec) {
+        } else if (viewLoop() && hasSec) {
             next = curSec;
             lab = "repete";
         } else if (!s->order.empty()) {  // arranjo: o próximo item
-            const int k = engine_->currentItem() + 1;
+            const int k = viewItem() + 1;
             if (k < int(s->order.size())) next = s->order[size_t(k)];
         } else if (hasSec && curSec + 1 < ns) {
             next = curSec + 1;
@@ -3459,7 +3560,7 @@ void TesterApp::drawLive() {
         ~ClearChildBg() { ImGui::PopStyleColor(); }
     } clearChildBg;
     drawSongStrip();
-    const int cur = engine_ ? engine_->currentSong() : -1;
+    const int cur = engine_ ? viewSong() : -1;
     if (cur < 0 || cur >= int(songs_.size())) {
         ImGui::Dummy(ImVec2(0, 30 * S));
         ImGui::TextColored(kMuted, "Nenhuma música na setlist.");
@@ -3506,6 +3607,8 @@ void TesterApp::drawSongStrip() {
             setLiveLayout(0);
         if (chipButton("toapar", ImVec2(rx + bwP + 6 * S, headP.y - 3 * S), ImVec2(bwA, bhh), "Aparência", false, kAccent, "Tema e layout da tela Ao vivo"))
             openAppearance_ = true;
+        const float pw = std::min(440 * S, rx - headP.x - 200 * S);
+        if (pw > 160 * S) livePill("livepill", ImVec2(rx - 12 * S - pw, headP.y - 5 * S), ImVec2(pw, 26 * S));
         ImGui::SetCursorScreenPos(back);
     }
 
@@ -3530,7 +3633,7 @@ void TesterApp::drawSongStrip() {
             }
             if (hovered) ImGui::SetTooltip("%s (só click)\nClique: escolher  ·  clique duplo: editar  ·  botão direito: editar, duplicar, excluir", s.title.c_str());
         } else {
-            if (hovered) ImGui::SetTooltip("%s\nClique: escolher esta música (tocando outra, ela fica pronta: aperte Play para trocar com fade)", s.title.c_str());
+            if (hovered) ImGui::SetTooltip("%s\nClique: abrir esta música (a que toca continua; Play troca com fade)", s.title.c_str());
         }
         const ImVec2 q = p;
         const ImVec2 qb = q + ImVec2(cardW, cardH);
@@ -3540,13 +3643,13 @@ void TesterApp::drawSongStrip() {
 
         // cartão chapado (#1B2129, hover #222A33), sem borda; a atual com contorno verde-água
         // v37: atual/selecionada = fundo um pouco mais claro; tocando = barra verde de 3 px à esquerda
-        const bool lit = i == cur || i == selected_;
+        const int foc = viewSong();
+        const bool lit = i == foc || i == selected_;
         const float cr = palco_theme::theme().rSmall * S;
-        const ImVec4 cbg = i == cur ? mix(kBtn, kAccent, 0.16f) : lit ? kBtnHover : kBtn;  // v38b: a atual tingida com a cor do tema
+        const ImVec4 cbg = i == foc ? mix(kBtn, kAccent, 0.16f) : lit ? kBtnHover : kBtn;  // v38b: a da tela tingida com a cor do tema
         dl->AddRectFilled(q, qb, col(mix(cbg, lighten(kBtnHover, 0.04f), h * 0.6f)), cr);
-        if (i == cur) dl->AddRect(q, qb, col(kAccent, 0.85f), cr, 0, 1.5f * S);
-        const bool cued = i == cue_.load();
-        if (cued) dl->AddRect(q, qb, col(kAccent, 0.35f + 0.4f * (0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 5.0f))), cr, 0, 2.0f * S);
+        if (i == foc) dl->AddRect(q, qb, col(kAccent, 0.85f), cr, 0, 1.5f * S);
+        const bool cued = i == foc && foc != cur;  // aberta enquanto outra toca
         // "capa": quadradinho com degradê gerado pelo nome e as iniciais
         const float cs = cardH - 16 * S;
         const ImVec2 ca(q.x + 8 * S, q.y + 8 * S), cb(ca.x + cs, ca.y + cs);
@@ -3556,7 +3659,7 @@ void TesterApp::drawSongStrip() {
             drawMetronome(dl, (ca + cb) * 0.5f, cs * 0.4f, col(kMuted, dim), 1.6f * S);
         } else {
             const std::string ini = std::to_string(i + 1);  // número da música na setlist
-            textCentered(dl, uiFonts().num28 ? uiFonts().num28 : uiFonts().title, (ca + cb) * 0.5f, i == cur ? kAccent : alpha(kMuted, dim), ini.c_str());
+            textCentered(dl, uiFonts().num28 ? uiFonts().num28 : uiFonts().title, (ca + cb) * 0.5f, i == foc ? kAccent : alpha(kMuted, dim), ini.c_str());
         }
 
         // título numa linha e uma linha de chips, à direita da capa
@@ -3577,7 +3680,7 @@ void TesterApp::drawSongStrip() {
         else if (e.temp)  // aberta da Biblioteca só para ouvir/editar
             chip(dl, ImVec2(cx, chy), "fora da setlist", alpha(kAmber, 0.16f), kAmber, &w);
         else if (cued)  // escolhida com um clique enquanto outra toca
-            chip(dl, ImVec2(cx, chy), "pronta \xC2\xB7 aperte Play", alpha(kAccent, 0.18f), kAccent, &w);
+            chip(dl, ImVec2(cx, chy), "aberta \xC2\xB7 Play troca", alpha(kAccent, 0.18f), kAccent, &w);
         else if (i == cur)  // música atual: "tocando" (verde-água) ou "pronta" no lugar da duração
             chip(dl, ImVec2(cx, chy), playing ? "tocando" : "pronta", ImVec4(0, 0, 0, 0), kGreen, &w);
         else
@@ -3733,7 +3836,7 @@ void TesterApp::drawTimeline(Entry& e) {
             nt = std::clamp(nt, -12, 12);
             if (nt == e.master->transpose) return;
             e.master->transpose = nt;
-            if (engine_) engine_->setTranspose(nt);
+            if (engine_) viewTranspose(nt);
             std::string err;
             if (!saveTranspose(e, err)) message_ = "Não consegui gravar o tom: " + err;
         };
@@ -3780,7 +3883,7 @@ void TesterApp::drawTimeline(Entry& e) {
             np = std::clamp(np, -20, 20);
             if (np == e.master->tempoPct || playingNow || e.isClick || e.isMedley) return;
             e.master->setTempoPct(np);
-            const int cur = engine_ ? engine_->currentSong() : -1;
+            const int cur = engine_ ? viewSong() : -1;
             pushSetlist();
             if (engine_ && cur >= 0) engine_->goToSong(cur);
             std::string err;
@@ -3837,7 +3940,7 @@ void TesterApp::drawTimeline(Entry& e) {
             std::fill(e.stemDb.begin(), e.stemDb.end(), 0.0f);
             std::fill(e.stemMute.begin(), e.stemMute.end(), false);
             std::fill(e.stemSolo.begin(), e.stemSolo.end(), false);
-            if (engine_) applyStemState(engine_->currentSong());
+            if (engine_) applyStemState(viewSong());
             std::string err;
             if (!saveMix(e, true, err)) message_ = "Não consegui gravar: " + err;
         }
@@ -3856,7 +3959,7 @@ void TesterApp::drawTimeline(Entry& e) {
             if (editArr_) requestCloseEditor(e);
             else {
                 openArrangementEditor(e);
-                editSong_ = engine_ ? engine_->currentSong() : -1;
+                editSong_ = engine_ ? viewSong() : -1;
             }
         }
         ImGui::EndDisabled();
@@ -3905,8 +4008,8 @@ void TesterApp::drawTimeline(Entry& e) {
     dl->AddRect(b0, b1, col(1, 1, 1, 0.06f), 8 * S, 0, 1.0f);
 
     // seções: já tocadas a 45%, a atual com contorno branco a 80%, a agendada com contorno verde-água piscando
-    const int curSec = engine_->currentSection();
-    const double pos = double(std::max<int64_t>(0, engine_->positionFrames()));
+    const int curSec = viewSection();
+    const double pos = double(std::max<int64_t>(0, viewPos()));
     const float xp = X(pos);
     const int nSec = int(s.sections.size());
     std::vector<float> secX0(static_cast<size_t>(nSec)), secX1(static_cast<size_t>(nSec));
@@ -3949,7 +4052,7 @@ void TesterApp::drawTimeline(Entry& e) {
     // v37: trilha de arranjo acima da onda: um bloco por seção com o nome (clique pula como antes)
     int badgeHover = -1;
     {
-        const int pend = engine_->pendingSection();
+        const int pend = viewPending();
         const ImVec2 m = ImGui::GetMousePos();
         for (int i = 0; i < nSec; ++i) {
             const float x0 = secX0[size_t(i)], x1 = secX1[size_t(i)];
@@ -3959,7 +4062,7 @@ void TesterApp::drawTimeline(Entry& e) {
             laneBlock(dl, ba, bb, secCol[size_t(i)], s.sections[size_t(i)].name, sectionCode(s.sections[size_t(i)].name), on, sched,
                       !on && x1 <= xp + 0.5f);
             if (m.x >= x0 && m.x < x1 && m.y >= laneY0 && m.y <= laneY1) badgeHover = i;
-            if (on && engine_->isLoopEnabled() && bb.x - ba.x > 60 * S)
+            if (on && viewLoop() && bb.x - ba.x > 60 * S)
                 icon(dl, kIcoRepeat, IconLoop, ImVec2(bb.x - 11 * S, (laneY0 + laneY1) / 2 + 1 * S), kAccent, false, true);
         }
     }
@@ -4005,7 +4108,7 @@ void TesterApp::drawTimeline(Entry& e) {
     //  - arrastar a borda entre duas seções: move de compasso em compasso (com a música parada).
     const ImVec2 m = ImGui::GetMousePos();
     const double fAt = std::clamp(double(m.x - p.x) / double(w), 0.0, 1.0) * len;
-    const bool playing = engine_->isPlaying();
+    const bool playing = viewPlaying();
     int secAt = -1;
     for (int i = 0; i < int(s.sections.size()); ++i)
         if (fAt >= double(s.barToFrame(s.sections[size_t(i)].startBar)) && fAt < double(s.sectionEnd(i))) secAt = i;
@@ -4013,7 +4116,7 @@ void TesterApp::drawTimeline(Entry& e) {
     for (int i = 1; i < int(s.sections.size()); ++i)
         if (std::fabs(m.x - X(double(s.barToFrame(s.sections[size_t(i)].startBar)))) < 5 * S) border = i;
     const bool inChips = m.y < b0.y;  // régua e trilha de arranjo, acima da onda
-    const int cur = engine_->currentSong();
+    const int cur = viewSong();
     const int cursorBar = fpb > 0 ? int(std::floor((pos - double(s.gridOffset)) / fpb)) + 1 : 1;
 
     if (ImGui::IsItemActivated() && border >= 0 && !playing) dragBorder_ = border;
@@ -4056,23 +4159,23 @@ void TesterApp::drawTimeline(Entry& e) {
     // Tocando: só os selos pulam (no modo escolhido); clicar ou arrastar na onda não move nada.
     // Parado ou pausado: o selo posiciona no início da seção e a onda posiciona em qualquer ponto.
     const bool onBadge = playing ? badgeHover >= 0 : (inChips || badgeHover >= 0);
-    const int curSecNow = engine_->currentSection();
-    if (clicked && playing && badgeHover >= 0 && secAt == curSecNow && engine_->isLoopEnabled() && dragBorder_ < 0) {
+    const int curSecNow = viewSection();
+    if (clicked && playing && badgeHover >= 0 && secAt == curSecNow && viewLoop() && dragBorder_ < 0) {
         engine_->setLoopSection(false);  // Repetir ligado na seção atual: clicar no selo dela desliga
     } else if (clicked && dragBorder_ < 0 && !(border >= 0 && !playing) && (onBadge || !playing)) {
-        const int pendNow = engine_->pendingSection() >= 0 ? engine_->pendingSection() : (pendingSong_ == cur ? pendingSec_ : -1);
+        const int pendNow = viewPending() >= 0 ? viewPending() : (pendingSong_ == cur ? pendingSec_ : -1);
         if (onBadge && secAt >= 0 && playing && secAt == pendNow) {  // clicar de novo no selo agendado cancela o pulo
             engine_->cancelJump();
             pendingSec_ = -1;
         } else if (onBadge && secAt >= 0) {  // selo: pula para a seção
-            engine_->jumpToSection(secAt, Quantize(quantize_));
+            viewJump(secAt, Quantize(quantize_));
             if (playing && quantize_ != 0) {
                 pendingSec_ = secAt;
                 pendingSong_ = cur;
                 pendingAt_ = ImGui::GetTime();
             }
         } else {
-            engine_->seek(int64_t(fAt));
+            viewSeek(int64_t(fAt));
         }
     }
     if (hov && (inChips || badgeHover >= 0) && secAt >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
@@ -4086,7 +4189,7 @@ void TesterApp::drawTimeline(Entry& e) {
     }
     // o pulo agendado some quando acontece (cursor no 1º compasso da seção), se a música parar ou mudar
     if (pendingSec_ >= 0) {
-        const bool landed = pendingSec_ < int(s.sections.size()) && engine_->currentSection() == pendingSec_ &&
+        const bool landed = pendingSec_ < int(s.sections.size()) && viewSection() == pendingSec_ &&
                             pos >= double(s.barToFrame(s.sections[size_t(pendingSec_)].startBar)) &&
                             pos < double(s.barToFrame(s.sections[size_t(pendingSec_)].startBar)) + fpb;
         if (landed || !playing || cur != pendingSong_ || ImGui::GetTime() - pendingAt_ > 120) pendingSec_ = -1;
@@ -4519,7 +4622,7 @@ void TesterApp::drawMixer(Entry& e) {
     const float pad = ImGui::GetStyle().WindowPadding.x;
     const float busW = 4 * busStrip + masterStrip + 4 * sg + pad * 2;
     const float h = std::max(200.0f * S, ImGui::GetContentRegionAvail().y);
-    const int cur = engine_->currentSong();
+    const int cur = viewSong();
     const int n = int(s.stems.size());
 
     ImGui::BeginChild("stems", ImVec2(-busW - gap, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
@@ -4611,8 +4714,8 @@ void TesterApp::drawMixer(Entry& e) {
                     a.peakDb = std::max(a.peakDb, b.peakDb);
                     a.clipAt = std::max(a.clipAt, b.clipAt);
                 };
-                if (size_t(i) < stemMeters_.size()) addTo(aggL, stemMeters_[size_t(i)]);
-                if (size_t(i) < stemMetersR_.size()) addTo(aggR, stemMetersR_[size_t(i)]);
+                if (viewLive() && size_t(i) < stemMeters_.size()) addTo(aggL, stemMeters_[size_t(i)]);
+                if (viewLive() && size_t(i) < stemMetersR_.size()) addTo(aggR, stemMetersR_[size_t(i)]);
                 anyMute = anyMute || e.stemMute[size_t(i)];
             }
             const float mx = cp.x + cw / 2;
@@ -4628,10 +4731,10 @@ void TesterApp::drawMixer(Entry& e) {
                 const bool silent = mu || (anySolo && !so);
                 const float x = cp.x + float(k) * (stripW + sg);
                 ImGui::SetCursorScreenPos(ImVec2(x, sy));
-                const bool hasM = size_t(i) < stemMeters_.size() && size_t(i) < stemMetersR_.size();
+                const bool hasM = viewLive() && size_t(i) < stemMeters_.size() && size_t(i) < stemMetersR_.size();  // aberta (não tocando): sem medidor
                 if (faderStrip(std::to_string(i).c_str(), stemLabel(s.stems[size_t(i)].name), gi.color, &e.stemDb[size_t(i)], &mu, &so, stripW, sh,
                                silent, hasM ? &stemMeters_[size_t(i)] : nullptr, hasM ? &stemMetersR_[size_t(i)] : nullptr)) {
-                    engine_->setStemGain(i, dbToGain(e.stemDb[size_t(i)]));
+                    if (viewLive()) engine_->setStemGain(i, dbToGain(e.stemDb[size_t(i)]));  // aberta: fica guardado nela
                     if (mu != bool(e.stemMute[size_t(i)]) || so != bool(e.stemSolo[size_t(i)])) {
                         e.stemMute[size_t(i)] = mu;
                         e.stemSolo[size_t(i)] = so;
@@ -4757,11 +4860,11 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
     const float rulerY1 = p.y + rulerH - 2 * S, laneY0 = p.y + rulerH, laneY1 = laneY0 + laneH;
     dl->AddRectFilled(b0, b1, col(0, 0, 0, 0.30f), 8 * S);
     dl->AddRect(b0, b1, col(1, 1, 1, 0.06f), 8 * S, 0, 1.0f);
-    const bool playing = engine_->isPlaying();
+    const bool playing = viewPlaying();
     const bool live = !editingThis(e);  // no editor, a faixa é só a prévia do que está sendo editado
     // posição do cursor no arranjo
-    const int64_t pos = std::max<int64_t>(0, engine_->positionFrames());
-    const int itemNow = live ? engine_->currentItem() : -2;
+    const int64_t pos = std::max<int64_t>(0, viewPos());
+    const int itemNow = live ? viewItem() : -2;
     double vpos = 0;
     int curSeg = -1;
     for (size_t i = 0; i < segs.size(); ++i)
@@ -4771,7 +4874,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
         }
     if (curSeg < 0 && live && !segs.empty() && pos < segs[0].b) vpos = double(pos);  // contagem
     const float xp = X(vpos);
-    const int pendItem = live ? engine_->pendingItem() : -1;
+    const int pendItem = live ? viewPendingItem() : -1;
     // fundos, separadores e onda
     for (size_t i = 0; i < segs.size(); ++i) {
         const ArrSeg& g = segs[i];
@@ -4880,12 +4983,12 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
         } else if (playing) {
             if (badgeHover >= 0 && g.item >= 0) {
                 if (g.item == pendItem) engine_->cancelJump();
-                else engine_->jumpToSection(g.item, Quantize(quantize_));
+                else viewJump(g.item, Quantize(quantize_));
             }
         } else {
             const bool onBadge = badgeHover >= 0 || inBand;
             const int64_t real = onBadge ? g.a : g.a + int64_t(vAt - double(g.v));
-            engine_->seekItem(g.item, real);
+            viewSeekItem(g.item, real);
         }
     }
 }
@@ -4909,7 +5012,7 @@ void TesterApp::drawStage() {
     drawStageSetlist(setH);
     y += setH + gap;
     const float midH = std::max(220 * S, p0.y + av.y - y - secH - footH - 2 * gap - 4 * S);
-    const int cur = engine_ ? engine_->currentSong() : -1;
+    const int cur = engine_ ? viewSong() : -1;
     Entry* e = cur >= 0 && cur < int(songs_.size()) ? &songs_[size_t(cur)] : nullptr;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float r = T.rCard * S;
@@ -4992,9 +5095,10 @@ void TesterApp::drawStageSetlist(float h) {
     ImDrawList* cl = ImGui::GetWindowDrawList();
     const int cur = engine_ ? engine_->currentSong() : -1;
     const bool playing = engine_ && engine_->isPlaying();
-    if (cur != stageScrollSong_ && cur >= 0) {  // a música atual sempre à vista
-        stageScrollSong_ = cur;
-        ImGui::SetScrollX(std::max(0.0f, float(cur) * (cw + cg) - (viewW - cw) / 2));
+    const int foc = viewSong();
+    if (foc != stageScrollSong_ && foc >= 0) {  // a música da tela sempre à vista
+        stageScrollSong_ = foc;
+        ImGui::SetScrollX(std::max(0.0f, float(foc) * (cw + cg) - (viewW - cw) / 2));
     }
     if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0)
         ImGui::SetScrollX(std::max(0.0f, ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * (cw + cg)));
@@ -5014,14 +5118,15 @@ void TesterApp::drawStageSetlist(float h) {
         const bool hv = ImGui::IsItemHovered();
         const float hh = anim(ImGui::GetItemID(), hv);
         if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) selectSong(i);
-        if (hv) ImGui::SetTooltip("%s\nClique: escolher esta música (tocando outra, ela fica pronta: aperte Play para trocar com fade)", s.title.c_str());
-        const bool cued = i == cue_.load();
-        const bool isCur = i == cur;
+        if (hv) ImGui::SetTooltip("%s\nClique: abrir esta música (a que toca continua; Play troca com fade)", s.title.c_str());
+        const bool cued = i == foc && foc != cur;  // aberta enquanto outra toca
+        const bool isCur = i == foc;  // a da tela
+        const bool isLive = i == cur;  // a que toca
         const bool done = cur >= 0 && i < cur;
         const float dim = done ? 0.55f : 1.0f;
         cl->AddRectFilled(a, b, col(mix(isCur ? T.surf2 : T.surf, lighten(T.surf2, 0.04f), hh)), rr);
         if (isCur) cl->AddRect(a, b, col(kAccent), rr, 0, 2.0f * S);
-        else if (cued) cl->AddRect(a, b, col(kAccent, 0.35f + 0.4f * (0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 5.0f))), rr, 0, 2.0f * S);
+        else if (isLive && playing) cl->AddRect(a, b, col(kGreen, 0.7f), rr, 0, 1.5f * S);
         else if (i == selected_) cl->AddRect(a, b, col(kMuted, 0.5f), rr, 0, 1.0f * S);
         char num[8];
         std::snprintf(num, sizeof num, "%d", i + 1);
@@ -5033,10 +5138,10 @@ void TesterApp::drawStageSetlist(float h) {
         char sub[64];
         const int kk = s.key >= 0 ? ((s.key + s.transpose) % 12 + 12) % 12 : -1;
         std::snprintf(sub, sizeof sub, "%s  \xC2\xB7  %g BPM%s", kk >= 0 ? kKeys[kk] : (e.isClick ? "click" : "?"), s.bpm,
-                      isCur && playing ? "  \xC2\xB7  tocando" : cued ? "  \xC2\xB7  pronta: Play" : "");
-        text(cl, uiFonts().mid, ImVec2(tx, b.y - 27 * S), isCur && playing ? kGreen : cued ? kAccent : alpha(lighten(kMuted, 0.1f), dim),
+                      isLive && playing ? "  \xC2\xB7  tocando" : cued ? "  \xC2\xB7  aberta" : "");
+        text(cl, uiFonts().mid, ImVec2(tx, b.y - 27 * S), isLive && playing ? kGreen : cued ? kAccent : alpha(lighten(kMuted, 0.1f), dim),
              ellipsize(uiFonts().mid, sub, tw).c_str());
-        if (isCur && s.lengthFrames > 0 && engine_) {  // progresso fino com o gradiente da logo
+        if (isLive && s.lengthFrames > 0 && engine_) {  // progresso fino com o gradiente da logo (a que toca)
             const float t = float(std::clamp(double(std::max<int64_t>(0, engine_->positionFrames())) / double(s.lengthFrames), 0.0, 1.0));
             const ImVec2 pa(a.x + rr, b.y - 5 * S), pb(b.x - rr, b.y - 2.5f * S);
             cl->AddRectFilled(pa, pb, col(1, 1, 1, 0.08f), 2 * S);
@@ -5081,7 +5186,19 @@ void TesterApp::drawStageSetlist(float h) {
 }
 
 // Próxima seção a partir do estado atual. label: "a seguir", "repete", "pulo agendado · ..."
-static int stageNextSection(const palco::Song& s, palco::Engine& eng, int pendSec, int quant, std::string& label, bool& scheduled) {
+// Estado da música em foco (a que toca, ou a aberta com um clique enquanto outra toca).
+struct ViewState {
+    int sec, pend, item;
+    bool loop;
+    int64_t pos;
+    int currentSection() const { return sec; }
+    int pendingSection() const { return pend; }
+    int currentItem() const { return item; }
+    bool isLoopEnabled() const { return loop; }
+    int64_t positionFrames() const { return pos; }
+};
+
+static int stageNextSection(const palco::Song& s, const ViewState& eng, int pendSec, int quant, std::string& label, bool& scheduled) {
     const int ns = int(s.sections.size());
     const int curSec = eng.currentSection();
     const bool hasSec = curSec >= 0 && curSec < ns;
@@ -5120,8 +5237,11 @@ void TesterApp::drawStageNow(Entry* e, ImVec2 a, ImVec2 b) {
     float y = a.y + 16 * S;
     const palco::Song* s = e ? e->master.get() : nullptr;
     {
-        const std::string head = s ? "Agora  \xC2\xB7  " + s->title : std::string("Agora");
-        text(dl, uiFonts().mid, ImVec2(x0, y), kMuted, ellipsize(uiFonts().mid, head, x1 - x0).c_str());
+        const bool open = !viewLive();
+        const std::string head = s ? (open ? "Aberta  \xC2\xB7  " : "Agora  \xC2\xB7  ") + s->title : std::string("Agora");
+        const float pw = open ? std::min(380 * S, (x1 - x0) * 0.62f) : 0.0f;
+        text(dl, uiFonts().mid, ImVec2(x0, y), open ? kAccent : kMuted, ellipsize(uiFonts().mid, head, x1 - x0 - pw - 10 * S).c_str());
+        if (open) livePill("livepillst", ImVec2(x1 - pw, y - 5 * S), ImVec2(pw, 28 * S));
     }
     y += 22 * S;
     if (!s || !engine_) {
@@ -5129,9 +5249,9 @@ void TesterApp::drawStageNow(Entry* e, ImVec2 a, ImVec2 b) {
         return;
     }
     const int ns = int(s->sections.size());
-    const int curSec = engine_->currentSection();
+    const int curSec = viewSection();
     const palco::Section* sec = curSec >= 0 && curSec < ns ? &s->sections[size_t(curSec)] : nullptr;
-    const double posF = double(engine_->positionFrames());
+    const double posF = double(viewPos());
     const char* nm = sec ? sec->name.c_str() : (posF < 0 ? "Contagem" : "Início");
     const ImVec4 sc = sectionColor(sec ? sec->name : std::string(nm));
     // "a seguir" embaixo, com altura fixa; a seção atual ocupa o que sobra em cima
@@ -5189,8 +5309,8 @@ void TesterApp::drawStageNow(Entry* e, ImVec2 a, ImVec2 b) {
     // a seguir
     std::string lab, nextName;
     bool sched = false;
-    const int cur = engine_->currentSong();
-    const int next = stageNextSection(*s, *engine_, pendingSong_ == cur ? pendingSec_ : -1, quantize_, lab, sched);
+    const int cur = viewSong();
+    const int next = stageNextSection(*s, ViewState{viewSection(), viewPending(), viewItem(), viewLoop(), viewPos()}, pendingSong_ == cur ? pendingSec_ : -1, quantize_, lab, sched);
     if (next >= 0) nextName = s->sections[size_t(next)].name;
     else if (cur + 1 < int(songs_.size())) {
         lab = "próxima música";
@@ -5225,7 +5345,7 @@ void TesterApp::drawStageClock(Entry* e, ImVec2 a, ImVec2 b) {
     const float x0 = a.x + pad, x1 = b.x - pad;
     text(dl, uiFonts().mid, ImVec2(x0, a.y + 16 * S), kMuted, "Tempo da música");
     const palco::Song* s = e ? e->master.get() : nullptr;
-    const double pos = s && engine_ ? double(engine_->positionFrames()) : 0;
+    const double pos = s && engine_ ? double(viewPos()) : 0;
     const std::string now = s ? fmtTime(std::max(0.0, pos) / s->sampleRate) : "0:00";
     const bool endless = s && !s->sections.empty() && s->sections.back().lengthBars >= 9000;
     char of[64];
@@ -5286,7 +5406,7 @@ void TesterApp::drawStageClock(Entry* e, ImVec2 a, ImVec2 b) {
         const float cy = boxY + 24 * S;
         for (int k = 0; k < n; ++k)
             dl->AddCircleFilled(ImVec2(cx + float(k) * sp, cy), rr2,
-                                col(k == beat && engine_->isPlaying() ? (k == 0 ? kAccent : kText) : alpha(kMuted, 0.35f)), 16);
+                                col(k == beat && viewPlaying() ? (k == 0 ? kAccent : kText) : alpha(kMuted, 0.35f)), 16);
     }
 }
 
@@ -5311,10 +5431,10 @@ void TesterApp::drawStageSections(Entry& e, ImVec2 a, ImVec2 b) {
     if (total <= 0) return;
     const float w = b.x - a.x;
     auto X = [&](double v) { return a.x + float(std::clamp(v / double(total), 0.0, 1.0)) * w; };
-    const bool playing = engine_->isPlaying();
-    const int64_t pos = std::max<int64_t>(0, engine_->positionFrames());
-    const int curSec = engine_->currentSection();
-    const int curItem = engine_->currentItem();
+    const bool playing = viewPlaying();
+    const int64_t pos = std::max<int64_t>(0, viewPos());
+    const int curSec = viewSection();
+    const int curItem = viewItem();
     double vpos = double(pos);
     int curBlk = -1;
     for (size_t i = 0; i < blks.size(); ++i) {
@@ -5325,9 +5445,9 @@ void TesterApp::drawStageSections(Entry& e, ImVec2 a, ImVec2 b) {
         }
     }
     const float xp = X(vpos);
-    const int cur = engine_->currentSong();
-    const int pend = arr ? engine_->pendingItem()
-                         : (engine_->pendingSection() >= 0 ? engine_->pendingSection() : (pendingSong_ == cur ? pendingSec_ : -1));
+    const int cur = viewSong();
+    const int pend = arr ? viewPendingItem()
+                         : (viewPending() >= 0 ? viewPending() : (pendingSong_ == cur ? pendingSec_ : -1));
     const float blkH = 44 * S;
     const ImVec2 ba(a.x, a.y), bb(b.x, a.y + blkH);
     const float waveY0 = bb.y + 8 * S, waveY1 = std::min(b.y - 22 * S, waveY0 + 40 * S);
@@ -5354,7 +5474,7 @@ void TesterApp::drawStageSections(Entry& e, ImVec2 a, ImVec2 b) {
         dl->AddRectFilled(p, q, col(fill), rr);
         if (on) dl->AddRect(p - ImVec2(1 * S, 1 * S), q + ImVec2(1 * S, 1 * S), col(1, 1, 1, 0.95f), rr + 1 * S, 0, 2.0f * S);
         else if (sched) dl->AddRect(p - ImVec2(1 * S, 1 * S), q + ImVec2(1 * S, 1 * S), col(kAccent, 0.4f + 0.6f * pulse), rr + 1 * S, 0, 2.0f * S);
-        const bool loopIcon = on && engine_->isLoopEnabled() && q.x - p.x > 70 * S;
+        const bool loopIcon = on && viewLoop() && q.x - p.x > 70 * S;
         if (loopIcon) icon(dl, kIcoRepeat, IconLoop, ImVec2(q.x - 14 * S, (p.y + q.y) / 2), T.secDarkText ? kDarkText : kText, false, true);
         const float room = q.x - p.x - 14 * S - (loopIcon ? 22 * S : 0);
         ImFont* f = uiFonts().title;
@@ -5434,13 +5554,13 @@ void TesterApp::drawStageSections(Entry& e, ImVec2 a, ImVec2 b) {
         if (playing) {
             if (hoverBlk >= 0 && g.item >= 0) {
                 const bool isPend = arr ? g.item == pend : g.sec == pend;
-                if (!arr && g.sec == curSec && engine_->isLoopEnabled()) {
+                if (!arr && g.sec == curSec && viewLoop()) {
                     engine_->setLoopSection(false);  // repetir ligado: clicar na atual desliga
                 } else if (isPend) {
                     engine_->cancelJump();
                     pendingSec_ = -1;
                 } else {
-                    engine_->jumpToSection(g.item, Quantize(quantize_));
+                    viewJump(g.item, Quantize(quantize_));
                     if (!arr && quantize_ != 0) {
                         pendingSec_ = g.sec;
                         pendingSong_ = cur;
@@ -5449,11 +5569,11 @@ void TesterApp::drawStageSections(Entry& e, ImVec2 a, ImVec2 b) {
                 }
             }
         } else if (arr) {
-            if (g.item >= 0) engine_->seekItem(g.item, hoverBlk >= 0 ? g.fa : g.fa + int64_t(vAt - double(g.v)));
+            if (g.item >= 0) viewSeekItem(g.item, hoverBlk >= 0 ? g.fa : g.fa + int64_t(vAt - double(g.v)));
         } else if (hoverBlk >= 0) {
-            engine_->jumpToSection(g.sec, Quantize(quantize_));
+            viewJump(g.sec, Quantize(quantize_));
         } else {
-            engine_->seek(int64_t(vAt));
+            viewSeek(int64_t(vAt));
         }
     }
     // o pulo agendado some quando acontece, se a música parar ou mudar
