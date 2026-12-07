@@ -18,7 +18,7 @@ Resumo para o usuário (não técnico): `C:\Users\Cleide Damasceno\Documents\Pal
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
   - Atalhos "Palco (mais recente).lnk" em `Versões\` e na Área de Trabalho (`C:\Users\Cleide Damasceno\OneDrive\Área de Trabalho`).
-  - **v38 (07/12/2026, TESTE, atalho "Palco v38 (teste)"; "mais recente" ainda aponta para a v37):** modo Palco na tela Ao vivo (`drawStage*`, padrão) x Completo/Preparar (Tab); temas em `Theme.cpp` (struct `Tokens`, `setTheme`, config `tema`/`layout_ao_vivo`); popup Aparência.
+  - **v38 (07/12/2026, versão atual; "Palco (mais recente)" aponta para ela; 1ª abertura sem `tema` no config mostra "Escolha o seu visual"):** modo Palco na tela Ao vivo (`drawStage*`, padrão) x Completo/Preparar (Tab); temas em `Theme.cpp` (struct `Tokens`, `setTheme`, config `tema`/`layout_ao_vivo`); popup Aparência.
   - **Atual: v35** (02/12/2026, visual estilo Apple + logo; tema em `tools/tester/Theme.h/.cpp`, ícone/logo em `tools/tester/res/palco.rc`). v34 = Edit VS/Medley. A v33 recebeu fix1 a fix12 (guia/click do VS no tom original com andamento: `cueStretch_`) no lugar; backups `palco_tester.exe.antes-fixN`. Na v34 o modelo de voz é hardlink do da v33.
 - **Biblioteca de VS:** `C:\Users\Cleide Damasceno\Documents\Palco\VS` (padrão; o config tem a linha `library`). Uma subpasta por VS.
 - **Falhas:** `<pasta Palco>\falhas` (a pasta acima de `Versões`): `.dmp`, `.txt` com o RVA e `ultima-falha.txt`. O Palco avisa na abertura seguinte.

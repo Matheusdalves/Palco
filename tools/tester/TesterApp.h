@@ -234,6 +234,9 @@ private:
     void setLiveLayout(int l);
     int liveLayout_ = 0;            // 0 Palco (padrão), 1 Completo (Preparar); salvo no config
     bool openAppearance_ = false;
+    bool themeSaved_ = false;       // o config já tem um tema escolhido
+    bool firstLook_ = false;        // primeira abertura: "Escolha o seu visual"
+    bool appearanceShown_ = false;
     int stageScrollSong_ = -2;      // faixa da setlist: rola até a música atual quando ela muda
     float stageSetAt_[4] = {0, 0, 0, 0};  // onde fica a faixa da setlist (x0, y0, x1)
     bool stageMode() const { return view_ == 0 && liveLayout_ == 0; }
