@@ -147,6 +147,17 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     }
     if (const char* v = std::getenv("PALCO_LAYOUT")) liveLayout_ = std::string(v) == "completo" ? 1 : 0;
     if (const char* v = std::getenv("PALCO_ABRIR"); v && std::string(v) == "aparencia") openAppearance_ = true;
+    {  // primeira abertura (o config ainda não tem tema): mostra "Escolha o seu visual". Nunca em testes/capturas.
+        bool testing = libraryOverride_;
+        for (const char* k : {"PALCO_CAPTURA", "PALCO_TEMA", "PALCO_LAYOUT", "PALCO_ABRIR", "PALCO_TELA", "PALCO_TESTE_EDICAO", "PALCO_TESTE_RESPOSTA",
+                              "PALCO_TESTE_TROCA", "PALCO_TESTE_PASTA", "PALCO_TESTE_SAIDAS", "PALCO_TESTE_FALHA", "PALCO_TESTE_BIB", "PALCO_TESTE_SOCLICK"})
+            testing = testing || std::getenv(k) != nullptr;
+        if (const char* v = std::getenv("PALCO_PRIMEIRA"); v && *v == '1') testing = false;  // capturas da tela de boas-vindas
+        if (!themeSaved_ && !testing) {
+            firstLook_ = true;
+            openAppearance_ = true;
+        }
+    }
     syncLearnedMidi();
     std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
     {  // a última execução caiu? (o main grava Documentos\Palco\falhas\ultima-falha.txt)
@@ -1157,6 +1168,7 @@ void TesterApp::loadSettings() {
             std::string t;
             ss >> t;
             if (const int ti = palco_theme::themeFind(t.c_str()); ti >= 0) palco_theme::setTheme(ti);
+            themeSaved_ = true;
         }
         else if (key == "layout_ao_vivo") {
             std::string t;
@@ -5475,13 +5487,19 @@ void TesterApp::drawAppearance() {
     if (!ImGui::BeginPopup("aparencia")) {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
+        if (firstLook_ && appearanceShown_) {  // fechou a escolha da primeira abertura: grava (não pergunta de novo)
+            firstLook_ = false;
+            saveSettings();
+        }
         return;
     }
+    appearanceShown_ = true;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::PushFont(F(uiFonts().title));
-    ImGui::TextUnformatted("Aparência");
+    ImGui::TextUnformatted(firstLook_ ? "Escolha o seu visual" : "Aparência");
     ImGui::PopFont();
-    ImGui::TextColored(kMuted, "Muda na hora e fica salva. Nada muda no som.");
+    if (firstLook_) ImGui::TextColored(kMuted, "Clique num tema para ver na hora. Dá para trocar depois no botão das 4 bolinhas (tela Ao vivo) ou na aba Ajuda.");
+    else ImGui::TextColored(kMuted, "Muda na hora e fica salva. Nada muda no som.");
     ImGui::Dummy(ImVec2(0, 4 * S));
     caps("Tema");
     const float cw = 156 * S, chh = 108 * S, g = 10 * S;
@@ -5540,7 +5558,7 @@ void TesterApp::drawAppearance() {
         ImGui::TextColored(kMuted, "Na tela Ao vivo, a tecla Tab alterna entre Palco e Completo.");
     }
     ImGui::Dummy(ImVec2(float(palco_theme::themeCount()) * (cw + g) - g, 4 * S));
-    if (button("Fechar", BtnSecondary, ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
+    if (button(firstLook_ ? "Pronto" : "Fechar", firstLook_ ? BtnPrimary : BtnSecondary, ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
