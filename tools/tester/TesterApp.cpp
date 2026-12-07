@@ -2408,9 +2408,20 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
             text(dl, tf, ImVec2(tx - 8 * S - ts.x, yy - ts.y / 2), zero ? lighten(kMuted, 0.5f) : alpha(kMuted, 0.75f), mk.t);
         }
     }
-    dl->AddRectFilled(ImVec2(tx - 3 * S, fy0), ImVec2(tx + 3 * S, fy1), col(0.035f, 0.035f, 0.04f), 3 * S);  // trilho, 6 px
+    const palco_theme::Tokens& FT = palco_theme::theme();
     const float capY = yOf(*db);
-    if (!faderIsOff(*db)) dl->AddRectFilled(ImVec2(tx - 1 * S, capY), ImVec2(tx + 1 * S, fy1), col(kMuted, dimmed ? 0.2f : 0.4f), 1 * S);
+    if (FT.faderLogo) {  // v38b (Aurora): trilho preenchido com degradê violeta -> rosa
+        dl->AddRectFilled(ImVec2(tx - 4 * S, fy0), ImVec2(tx + 4 * S, fy1), col(0, 0, 0, 0.40f), 4 * S);
+        if (!faderIsOff(*db))
+            gradRect(dl, ImVec2(tx - 4 * S, capY), ImVec2(tx + 4 * S, fy1), alpha(FT.wave1, dimmed ? 0.4f : 1.0f),
+                     alpha(ImVec4(0.608f, 0.420f, 1.0f, 1), dimmed ? 0.4f : 1.0f), 4 * S);
+    } else if (FT.faderMetal) {  // v38b (Dourado): trilho fino e capa metálica
+        dl->AddRectFilled(ImVec2(tx - 1.5f * S, fy0), ImVec2(tx + 1.5f * S, fy1), col(0, 0, 0, 0.55f), 1.5f * S);
+        if (!faderIsOff(*db)) dl->AddRectFilled(ImVec2(tx - 1.5f * S, capY), ImVec2(tx + 1.5f * S, fy1), col(kAccent, dimmed ? 0.35f : 0.85f), 1.5f * S);
+    } else {
+        dl->AddRectFilled(ImVec2(tx - 3 * S, fy0), ImVec2(tx + 3 * S, fy1), col(0.035f, 0.035f, 0.04f), 3 * S);  // trilho, 6 px
+        if (!faderIsOff(*db)) dl->AddRectFilled(ImVec2(tx - 1 * S, capY), ImVec2(tx + 1 * S, fy1), col(kMuted, dimmed ? 0.2f : 0.4f), 1 * S);
+    }
 
     // interação (Ctrl = ajuste fino)
     ImGui::SetCursorScreenPos(ImVec2(p0.x, fy0 - capH / 2 - 2 * S));
@@ -2448,12 +2459,18 @@ bool faderStrip(const char* id, const std::string& name, const ImVec4& c, float*
     // capa 30×16 clara (#E9EDF2 -> #9AA3AD) com sombra e um risco central na cor do canal
     const float cy = std::round(yOf(*db));
     const ImVec2 ca(tx - capW / 2, cy - capH / 2), cb(tx + capW / 2, cy + capH / 2);
-    dl->AddRectFilled(ca + ImVec2(0, 2 * S), cb + ImVec2(0, 3 * S), col(0, 0, 0, 0.5f), 3 * S);
-    gradRect(dl, ca, cb, lighten(ImVec4(0.914f, 0.929f, 0.949f, 1), 0.5f * hv), lighten(ImVec4(0.604f, 0.639f, 0.678f, 1), 0.15f * hv), 3 * S);
-    for (int k = -1; k <= 1; ++k) {
-        const float ly = cy + float(k) * 4 * S;
-        if (k == 0) dl->AddRectFilled(ImVec2(ca.x + 3 * S, ly - 1 * S), ImVec2(cb.x - 3 * S, ly + 1 * S), col(0.25f, 0.25f, 0.27f, dimmed ? 0.5f : 1.0f));
-        else dl->AddLine(ImVec2(ca.x + 6 * S, ly), ImVec2(cb.x - 6 * S, ly), col(0, 0, 0, 0.18f), 1);
+    if (FT.faderLogo) {  // bolinha branca
+        const ImVec2 bc(tx, cy);
+        dl->AddCircleFilled(bc + ImVec2(0, 2 * S), 9 * S, col(0, 0, 0, 0.45f), 24);
+        dl->AddCircleFilled(bc, 8.5f * S + 1 * S * hv, col(1, 1, 1, dimmed ? 0.7f : 1.0f), 24);
+    } else {
+        dl->AddRectFilled(ca + ImVec2(0, 2 * S), cb + ImVec2(0, 3 * S), col(0, 0, 0, 0.5f), 3 * S);
+        gradRect(dl, ca, cb, lighten(ImVec4(0.914f, 0.929f, 0.949f, 1), 0.5f * hv), lighten(ImVec4(0.604f, 0.639f, 0.678f, 1), 0.15f * hv), 3 * S);
+        for (int k = -1; k <= 1; ++k) {
+            const float ly = cy + float(k) * 4 * S;
+            if (k == 0) dl->AddRectFilled(ImVec2(ca.x + 3 * S, ly - 1 * S), ImVec2(cb.x - 3 * S, ly + 1 * S), col(0.25f, 0.25f, 0.27f, dimmed ? 0.5f : 1.0f));
+            else dl->AddLine(ImVec2(ca.x + 6 * S, ly), ImVec2(cb.x - 6 * S, ly), col(0, 0, 0, 0.18f), 1);
+        }
     }
     if (active) dl->AddRect(ca - ImVec2(2 * S, 2 * S), cb + ImVec2(2 * S, 2 * S), col(kText, 0.7f), 4 * S, 0, 1.5f * S);
     if (focused) dl->AddRect(ca - ImVec2(3 * S, 3 * S), cb + ImVec2(3 * S, 3 * S), col(kAccent), 5 * S, 0, 2 * S);
@@ -2827,9 +2844,8 @@ void TesterApp::drawHeader() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
     // v37: barra de controle com degradê vertical sutil, linha de luz no topo e linha fina embaixo
-    gradRect(dl, wp, wp + ws, lighten(kBar, 0.03f), darken(kBar, 0.03f), 0);
-    dl->AddLine(wp + ImVec2(0, 0.5f), ImVec2(wp.x + ws.x, wp.y + 0.5f), col(1, 1, 1, 0.05f), 1.0f);
-    dl->AddLine(ImVec2(wp.x, wp.y + ws.y - 0.5f), ImVec2(wp.x + ws.x, wp.y + ws.y - 0.5f), col(kLine), 1.0f);
+    // v38b: sem barra de ponta a ponta; o topo vira três cartões (visor, transporte e blocos)
+    const float hdrR = palco_theme::theme().rCard * S;
     dl->ChannelsSplit(2);  // o display (atrás) é desenhado depois de medir o conteúdo
     dl->ChannelsSetCurrent(1);
     const float cy = wp.y + ws.y / 2;
@@ -3002,20 +3018,18 @@ void TesterApp::drawHeader() {
     {
         dl->ChannelsSetCurrent(0);
         const ImVec2 la(wp.x + 10 * S, wp.y + 8 * S), lb(leftEnd - 4 * S, wp.y + ws.y - 8 * S);
-        dl->AddRectFilled(la, lb, col(kLcd), 8 * S);
-        gradRect(dl, la, ImVec2(lb.x, la.y + 10 * S), ImVec4(0, 0, 0, 0.35f), ImVec4(0, 0, 0, 0), 8 * S, ImDrawFlags_RoundCornersTop);
-        dl->AddRect(la, lb, col(0, 0, 0, 0.6f), 8 * S, 0, 1.0f * S);
-        dl->AddLine(ImVec2(la.x + 8 * S, lb.y + 0.5f), ImVec2(lb.x - 8 * S, lb.y + 0.5f), col(1, 1, 1, 0.05f), 1.0f);
+        dl->AddRectFilled(la, lb, col(kLcd), hdrR);  // visor escuro
+        gradRect(dl, la, ImVec2(lb.x, la.y + 14 * S), ImVec4(0, 0, 0, 0.30f), ImVec4(0, 0, 0, 0), hdrR, ImDrawFlags_RoundCornersTop);
+        const ImVec4 vb = palco_theme::theme().cardBorder;
+        dl->AddRect(la, lb, vb.w > 0 ? col(vb) : col(1, 1, 1, 0.08f), hdrR, 0, 1.0f);
         dl->ChannelsSetCurrent(1);
     }
     // Transporte (centralizado quando couber): grupo segmentado anterior · tocar · próxima
     float gx = std::max(leftEnd, wp.x + (ws.x - groupW) / 2);
     if (gx + groupW + 24 * S + rightW > wp.x + ws.x - 20 * S) gx = std::max(leftEnd, wp.x + ws.x - 20 * S - rightW - 24 * S - groupW);
     {
-        const ImVec2 ga(gx - 6 * S, cy - rS - 4 * S), gb(gx + groupW + 6 * S, cy + rS + 4 * S);
-        gradRect(dl, ga, gb, lighten(kBtn, 0.04f), darken(kBtn, 0.04f), (gb.y - ga.y) / 2);
-        dl->AddRect(ga, gb, col(0, 0, 0, 0.45f), (gb.y - ga.y) / 2, 0, 1.0f * S);
-        dl->AddLine(ImVec2(ga.x + 20 * S, ga.y + 1.5f * S), ImVec2(gb.x - 20 * S, ga.y + 1.5f * S), col(1, 1, 1, 0.06f), 1.0f);
+        const ImVec2 ga(std::max(gx - 14 * S, std::min(gx - 4 * S, leftEnd + 4 * S)), wp.y + 8 * S), gb(gx + groupW + 14 * S, wp.y + ws.y - 8 * S);
+        stageCard(dl, ga, gb, hdrR);  // cartão do transporte, Play grande no meio
     }
     float cx = gx + rS;
     if (roundButton("prev", ImVec2(cx, cy), rS, kIcoPrev, IconPrev, false, kAccent, "Música anterior", false, true) && engine_) engine_->previousSong();
@@ -3027,7 +3041,6 @@ void TesterApp::drawHeader() {
         const bool pressed = ImGui::InvisibleButton("play", ImVec2(rP * 2, rP * 2));
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
-        dl->AddCircleFilled(c, rP + 3 * S, col(kBar), 48);  // recorte no grupo
         drawPlayDisc(dl, c, rP, playing, h);  // v38: Play do tema (gradiente da logo no Premium)
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
         if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
@@ -3041,6 +3054,9 @@ void TesterApp::drawHeader() {
     const float bgap = 6 * S, bw = std::floor((rightW - 4 * bgap) / 5), bh = 52 * S;  // 5 blocos: PAD, CLICK, repetir, parar no fim, fade
     float rx = wp.x + ws.x - 20 * S - rightW;
     const float by = std::floor(cy - bh / 2);
+    dl->ChannelsSetCurrent(0);
+    stageCard(dl, ImVec2(rx - 10 * S, wp.y + 8 * S), ImVec2(rx + rightW + 10 * S, wp.y + ws.y - 8 * S), hdrR);  // cartão dos blocos
+    dl->ChannelsSetCurrent(1);
     drawSongBlocks(dl, rx, by, bw, bh, bgap);
     dl->ChannelsMerge();
     ImGui::EndChild();
@@ -3058,6 +3074,7 @@ void TesterApp::drawSongBlocks(ImDrawList* dl, float rx, float by, float bw, flo
         gradRect(dl, p, q, lighten(mix(kBtn, kBtnHover, h), held ? 0.0f : 0.04f), darken(mix(kBtn, kBtnHover, h), 0.04f), 8 * S);
         dl->AddRect(p, q, col(0, 0, 0, 0.45f), 8 * S, 0, 1.0f * S);
         dl->AddLine(ImVec2(p.x + 8 * S, p.y + 1.5f * S), ImVec2(q.x - 8 * S, p.y + 1.5f * S), col(1, 1, 1, 0.06f), 1.0f);
+        if (on) dl->AddRect(p, q, col(kAccent, 0.9f), 8 * S, 0, 1.5f * S);  // v38b: ligado = contorno na cor do tema
         const ImVec2 led(q.x - 9 * S, p.y + 9 * S);  // LED: acende em azul quando ligado
         if (on) dl->AddCircleFilled(led, 5 * S, col(kAccent, 0.25f), 16);
         dl->AddCircleFilled(led, 2.5f * S, on ? col(kAccent) : col(1, 1, 1, 0.12f), 12);
@@ -3374,6 +3391,10 @@ void TesterApp::drawFooter() {
 
 void TesterApp::drawLive() {
     const float S = ui();
+    struct ClearChildBg {  // v38b: áreas são cartões do tema (o fundo, e o brilho do Aurora, aparece entre eles)
+        ClearChildBg() { ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0)); }
+        ~ClearChildBg() { ImGui::PopStyleColor(); }
+    } clearChildBg;
     drawSongStrip();
     const int cur = engine_ ? engine_->currentSong() : -1;
     if (cur < 0 || cur >= int(songs_.size())) {
@@ -3384,7 +3405,7 @@ void TesterApp::drawLive() {
     }
     Entry& e = songs_[size_t(cur)];
     ImGui::BeginChild("timeline", ImVec2(0, 186 * S), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    areaLineAbove(ImGui::GetWindowPos().x - 16 * S, ImGui::GetWindowPos().x + ImGui::GetWindowWidth() + 16 * S);
+    stageCard(ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), ImGui::GetWindowPos() + ImGui::GetWindowSize() - ImVec2(1, 1), palco_theme::theme().rCard * S);
     drawTimeline(e);
     ImGui::EndChild();
     if (editingThis(e)) drawArrangementEditor(e);  // editor de arranjo no lugar do mixer
@@ -3405,6 +3426,7 @@ void TesterApp::drawSongStrip() {
                          (overflow ? ImGui::GetStyle().ScrollbarSize + 4 * S : 0);
     ImGui::BeginChild("strip", ImVec2(0, stripH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    stageCard(dl, ImGui::GetWindowPos(), ImGui::GetWindowPos() + ImGui::GetWindowSize() - ImVec2(1, 1), palco_theme::theme().rCard * S);
     const int cur = engine_ ? engine_->currentSong() : -1;
     const bool playing = engine_ && engine_->isPlaying();
 
@@ -3454,9 +3476,10 @@ void TesterApp::drawSongStrip() {
         // cartão chapado (#1B2129, hover #222A33), sem borda; a atual com contorno verde-água
         // v37: atual/selecionada = fundo um pouco mais claro; tocando = barra verde de 3 px à esquerda
         const bool lit = i == cur || i == selected_;
-        dl->AddRectFilled(q, qb, col(mix(lit ? kBtnHover : kBtn, lighten(kBtnHover, 0.04f), h)), 6 * S);
-        if (i == cur) dl->AddRect(q, qb, col(1, 1, 1, 0.10f), 6 * S, 0, 1.0f * S);
-        if (i == cur && playing) dl->AddRectFilled(q, ImVec2(q.x + 3 * S, qb.y), col(kGreen), 6 * S, ImDrawFlags_RoundCornersLeft);
+        const float cr = palco_theme::theme().rSmall * S;
+        const ImVec4 cbg = i == cur ? mix(kBtn, kAccent, 0.16f) : lit ? kBtnHover : kBtn;  // v38b: a atual tingida com a cor do tema
+        dl->AddRectFilled(q, qb, col(mix(cbg, lighten(kBtnHover, 0.04f), h * 0.6f)), cr);
+        if (i == cur) dl->AddRect(q, qb, col(kAccent, 0.85f), cr, 0, 1.5f * S);
         // "capa": quadradinho com degradê gerado pelo nome e as iniciais
         const float cs = cardH - 16 * S;
         const ImVec2 ca(q.x + 8 * S, q.y + 8 * S), cb(ca.x + cs, ca.y + cs);
@@ -3466,7 +3489,7 @@ void TesterApp::drawSongStrip() {
             drawMetronome(dl, (ca + cb) * 0.5f, cs * 0.4f, col(kMuted, dim), 1.6f * S);
         } else {
             const std::string ini = std::to_string(i + 1);  // número da música na setlist
-            textCentered(dl, uiFonts().title, (ca + cb) * 0.5f, i == cur ? kText : alpha(kMuted, dim), ini.c_str());
+            textCentered(dl, uiFonts().num28 ? uiFonts().num28 : uiFonts().title, (ca + cb) * 0.5f, i == cur ? kAccent : alpha(kMuted, dim), ini.c_str());
         }
 
         // título numa linha e uma linha de chips, à direita da capa
@@ -3493,9 +3516,9 @@ void TesterApp::drawSongStrip() {
 
         if (i == cur && s.lengthFrames > 0) {
             const float t = float(std::clamp(double(std::max<int64_t>(0, engine_->positionFrames())) / double(s.lengthFrames), 0.0, 1.0));
-            dl->AddRectFilled(ImVec2(q.x + 8 * S, qb.y - 4 * S), ImVec2(qb.x - 8 * S, qb.y - 2 * S), col(0, 0, 0, 0.3f), 1 * S);
-            dl->AddRectFilled(ImVec2(q.x + 8 * S, qb.y - 4 * S), ImVec2(q.x + 8 * S + (cardW - 16 * S) * t, qb.y - 2 * S),
-                              col(playing ? kGreen : kAccent), 1 * S);
+            dl->AddRectFilled(ImVec2(q.x + 8 * S, qb.y - 5 * S), ImVec2(qb.x - 8 * S, qb.y - 2 * S), col(0, 0, 0, 0.35f), 1.5f * S);
+            if (t > 0) hGrad(dl, ImVec2(q.x + 8 * S, qb.y - 5 * S), ImVec2(q.x + 8 * S + std::max(3 * S, (cardW - 16 * S) * t), qb.y - 2 * S),
+                             palco_theme::theme().wave0, palco_theme::theme().wave1, 1.5f * S);
         }
         if (cardFocus) dl->AddRect(q - ImVec2(3 * S, 3 * S), qb + ImVec2(3 * S, 3 * S), col(kAccent), 11 * S, 0, 2 * S);
         // conector com a transição para a próxima
@@ -3600,16 +3623,16 @@ static void laneBlock(ImDrawList* dl, ImVec2 a, ImVec2 b, const ImVec4& c, const
                       bool done) {
     const float S = ui();
     const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
-    ImVec4 bg = on ? mix(kBtnHover, ImVec4(1, 1, 1, 1), 0.05f) : kBtn;  // v38: tons do tema
+    const palco_theme::Tokens& T = palco_theme::theme();
+    ImVec4 bg = on ? c : mix(cardFlat(), c, T.secDim);  // v38b: blocos na cor da seção (a atual cheia)
     if (sched) bg = mix(bg, kAccent, 0.25f);
-    dl->AddRectFilled(a, b, col(bg, done ? 0.75f : 1.0f), 4 * S);
-    dl->AddRectFilled(a, ImVec2(b.x, a.y + 2 * S), col(c, done ? 0.5f : 1.0f), 4 * S, ImDrawFlags_RoundCornersTop);
+    dl->AddRectFilled(a, b, col(bg, done ? 0.6f : 1.0f), 4 * S);
     if (sched) dl->AddRect(a - ImVec2(1 * S, 1 * S), b + ImVec2(1 * S, 1 * S), col(kAccent, 0.4f + 0.6f * pulse), 5 * S, 0, 1.5f * S);
-    else if (on) dl->AddRect(a, b, col(1, 1, 1, 0.22f), 4 * S, 0, 1.0f * S);
+    else if (on) dl->AddRect(a - ImVec2(1 * S, 1 * S), b + ImVec2(1 * S, 1 * S), col(1, 1, 1, 0.85f), 5 * S, 0, 1.5f * S);
     ImFont* f = uiFonts().label;
     const float room = b.x - a.x - 10 * S;
     const char* t = textSize(f, name.c_str()).x <= room ? name.c_str() : textSize(f, code.c_str()).x <= room ? code.c_str() : nullptr;
-    if (t) text(dl, f, ImVec2(a.x + 5 * S, (a.y + b.y) / 2 - textSize(f, t).y / 2 + 0.5f * S), on || sched ? kText : done ? kMuted : lighten(kMuted, 0.25f), t);
+    if (t) text(dl, f, ImVec2(a.x + 5 * S, (a.y + b.y) / 2 - textSize(f, t).y / 2 + 0.5f * S), on ? (T.secDarkText ? kDarkText : ImVec4(1, 1, 1, 1)) : sched ? kText : done ? kMuted : lighten(kMuted, 0.35f), t);
 }
 
 void TesterApp::drawTimeline(Entry& e) {
@@ -3809,7 +3832,7 @@ void TesterApp::drawTimeline(Entry& e) {
     auto X = [&](double f) { return p.x + float(std::clamp(f / len, 0.0, 1.0)) * w; };
     const ImVec2 b0(p.x, p.y + chipH), b1(p.x + w, p.y + h);
     const float rulerY1 = p.y + rulerH - 2 * S, laneY0 = p.y + rulerH, laneY1 = laneY0 + laneH;
-    dl->AddRectFilled(b0, b1, col(kRegion), 8 * S);
+    dl->AddRectFilled(b0, b1, col(0, 0, 0, 0.30f), 8 * S);
     dl->AddRect(b0, b1, col(1, 1, 1, 0.06f), 8 * S, 0, 1.0f);
 
     // seções: já tocadas a 45%, a atual com contorno branco a 80%, a agendada com contorno verde-água piscando
@@ -3842,7 +3865,8 @@ void TesterApp::drawTimeline(Entry& e) {
 
     // forma de onda espelhada em cinza-claro (#D9DEE4 a 85%), na altura toda; o trecho tocado a 55%
     const float mid = (b0.y + b1.y) / 2, amp = (b1.y - b0.y) * 0.47f;
-    const ImVec4 waveCol(0.62f, 0.62f, 0.65f, 1.0f);  // cinza claro; tocado em branco
+    const ImVec4 waveCol = alpha(kMuted, 0.55f);  // v38b: cinza; o trecho tocado no degradê do tema
+    const ImVec4 wv0 = palco_theme::theme().wave0, wv1 = palco_theme::theme().wave1;
     if (!e.overview.empty()) {
         const int n = int(e.overview.size());
         const float step = 2 * S, bw = 1.4f * S;
@@ -3850,7 +3874,7 @@ void TesterApp::drawTimeline(Entry& e) {
             const int k = std::clamp(int((x - p.x) / w * float(n)), 0, n - 1);
             const float a = std::max(0.75f * S, e.overview[size_t(k)] * amp);
             const bool played = x <= xp;
-            dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + bw, mid + a), col(played ? ImVec4(0.95f, 0.95f, 0.96f, 1) : waveCol));
+            dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + bw, mid + a), col(played ? mix(wv0, wv1, (x - p.x) / w) : waveCol));
         }
     }
     // v37: trilha de arranjo acima da onda: um bloco por seção com o nome (clique pula como antes)
@@ -4431,7 +4455,7 @@ void TesterApp::drawMixer(Entry& e) {
 
     ImGui::BeginChild("stems", ImVec2(-busW - gap, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    areaLineAbove(ImGui::GetWindowPos().x - 16 * S, ImGui::GetWindowPos().x + ImGui::GetWindowWidth() + gap + busW + 16 * S);
+    stageCard(dl, ImGui::GetWindowPos(), ImGui::GetWindowPos() + ImGui::GetWindowSize() - ImVec2(1, 1), palco_theme::theme().rCard * S);
     const bool anySolo = std::find(e.stemSolo.begin(), e.stemSolo.end(), true) != e.stemSolo.end();
     char head[64];
     std::snprintf(head, sizeof head, "Faixas  ·  %d", n);
@@ -4560,6 +4584,7 @@ void TesterApp::drawMixer(Entry& e) {
     ImGui::SameLine(0, gap);
 
     ImGui::BeginChild("buses", ImVec2(0, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    stageCard(ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), ImGui::GetWindowPos() + ImGui::GetWindowSize() - ImVec2(1, 1), palco_theme::theme().rCard * S);
     {
         // Gerais/Master separados por uma linha vertical
         const ImVec2 bwp = ImGui::GetWindowPos();
@@ -4661,7 +4686,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
     auto X = [&](double v) { return p.x + float(std::clamp(v / double(total), 0.0, 1.0)) * w; };
     const ImVec2 b0(p.x, p.y + rulerH + laneH + 6 * S), b1(p.x + w, p.y + h);
     const float rulerY1 = p.y + rulerH - 2 * S, laneY0 = p.y + rulerH, laneY1 = laneY0 + laneH;
-    dl->AddRectFilled(b0, b1, col(kRegion), 8 * S);
+    dl->AddRectFilled(b0, b1, col(0, 0, 0, 0.30f), 8 * S);
     dl->AddRect(b0, b1, col(1, 1, 1, 0.06f), 8 * S, 0, 1.0f);
     const bool playing = engine_->isPlaying();
     const bool live = !editingThis(e);  // no editor, a faixa é só a prévia do que está sendo editado
@@ -4689,7 +4714,8 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
         if (i > 0) dl->AddLine(ImVec2(x0, b0.y), ImVec2(x0, b1.y), col(kLine), 1.0f);
     }
     const float mid = (b0.y + b1.y) / 2, amp = (b1.y - b0.y) * 0.47f;
-    const ImVec4 waveCol(0.62f, 0.62f, 0.65f, 1.0f);  // cinza claro; tocado em branco
+    const ImVec4 waveCol = alpha(kMuted, 0.55f);  // v38b: cinza; o trecho tocado no degradê do tema
+    const ImVec4 wv0 = palco_theme::theme().wave0, wv1 = palco_theme::theme().wave1;
     if (!e.overview.empty() && s.lengthFrames > 0) {
         const int n = int(e.overview.size());
         size_t si = 0;
@@ -4699,7 +4725,7 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
             const int64_t real = segs[si].a + int64_t(v - double(segs[si].v));
             const int k = std::clamp(int(double(real) / double(s.lengthFrames) * n), 0, n - 1);
             const float a = std::max(0.75f * S, e.overview[size_t(k)] * amp);
-            dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + 1.4f * S, mid + a), col(x <= xp && live ? ImVec4(0.95f, 0.95f, 0.96f, 1) : waveCol));
+            dl->AddRectFilled(ImVec2(x, mid - a), ImVec2(x + 1.4f * S, mid + a), col(x <= xp && live ? mix(wv0, wv1, (x - p.x) / w) : waveCol));
         }
     }
     // v37: trilha de arranjo: um bloco por item, com o nome
@@ -5501,6 +5527,33 @@ void TesterApp::drawAppearance() {
     if (firstLook_) ImGui::TextColored(kMuted, "Clique num tema para ver na hora. Dá para trocar depois no botão das 4 bolinhas (tela Ao vivo) ou na aba Ajuda.");
     else ImGui::TextColored(kMuted, "Muda na hora e fica salva. Nada muda no som.");
     ImGui::Dummy(ImVec2(0, 4 * S));
+    if (!firstLook_) {  // v38b: modos prontos: um clique aplica tema + layout juntos
+        caps("Modos prontos");
+        struct Mode { const char* name; const char* key; int layout; const char* tip; };
+        static const Mode modes[] = {
+            {"Palco", "premium", 0, "Premium grafite + Palco (letras grandes)  \xC2\xB7  o padrão"},
+            {"Estúdio", "dourado", 1, "Estúdio dourado + Completo"},
+            {"Aurora", "aurora", 1, "Aurora + Completo"},
+            {"Calmo", "calmo", 1, "Calmo + Completo"},
+            {"Palco preto", "preto", 0, "Palco preto + Palco (letras grandes)"},
+        };
+        const ImVec2 mo = ImGui::GetCursorScreenPos();
+        const float mw = 156 * S, mh = 40 * S, mg = 10 * S;
+        const ImVec4 ink = palco_theme::theme().secDarkText || palco_theme::themeIndex() == 1 || palco_theme::themeIndex() == 3 ? kDarkText : ImVec4(1, 1, 1, 1);
+        for (int k = 0; k < 5; ++k) {
+            const int ti = palco_theme::themeFind(modes[k].key);
+            const bool on = ti == palco_theme::themeIndex() && liveLayout_ == modes[k].layout;
+            char id[16];
+            std::snprintf(id, sizeof id, "modo%d", k);
+            if (chipButton(id, ImVec2(mo.x + float(k) * (mw + mg), mo.y), ImVec2(mw, mh), modes[k].name, on, kAccent, modes[k].tip, &ink) && ti >= 0) {
+                palco_theme::setTheme(ti);
+                setLiveLayout(modes[k].layout);  // grava as duas escolhas
+            }
+        }
+        ImGui::SetCursorScreenPos(mo + ImVec2(0, mh + 14 * S));
+        ImGui::TextColored(kMuted, "Ou escolha tema e tela separados:");
+        ImGui::Dummy(ImVec2(0, 2 * S));
+    }
     caps("Tema");
     const float cw = 156 * S, chh = 108 * S, g = 10 * S;
     const ImVec2 o = ImGui::GetCursorScreenPos();
