@@ -26,6 +26,7 @@
 #endif
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
+#include "imgui_internal.h"  // SetKeyOwner (Tab alterna o layout Ao vivo)
 #include "palco/Import.h"
 #include "palco/Medley.h"
 #include "Theme.h"
@@ -66,7 +67,7 @@ const char* kDefaultMap =
 
 float dbToGain(float db) { return db <= -59.95f ? 0.0f : std::pow(10.0f, db / 20.0f); }  // -60 = mudo (−∞ no fader)
 
-ImVec4 sectionColorRaw(const std::string& name) {
+[[maybe_unused]] ImVec4 sectionColorRaw(const std::string& name) {
     std::string n = name;
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     if (n.find("contagem") == 0 || n.find("pausa") == 0) return ImVec4(0.42f, 0.45f, 0.50f, 1);
@@ -79,7 +80,7 @@ ImVec4 sectionColorRaw(const std::string& name) {
     return ImVec4(0.18f, 0.44f, 0.84f, 1);
 }
 // Mesmas cores de sempre, só um pouco menos saturadas (tema).
-ImVec4 sectionColor(const std::string& name) { return palco_theme::soften(sectionColorRaw(name)); }
+ImVec4 sectionColor(const std::string& name) { return palco_theme::theme().sec[palco_theme::sectionKind(name.c_str())]; }  // v38: cores do tema
 
 std::string fmtTime(double s) {
     if (s < 0) s = 0;
@@ -140,6 +141,12 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     reloadCatalog();
     refreshDevices();
     loadSettings();
+    // v38: tema e layout pedidos só nesta execução (capturas): PALCO_TEMA=premium|dourado|calmo|aurora|preto, PALCO_LAYOUT=palco|completo
+    if (const char* v = std::getenv("PALCO_TEMA")) {
+        if (const int ti = palco_theme::themeFind(v); ti >= 0) palco_theme::setTheme(ti);
+    }
+    if (const char* v = std::getenv("PALCO_LAYOUT")) liveLayout_ = std::string(v) == "completo" ? 1 : 0;
+    if (const char* v = std::getenv("PALCO_ABRIR"); v && std::string(v) == "aparencia") openAppearance_ = true;
     syncLearnedMidi();
     std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
     {  // a última execução caiu? (o main grava Documentos\Palco\falhas\ultima-falha.txt)
@@ -1079,6 +1086,7 @@ void TesterApp::saveSettings() {
     if (adj1Ms_ != 0 || adj2Ms_ != 0) f << "adjust " << adj1Ms_ << " " << adj2Ms_ << "\n";
     if (exclNoticeOff_) f << "aviso_exclusivo 0\n";
     if (!setlistName_.empty()) f << "setlist_nome " << setlistName_ << "\n";
+    f << "tema " << palco_theme::theme().key << "\nlayout_ao_vivo " << (liveLayout_ ? "completo" : "palco") << "\n";  // v38: Aparência
     if (learnMap_.size()) for (const auto& lb : learnMap_) f << "aprender " << lb << "\n";
     for (const auto& l : setlistLines()) f << l << "\n";
     if (!setlistName_.empty() && !libraryOverride_) writeSetlistFile(setlistPath(setlistName_), setlistName_);  // a setlist aberta fica salva
@@ -1145,6 +1153,16 @@ void TesterApp::loadSettings() {
         else if (key == "padpreset") ss >> padPreset_;
         else if (key == "routes_outputs") ss >> savedRoutesOutputs_;
         else if (key == "setlist_nome") std::getline(ss >> std::ws, setlistName_);
+        else if (key == "tema") {  // v38: Aparência
+            std::string t;
+            ss >> t;
+            if (const int ti = palco_theme::themeFind(t.c_str()); ti >= 0) palco_theme::setTheme(ti);
+        }
+        else if (key == "layout_ao_vivo") {
+            std::string t;
+            ss >> t;
+            liveLayout_ = t == "completo" ? 1 : 0;
+        }
         else if (key == "aprender") {
             std::string b;
             std::getline(ss >> std::ws, b);
@@ -1387,6 +1405,96 @@ void gradRing(ImDrawList* dl, ImVec2 c, float r, float th, const ImVec4& c0, con
         dl->PathArcTo(c, r, a0, a1 + 0.02f, 3);
         dl->PathStroke(ImGui::ColorConvertFloat4ToU32(ImVec4(c0.x + (c1.x - c0.x) * u, c0.y + (c1.y - c0.y) * u, c0.z + (c1.z - c0.z) * u, 1)), 0, th);
     }
+}
+
+// ---------- v38: desenhos do tema (brilho, Play com o gradiente da logo, cartões) ----------
+
+// Brilho radial: cor cheia no centro, some na borda (fundo da Aurora, brilho do Play).
+void radialGlow(ImDrawList* dl, ImVec2 c, float r, const ImVec4& color) {
+    const int n = 72;
+    const ImVec2 uv = dl->_Data->TexUvWhitePixel;
+    const ImU32 c0 = col(color), cm = col(color, color.w * 0.35f), c1 = col(color, 0.0f);
+    const float rm = r * 0.45f;
+    dl->PrimReserve(n * 9, n * 9);
+    for (int i = 0; i < n; ++i) {
+        const float a0 = 6.2831853f * float(i) / n, a1 = 6.2831853f * float(i + 1) / n;
+        const ImVec2 d0(std::cos(a0), std::sin(a0)), d1(std::cos(a1), std::sin(a1));
+        const ImVec2 m0 = c + d0 * rm, m1 = c + d1 * rm, o0 = c + d0 * r, o1 = c + d1 * r;
+        dl->PrimVtx(c, uv, c0), dl->PrimVtx(m0, uv, cm), dl->PrimVtx(m1, uv, cm);
+        dl->PrimVtx(m0, uv, cm), dl->PrimVtx(o0, uv, c1), dl->PrimVtx(o1, uv, c1);
+        dl->PrimVtx(m0, uv, cm), dl->PrimVtx(o1, uv, c1), dl->PrimVtx(m1, uv, cm);
+    }
+}
+
+// Cor do gradiente cônico da esfera da logo (azul claro -> violeta -> rosa -> pêssego -> azul), t em 0..1.
+ImVec4 logoConic(float t) {
+    static const ImVec4 st[] = {ImVec4(0.561f, 0.827f, 1.0f, 1), ImVec4(0.478f, 0.361f, 1.0f, 1), ImVec4(1.0f, 0.373f, 0.635f, 1),
+                                ImVec4(1.0f, 0.722f, 0.420f, 1), ImVec4(0.561f, 0.827f, 1.0f, 1)};
+    t = t - std::floor(t);
+    const float x = t * 4.0f;
+    const int i = std::min(3, int(x));
+    return mix(st[i], st[i + 1], x - float(i));
+}
+
+// Disco com o gradiente cônico da logo ("from 200deg"), borda suavizada.
+void logoDisc(ImDrawList* dl, ImVec2 c, float r) {
+    const int n = 96;
+    const ImVec2 uv = dl->_Data->TexUvWhitePixel;
+    const float start = 200.0f / 360.0f;
+    dl->PrimReserve(n * 3, n * 3);
+    for (int i = 0; i < n; ++i) {
+        const float t0 = float(i) / n, t1 = float(i + 1) / n;
+        const float a0 = 6.2831853f * (start + t0), a1 = 6.2831853f * (start + t1);  // a partir do topo, sentido horário
+        const ImVec2 p0(c.x + std::sin(a0) * r, c.y - std::cos(a0) * r), p1(c.x + std::sin(a1) * r, c.y - std::cos(a1) * r);
+        const ImU32 k0 = col(logoConic(t0)), k1 = col(logoConic(t1));
+        dl->PrimVtx(c, uv, col(logoConic((t0 + t1) / 2))), dl->PrimVtx(p0, uv, k0), dl->PrimVtx(p1, uv, k1);
+    }
+    for (int i = 0; i < n; ++i) {  // contorno fino na mesma cor (borda sem serrilhado)
+        const float t0 = float(i) / n;
+        const float a0 = 6.2831853f * (start + t0) - 1.5707963f, a1 = a0 + 6.2831853f / n;
+        dl->PathArcTo(c, r - 0.5f, a0, a1 + 0.02f, 2);
+        dl->PathStroke(col(logoConic(t0 + 0.5f / n)), 0, 1.2f);
+    }
+}
+
+// Botão Play do tema: gradiente da logo (Premium/Aurora), dourado (Dourado) ou chapado (Calmo/Preto).
+// Tocando: o triângulo cheio continua e a borda pisca (regra: botão único com a borda piscando).
+void drawPlayDisc(ImDrawList* dl, ImVec2 c, float r, bool playing, float hover) {
+    const float S = ui();
+    const palco_theme::Tokens& t = palco_theme::theme();
+    if (t.playGlow.w > 0) radialGlow(dl, c, r * (1.55f + 0.08f * hover), alpha(t.playGlow, t.playGlow.w * (0.8f + 0.4f * hover)));
+    if (t.playStyle == palco_theme::PlayLogo) logoDisc(dl, c, r);
+    else if (t.playStyle == palco_theme::PlayLinear) gradCircle(dl, c, r, t.play0, t.play1);
+    else dl->AddCircleFilled(c, r, col(t.play0), 64);
+    if (hover > 0.01f) dl->AddCircleFilled(c, r, col(1, 1, 1, 0.08f * hover), 64);
+    if (playing) {
+        const float blink = 0.55f + 0.45f * std::sin(float(ImGui::GetTime()) * 6.2831853f);
+        dl->AddCircle(c, r + 4 * S, col(kGreen, blink), 64, 2.5f * S);
+    }
+    const float tr = r * 0.40f;
+    const ImVec2 tc0 = c + ImVec2(tr * 0.18f, 0);
+    dl->AddTriangleFilled(ImVec2(tc0.x - tr * 0.75f, tc0.y - tr), ImVec2(tc0.x - tr * 0.75f, tc0.y + tr), ImVec2(tc0.x + tr, tc0.y), col(t.playIcon));
+}
+
+// Cartão do tema: gradiente vertical, contorno fino e a linha de luz de 1 px no topo.
+void stageCard(ImDrawList* dl, ImVec2 a, ImVec2 b, float r) {
+    const palco_theme::Tokens& t = palco_theme::theme();
+    gradRect(dl, a, b, t.cardTop, t.cardBot, r);
+    if (t.cardBorder.w > 0) dl->AddRect(a, b, col(t.cardBorder), r, 0, 1.0f);
+    if (t.cardLight.w > 0) dl->AddLine(ImVec2(a.x + r, a.y + 0.5f), ImVec2(b.x - r, a.y + 0.5f), col(t.cardLight), 1.0f);
+}
+
+// Cor de fundo opaca equivalente ao cartão (para misturar cores de seção "sobre o cartão").
+ImVec4 cardFlat() {
+    const palco_theme::Tokens& t = palco_theme::theme();
+    return mix(t.bg, alpha(t.cardBot, 1), t.cardBot.w);
+}
+
+// Gradiente horizontal (barra de progresso, onda tocada).
+void hGrad(ImDrawList* dl, ImVec2 a, ImVec2 b, const ImVec4& c0, const ImVec4& c1, float r) {
+    const int v0 = dl->VtxBuffer.Size;
+    dl->AddRectFilled(a, b, IM_COL32_WHITE, r);
+    shade(dl, v0, a, ImVec2(b.x, a.y), c0, c1);
 }
 
 // v37: linha de 1 px que separa áreas, no meio do espaço acima da janela atual.
@@ -2549,6 +2657,13 @@ void TesterApp::draw() {
     ImGui::Begin("Palco", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
+    if (palco_theme::theme().bgGlow) {  // v38 Aurora: brilhos radiais no fundo (violeta em cima à direita, azul embaixo à esquerda)
+        ImDrawList* bdl = ImGui::GetWindowDrawList();
+        const ImVec2 wp0 = ImGui::GetWindowPos(), ws0 = ImGui::GetWindowSize();
+        const float rr = std::max(ws0.x, ws0.y) * 0.62f;
+        radialGlow(bdl, ImVec2(wp0.x + ws0.x * 0.92f, wp0.y + ws0.y * 0.05f), rr, ImVec4(0.227f, 0.114f, 0.369f, 0.85f));
+        radialGlow(bdl, ImVec2(wp0.x + ws0.x * 0.10f, wp0.y + ws0.y * 0.98f), rr * 0.9f, ImVec4(0.043f, 0.227f, 0.369f, 0.75f));
+    }
 
     drawRail();
     ImGui::SameLine(0, 0);
@@ -2559,7 +2674,7 @@ void TesterApp::draw() {
     ImGui::BeginChild("main", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
-    drawHeader();  // v37: barra de controle de ponta a ponta
+    if (!stageMode()) drawHeader();  // v37: barra de controle de ponta a ponta (v38: no modo Palco os controles ficam embaixo)
     const float footerH = 30 * S;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 2 * S));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
@@ -2567,7 +2682,10 @@ void TesterApp::draw() {
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
     switch (view_) {
-        case 0: drawLive(); break;
+        case 0:
+            if (stageMode()) drawStage();
+            else drawLive();
+            break;
         case 1: drawSetlistView(); break;
         case 2:
             ImGui::BeginChild("pad", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -2610,6 +2728,17 @@ void TesterApp::draw() {
     }
     ImGui::EndChild();
     drawGuards();
+    // v38: Tab (ou o botão Preparar / Modo palco) alterna o layout da tela Ao vivo
+    if (view_ == 0 && !ImGui::GetIO().WantTextInput && learnAction_ < 0 && !keyIsLearned(ImGuiKey_Tab) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        const ImGuiID tabOwner = ImGui::GetID("palco_tab_layout");
+        ImGui::SetKeyOwner(ImGuiKey_Tab, tabOwner);  // o Tab não percorre os controles nesta tela
+        if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt) setLiveLayout(liveLayout_ == 0 ? 1 : 0);
+    }
+    if (openAppearance_) {
+        openAppearance_ = false;
+        ImGui::OpenPopup("aparencia");
+    }
+    drawAppearance();
     ImGui::End();
     drawPickVeil();
 
@@ -2887,14 +3016,7 @@ void TesterApp::drawHeader() {
         const bool hovered = ImGui::IsItemHovered();
         const float h = anim(ImGui::GetItemID(), hovered);
         dl->AddCircleFilled(c, rP + 3 * S, col(kBar), 48);  // recorte no grupo
-        gradCircle(dl, c, rP, lighten(kBtnHover, 0.06f + 0.04f * h), darken(kBtnHover, 0.10f));
-        dl->AddCircle(c, rP, col(0, 0, 0, 0.5f), 48, 1.0f * S);
-        if (playing) gradRing(dl, c, rP + 2.5f * S, 2.0f * S, kCyan, kViolet);
-        const float tr = 13 * S;
-        const ImVec2 tc0 = c + ImVec2(3 * S, 0);
-        const ImVec2 t0(tc0.x - tr * 0.75f, tc0.y - tr), t1(tc0.x - tr * 0.75f, tc0.y + tr), t2(tc0.x + tr, tc0.y);
-        if (playing) dl->AddTriangleFilled(t0, t1, t2, col(kGreen));
-        else dl->AddTriangle(t0, t1, t2, col(mix(lighten(kMuted, 0.4f), kText, h)), 2.2f * S);
+        drawPlayDisc(dl, c, rP, playing, h);  // v38: Play do tema (gradiente da logo no Premium)
         focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
         if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
         if (pressed && engine_) playing ? engine_->pause() : engine_->play();
@@ -2907,6 +3029,17 @@ void TesterApp::drawHeader() {
     const float bgap = 6 * S, bw = std::floor((rightW - 4 * bgap) / 5), bh = 52 * S;  // 5 blocos: PAD, CLICK, repetir, parar no fim, fade
     float rx = wp.x + ws.x - 20 * S - rightW;
     const float by = std::floor(cy - bh / 2);
+    drawSongBlocks(dl, rx, by, bw, bh, bgap);
+    dl->ChannelsMerge();
+    ImGui::EndChild();
+}
+
+void TesterApp::drawSongBlocks(ImDrawList* dl, float rx, float by, float bw, float bh, float bgap) {
+    // Blocos PAD, CLICK, Repetir, Parar no fim e Fade (topo no layout Completo; rodapé no modo Palco)
+    const float S = ui();
+    const int cur = engine_ ? engine_->currentSong() : -1;
+    const palco::Song* s = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master.get() : nullptr;
+    const bool playing = engine_ && engine_->isPlaying();
     // fundo do bloco: #202630 -> #191E26 com borda #2B333E; ligado, mistura a cor do controle
     auto blockBg = [&](ImVec2 p, ImVec2 q, float h, bool held, bool on, const ImVec4& ac) {
         (void)ac;
@@ -2941,7 +3074,7 @@ void TesterApp::drawHeader() {
             if (!act) hold = false;
             if (isPad) {
                 padKeyAtX_ = p.x;
-                padKeyAtY_ = q.y + 6 * S;
+                padKeyAtY_ = stageMode() ? p.y - 6 * S : q.y + 6 * S;  // modo Palco: o bloco fica embaixo, a caixa abre para cima
             } else {
                 clickAt_[0] = p.x, clickAt_[1] = p.y, clickAt_[2] = q.x, clickAt_[3] = q.y;
             }
@@ -2988,7 +3121,7 @@ void TesterApp::drawHeader() {
         openPadKey_ = false;
         ImGui::OpenPopup("padkey");
     }
-    ImGui::SetNextWindowPos(ImVec2(padKeyAtX_, padKeyAtY_));
+    ImGui::SetNextWindowPos(ImVec2(padKeyAtX_, padKeyAtY_), ImGuiCond_Always, ImVec2(0, stageMode() ? 1.0f : 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 8 * S);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * S, 10 * S));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, kBtn);
@@ -3131,8 +3264,6 @@ void TesterApp::drawHeader() {
             else engine_->fadeOut(4.0);
         }
     }
-    dl->ChannelsMerge();
-    ImGui::EndChild();
 }
 
 void TesterApp::drawFooter() {
@@ -3267,7 +3398,19 @@ void TesterApp::drawSongStrip() {
 
     char head[64];
     std::snprintf(head, sizeof head, "Setlist  ·  %d música%s", int(songs_.size()), songs_.size() == 1 ? "" : "s");
+    const ImVec2 headP = ImGui::GetCursorScreenPos();
     caps(head);
+    {  // v38: voltar ao modo Palco (Tab) e Aparência, à direita do título
+        const ImVec2 back = ImGui::GetCursorScreenPos();
+        const float bwP = 150 * S, bwA = 104 * S, bhh = 22 * S;
+        const float rx = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bwP - bwA - 6 * S;
+        if (chipButton("tostage", ImVec2(rx, headP.y - 3 * S), ImVec2(bwP, bhh), "Modo palco  \xC2\xB7  Tab", false, kAccent,
+                       "Volta para a tela Ao vivo grande (para ler de longe)"))
+            setLiveLayout(0);
+        if (chipButton("toapar", ImVec2(rx + bwP + 6 * S, headP.y - 3 * S), ImVec2(bwA, bhh), "Aparência", false, kAccent, "Tema e layout da tela Ao vivo"))
+            openAppearance_ = true;
+        ImGui::SetCursorScreenPos(back);
+    }
 
     for (int i = 0; i < int(songs_.size()); ++i) {
         const Entry& e = songs_[size_t(i)];
@@ -3445,7 +3588,7 @@ static void laneBlock(ImDrawList* dl, ImVec2 a, ImVec2 b, const ImVec4& c, const
                       bool done) {
     const float S = ui();
     const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
-    ImVec4 bg = on ? ImVec4(0.235f, 0.235f, 0.255f, 1) : ImVec4(0.165f, 0.165f, 0.180f, 1);
+    ImVec4 bg = on ? mix(kBtnHover, ImVec4(1, 1, 1, 1), 0.05f) : kBtn;  // v38: tons do tema
     if (sched) bg = mix(bg, kAccent, 0.25f);
     dl->AddRectFilled(a, b, col(bg, done ? 0.75f : 1.0f), 4 * S);
     dl->AddRectFilled(a, ImVec2(b.x, a.y + 2 * S), col(c, done ? 0.5f : 1.0f), 4 * S, ImDrawFlags_RoundCornersTop);
@@ -4638,6 +4781,769 @@ void TesterApp::drawArrangedLane(Entry& e, const std::vector<int>& order) {
             engine_->seekItem(g.item, real);
         }
     }
+}
+
+// ---------- v38: modo Palco (tela Ao vivo para ler de longe) ----------
+
+void TesterApp::setLiveLayout(int l) {
+    liveLayout_ = std::clamp(l, 0, 1);
+    saveSettings();
+}
+
+void TesterApp::drawStage() {
+    const float S = ui();
+    const palco_theme::Tokens& T = palco_theme::theme();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 av = ImGui::GetContentRegionAvail();
+    const float gap = 12 * S;
+    const float setH = 66 * S, secH = 44 * S + 8 * S + 40 * S + 22 * S + 22 * S, footH = 96 * S;
+    float y = p0.y + 6 * S;
+    stageSetAt_[0] = p0.x, stageSetAt_[1] = y, stageSetAt_[2] = p0.x + av.x;
+    drawStageSetlist(setH);
+    y += setH + gap;
+    const float midH = std::max(220 * S, p0.y + av.y - y - secH - footH - 2 * gap - 4 * S);
+    const int cur = engine_ ? engine_->currentSong() : -1;
+    Entry* e = cur >= 0 && cur < int(songs_.size()) ? &songs_[size_t(cur)] : nullptr;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = T.rCard * S;
+    {
+        const float leftW = std::floor((av.x - gap) * 0.55f);
+        const ImVec2 la(p0.x, y), lb(p0.x + leftW, y + midH), ra(lb.x + gap, y), rb(p0.x + av.x, y + midH);
+        stageCard(dl, la, lb, r);
+        stageCard(dl, ra, rb, r);
+        drawStageNow(e, la, lb);
+        drawStageClock(e, ra, rb);
+    }
+    y += midH + gap;
+    {
+        const ImVec2 a(p0.x, y), b(p0.x + av.x, y + secH);
+        stageCard(dl, a, b, r);
+        if (e) drawStageSections(*e, a + ImVec2(16 * S, 20 * S), b - ImVec2(16 * S, 10 * S));
+        else textCentered(dl, uiFonts().title, (a + b) * 0.5f, kMuted, "Nenhuma música na setlist  ·  monte a setlist na aba Setlist");
+    }
+    y += secH + gap;
+    {
+        const ImVec2 a(p0.x, y), b(p0.x + av.x, std::max(y + footH, p0.y + av.y - 2 * S));
+        stageCard(dl, a, b, r);
+        drawStageFooter(a, b);
+    }
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::Dummy(ImVec2(av.x, std::max(1.0f, av.y - 2 * S)));
+}
+
+// Faixa da setlist: cartões lado a lado (número, nome, tom · BPM); a atual com borda azul e progresso.
+void TesterApp::drawStageSetlist(float h) {
+    const float S = ui();
+    const palco_theme::Tokens& T = palco_theme::theme();
+    const ImVec2 p0(stageSetAt_[0], stageSetAt_[1]);
+    const float fullW = stageSetAt_[2] - stageSetAt_[0];
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // canto direito: Preparar (Tab) e Aparência
+    const float bH = 40 * S, prepW = 136 * S, apW = 44 * S;
+    const float btnY = p0.y + (h - bH) / 2;
+    const float rightW = prepW + apW + 8 * S;
+    {
+        const ImVec2 a(p0.x + fullW - rightW, btnY), b(a.x + prepW, btnY + bH);
+        ImGui::SetCursorScreenPos(a);
+        const bool pr = ImGui::InvisibleButton("prep", b - a);
+        const float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered());
+        dl->AddRectFilled(a, b, col(mix(kBtn, kBtnHover, hv)), bH / 2);
+        dl->AddRect(a, b, col(kLine), bH / 2, 0, 1.0f);
+        text(dl, uiFonts().mid, ImVec2(a.x + 18 * S, (a.y + b.y - FS(uiFonts().mid)) / 2 - 1 * S), mix(lighten(kMuted, 0.3f), kText, hv), "Preparar");
+        const ImVec2 kp(b.x - 48 * S, a.y + 10 * S), kq(b.x - 14 * S, b.y - 10 * S);
+        dl->AddRect(kp, kq, col(kMuted, 0.7f), 4 * S, 0, 1.0f * S);
+        textCentered(dl, uiFonts().tinyBold ? uiFonts().tinyBold : uiFonts().label, (kp + kq) * 0.5f, kMuted, "Tab");
+        focusRing(a, b, bH / 2);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Preparar: tela completa com o mixer de todas as faixas, editar arranjo, tom e andamento  ·  Tab");
+        if (pr) setLiveLayout(1);
+    }
+    {
+        const ImVec2 a(p0.x + fullW - apW, btnY), b(a.x + apW, btnY + bH);
+        ImGui::SetCursorScreenPos(a);
+        if (ImGui::InvisibleButton("apar", b - a)) openAppearance_ = true;
+        const float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered());
+        dl->AddRectFilled(a, b, col(mix(kBtn, kBtnHover, hv)), bH / 2);
+        dl->AddRect(a, b, col(kLine), bH / 2, 0, 1.0f);
+        const ImVec2 c = (a + b) * 0.5f;  // paleta: quatro bolinhas com as cores do tema
+        const ImVec4 dots[] = {T.accent, T.sec[palco_theme::SecChorus], T.sec[palco_theme::SecVerse], T.sec[palco_theme::SecBridge]};
+        for (int k = 0; k < 4; ++k) dl->AddCircleFilled(c + ImVec2((k % 2 ? 5.0f : -5.0f) * S, (k / 2 ? 5.0f : -5.0f) * S), 3.8f * S, col(dots[k]), 16);
+        focusRing(a, b, bH / 2);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aparência: tema e layout da tela Ao vivo");
+    }
+
+    const float viewW = fullW - rightW - 14 * S;
+    const int n = int(songs_.size());
+    const int extra = int(loads_.size() + missing_.size());
+    const float cg = 8 * S;
+    const float cw = std::floor(std::clamp((viewW - cg * float(std::max(0, n + extra - 1))) / float(std::max(1, n + extra)), 176 * S, 250 * S));
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("stageset", ImVec2(viewW, h), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    ImDrawList* cl = ImGui::GetWindowDrawList();
+    const int cur = engine_ ? engine_->currentSong() : -1;
+    const bool playing = engine_ && engine_->isPlaying();
+    if (cur != stageScrollSong_ && cur >= 0) {  // a música atual sempre à vista
+        stageScrollSong_ = cur;
+        ImGui::SetScrollX(std::max(0.0f, float(cur) * (cw + cg) - (viewW - cw) / 2));
+    }
+    if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0)
+        ImGui::SetScrollX(std::max(0.0f, ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * (cw + cg)));
+    const float ch = h - 4 * S;
+    const float rr = T.rSmall * S + 2 * S;
+    const ImVec2 o = ImGui::GetCursorScreenPos() + ImVec2(0, 2 * S);
+    for (int i = 0; i < n; ++i) {
+        const Entry& e = songs_[size_t(i)];
+        const palco::Song& s = *e.master;
+        ImGui::PushID(i);
+        const ImVec2 a(o.x + float(i) * (cw + cg), o.y), b(a.x + cw, a.y + ch);
+        ImGui::SetCursorScreenPos(a);
+        if (ImGui::InvisibleButton("sc", b - a)) selected_ = i;
+        const bool hv = ImGui::IsItemHovered();
+        const float hh = anim(ImGui::GetItemID(), hv);
+        if (hv && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && engine_) engine_->goToSong(i);
+        if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && engine_) engine_->goToSong(i);
+        if (hv) ImGui::SetTooltip("%s\nClique duplo: ir para esta música", s.title.c_str());
+        const bool isCur = i == cur;
+        const bool done = cur >= 0 && i < cur;
+        const float dim = done ? 0.55f : 1.0f;
+        cl->AddRectFilled(a, b, col(mix(isCur ? T.surf2 : T.surf, lighten(T.surf2, 0.04f), hh)), rr);
+        if (isCur) cl->AddRect(a, b, col(kAccent), rr, 0, 2.0f * S);
+        else if (i == selected_) cl->AddRect(a, b, col(kMuted, 0.5f), rr, 0, 1.0f * S);
+        char num[8];
+        std::snprintf(num, sizeof num, "%d", i + 1);
+        ImFont* nf = uiFonts().num28 ? uiFonts().num28 : uiFonts().title;
+        const float nw = 30 * S;
+        textCentered(cl, nf, ImVec2(a.x + 8 * S + nw / 2, (a.y + b.y) / 2), isCur ? kAccent : alpha(kMuted, dim), num);
+        const float tx = a.x + 12 * S + nw, tw = b.x - tx - 10 * S;
+        text(cl, uiFonts().title, ImVec2(tx, a.y + 8 * S), alpha(kText, dim), ellipsize(uiFonts().title, s.title, tw).c_str());
+        char sub[64];
+        const int kk = s.key >= 0 ? ((s.key + s.transpose) % 12 + 12) % 12 : -1;
+        std::snprintf(sub, sizeof sub, "%s  \xC2\xB7  %g BPM%s", kk >= 0 ? kKeys[kk] : (e.isClick ? "click" : "?"), s.bpm,
+                      isCur && playing ? "  \xC2\xB7  tocando" : "");
+        text(cl, uiFonts().mid, ImVec2(tx, b.y - 27 * S), isCur && playing ? kGreen : alpha(lighten(kMuted, 0.1f), dim), ellipsize(uiFonts().mid, sub, tw).c_str());
+        if (isCur && s.lengthFrames > 0 && engine_) {  // progresso fino com o gradiente da logo
+            const float t = float(std::clamp(double(std::max<int64_t>(0, engine_->positionFrames())) / double(s.lengthFrames), 0.0, 1.0));
+            const ImVec2 pa(a.x + rr, b.y - 5 * S), pb(b.x - rr, b.y - 2.5f * S);
+            cl->AddRectFilled(pa, pb, col(1, 1, 1, 0.08f), 2 * S);
+            if (t > 0.002f) hGrad(cl, pa, ImVec2(pa.x + (pb.x - pa.x) * t, pb.y), T.wave0, mix(T.wave0, T.wave1, t), 2 * S);
+        }
+        focusRing(a, b, rr);
+        ImGui::PopID();
+    }
+    float x = o.x + float(n) * (cw + cg);
+    for (size_t k = 0; k < loads_.size(); ++k, x += cw + cg) {  // preparando
+        const ImVec2 a(x, o.y), b(x + cw, o.y + ch);
+        cl->AddRectFilled(a, b, col(T.surf, 0.7f), rr);
+        const ImVec2 sc(a.x + 24 * S, (a.y + b.y) / 2);
+        const float a0 = float(ImGui::GetTime()) * 5.0f;
+        cl->PathArcTo(sc, 10 * S, a0, a0 + 4.2f, 24);
+        cl->PathStroke(col(kAccent), 0, 2.5f * S);
+        std::string name = loads_[k].source;
+        if (const size_t sl = name.find_last_of("/\\"); sl != std::string::npos) name = name.substr(sl + 1);
+        if (std::string cn; loads_[k].source.rfind("click|", 0) == 0) {
+            int m, bb;
+            bool cnt;
+            if (parseClickSource(loads_[k].source, cn, m, bb, cnt)) name = cn;
+        }
+        text(cl, uiFonts().label, ImVec2(a.x + 44 * S, a.y + 10 * S), kMuted, "preparando…");
+        text(cl, uiFonts().title, ImVec2(a.x + 44 * S, a.y + 28 * S), kText, ellipsize(uiFonts().title, toNfc(name), cw - 54 * S).c_str());
+    }
+    for (size_t k = 0; k < missing_.size(); ++k, x += cw + cg) {  // indisponíveis
+        const ImVec2 a(x, o.y), b(x + cw, o.y + ch);
+        cl->AddRectFilled(a, b, col(T.surf, 0.6f), rr);
+        cl->AddRect(a, b, col(kAmber, 0.35f), rr, 0, 1.2f * S);
+        std::string name = missing_[k].stored;
+        if (name.rfind("lib:", 0) == 0) name = name.substr(4);
+        if (const size_t sl = name.find_last_of("/\\"); sl != std::string::npos) name = name.substr(sl + 1);
+        text(cl, uiFonts().label, ImVec2(a.x + 14 * S, a.y + 10 * S), kAmber, "indisponível");
+        text(cl, uiFonts().title, ImVec2(a.x + 14 * S, a.y + 28 * S), kMuted, ellipsize(uiFonts().title, toNfc(name), cw - 28 * S).c_str());
+    }
+    ImGui::SetCursorScreenPos(o);
+    ImGui::Dummy(ImVec2(std::max(1.0f, x - o.x - cg), ch));
+    ImGui::EndChild();
+    if (n == 0 && loads_.empty() && missing_.empty())
+        text(dl, uiFonts().title, ImVec2(p0.x + 4 * S, p0.y + h / 2 - 12 * S), kMuted, "Setlist vazia: monte a setlist na aba Setlist");
+}
+
+// Próxima seção a partir do estado atual. label: "a seguir", "repete", "pulo agendado · ..."
+static int stageNextSection(const palco::Song& s, palco::Engine& eng, int pendSec, int quant, std::string& label, bool& scheduled) {
+    const int ns = int(s.sections.size());
+    const int curSec = eng.currentSection();
+    const bool hasSec = curSec >= 0 && curSec < ns;
+    int pend = eng.pendingSection();
+    if (pend < 0) pend = pendSec;
+    scheduled = false;
+    label = "a seguir";
+    if (pend >= 0 && pend < ns) {
+        static const char* q[] = {"pulo agendado  \xC2\xB7  agora", "pulo agendado  \xC2\xB7  no próximo tempo", "pulo agendado  \xC2\xB7  no próximo compasso",
+                                  "pulo agendado  \xC2\xB7  no fim da seção"};
+        label = q[std::clamp(quant, 0, 3)];
+        scheduled = true;
+        return pend;
+    }
+    if (eng.isLoopEnabled() && hasSec) {
+        label = "repete";
+        return curSec;
+    }
+    if (!s.order.empty()) {
+        const int k = eng.currentItem() + 1;
+        return k < int(s.order.size()) ? s.order[size_t(k)] : -1;
+    }
+    if (hasSec) return curSec + 1 < ns ? curSec + 1 : -1;
+    const double posF = double(eng.positionFrames());
+    for (int i = 0; i < ns; ++i)
+        if (double(s.sectionStart(i)) > posF) return i;
+    return -1;
+}
+
+void TesterApp::drawStageNow(Entry* e, ImVec2 a, ImVec2 b) {
+    const float S = ui();
+    const palco_theme::Tokens& T = palco_theme::theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float pad = 24 * S;
+    const float x0 = a.x + pad, x1 = b.x - pad;
+    float y = a.y + 16 * S;
+    const palco::Song* s = e ? e->master.get() : nullptr;
+    {
+        const std::string head = s ? "Agora  \xC2\xB7  " + s->title : std::string("Agora");
+        text(dl, uiFonts().mid, ImVec2(x0, y), kMuted, ellipsize(uiFonts().mid, head, x1 - x0).c_str());
+    }
+    y += 22 * S;
+    if (!s || !engine_) {
+        text(dl, uiFonts().stageNext, ImVec2(x0, y + 10 * S), kMuted, "Sem música");
+        return;
+    }
+    const int ns = int(s->sections.size());
+    const int curSec = engine_->currentSection();
+    const palco::Section* sec = curSec >= 0 && curSec < ns ? &s->sections[size_t(curSec)] : nullptr;
+    const double posF = double(engine_->positionFrames());
+    const char* nm = sec ? sec->name.c_str() : (posF < 0 ? "Contagem" : "Início");
+    const ImVec4 sc = sectionColor(sec ? sec->name : std::string(nm));
+    // "a seguir" embaixo, com altura fixa; a seção atual ocupa o que sobra em cima
+    const float nextH = std::clamp((b.y - a.y) * 0.30f, 84 * S, 112 * S);
+    const ImVec2 na(x0, b.y - pad + 4 * S - nextH), nb(x1, b.y - pad + 4 * S);
+    {  // nome da seção: enorme; se não couber, encolhe
+        ImFont* f = F(uiFonts().stageName);
+        float fs = FS(uiFonts().stageName);
+        const float maxH = na.y - y - 76 * S;  // espaço para os blocos e o texto do compasso
+        fs = std::min(fs, std::max(36 * S, maxH));
+        const float barW = 10 * S;
+        const float room = x1 - x0 - barW - 14 * S;
+        const float w = f->CalcTextSizeA(fs, FLT_MAX, 0, nm).x;
+        if (w > room) fs = std::max(30 * S, fs * room / w);
+        const float ty = y + 2 * S;
+        dl->AddRectFilled(ImVec2(x0, ty + fs * 0.26f), ImVec2(x0 + barW, ty + fs * 0.88f), col(sc), 3 * S);
+        std::string shown = nm;
+        if (f->CalcTextSizeA(fs, FLT_MAX, 0, nm).x > room) {  // ainda grande: corta com "…"
+            while (shown.size() > 1 && f->CalcTextSizeA(fs, FLT_MAX, 0, (shown + "…").c_str()).x > room) shown.erase(utf8Prev(shown, shown.size()));
+            shown += "…";
+        }
+        dl->AddText(f, fs, ImVec2(x0 + barW + 14 * S, ty - fs * 0.04f), col(kText), shown.c_str());
+        y = ty + fs * 1.08f + 6 * S;
+        if (ImGui::IsMouseHoveringRect(ImVec2(x0, ty), ImVec2(x1, y)) && sec)
+            ImGui::SetTooltip("%s  ·  compassos %d a %d", sec->name.c_str(), sec->startBar, sec->startBar + sec->lengthBars - 1);
+    }
+    // blocos de compassos da seção (cheios até o atual, na cor da seção) e "compasso 8 de 16 · faltam 8"
+    if (sec && s->framesPerBar() > 0) {
+        const int len = std::max(1, sec->lengthBars);
+        const bool endless = len >= 9000;
+        const int barNow = posF >= 0 ? s->barAt(int64_t(posF)) : sec->startBar;
+        const int idx = std::clamp(barNow - sec->startBar, 0, len - 1);
+        const float bh = 16 * S, bg = 5 * S;
+        if (!endless) {
+            const float bw = (x1 - x0 + bg) / float(len) - bg;
+            if (bw >= 6 * S) {
+                const float w = std::min(bw, 46 * S);
+                for (int k = 0; k < len; ++k) {
+                    const ImVec2 p(x0 + float(k) * (w + bg), y), q(p.x + w, y + bh);
+                    dl->AddRectFilled(p, q, col(k <= idx ? sc : T.surf2), 3 * S);
+                    if (k == idx) dl->AddRect(p - ImVec2(2 * S, 2 * S), q + ImVec2(2 * S, 2 * S), col(kText, 0.85f), 4 * S, 0, 1.5f * S);
+                }
+            } else {
+                const float t = float(idx + 1) / float(len);
+                dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + bh), col(T.surf2), 4 * S);
+                dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * t, y + bh), col(sc), 4 * S);
+            }
+        }
+        y += bh + 10 * S;
+        char bt[96];
+        if (endless) std::snprintf(bt, sizeof bt, "compasso %d", idx + 1);
+        else std::snprintf(bt, sizeof bt, "compasso %d de %d  \xC2\xB7  faltam %d", idx + 1, len, len - idx - 1);
+        text(dl, uiFonts().num28 ? uiFonts().num28 : uiFonts().title, ImVec2(x0, y), lighten(kMuted, 0.1f), bt);
+    }
+    // a seguir
+    std::string lab, nextName;
+    bool sched = false;
+    const int cur = engine_->currentSong();
+    const int next = stageNextSection(*s, *engine_, pendingSong_ == cur ? pendingSec_ : -1, quantize_, lab, sched);
+    if (next >= 0) nextName = s->sections[size_t(next)].name;
+    else if (cur + 1 < int(songs_.size())) {
+        lab = "próxima música";
+        nextName = songs_[size_t(cur + 1)].master->title;
+    } else nextName = "fim da setlist";
+    const float rr = T.rSmall * S + 2 * S;
+    dl->AddRectFilled(na, nb, col(sched ? mix(T.surf, T.accent, 0.10f) : T.surf), rr);
+    if (sched) {
+        const float pulse = 0.55f + 0.45f * std::sin(float(ImGui::GetTime()) * 9.0f);
+        dl->AddRect(na, nb, col(kAccent, pulse), rr, 0, 2.0f * S);
+    }
+    text(dl, uiFonts().mid, ImVec2(na.x + 16 * S, na.y + 12 * S), sched ? kAccent : kMuted, lab.c_str());
+    {
+        const ImVec4 ncol = next >= 0 ? sectionColor(nextName) : kText;
+        ImFont* f = F(uiFonts().stageNext);
+        float fs = std::min(FS(uiFonts().stageNext), nextH - 44 * S);
+        const float room = nb.x - na.x - 32 * S;
+        const float w = f->CalcTextSizeA(fs, FLT_MAX, 0, nextName.c_str()).x;
+        if (w > room) fs = std::max(20 * S, fs * room / w);
+        std::string shown = nextName;
+        while (shown.size() > 1 && f->CalcTextSizeA(fs, FLT_MAX, 0, shown.c_str()).x > room) shown.erase(utf8Prev(shown, shown.size()));
+        const ImVec4 tc = next >= 0 ? (T.secDarkText ? ncol : lighten(ncol, 0.18f)) : (cur + 1 < int(songs_.size()) ? kText : kMuted);
+        dl->AddText(f, fs, ImVec2(na.x + 16 * S, nb.y - 12 * S - fs), col(tc), shown.c_str());
+    }
+}
+
+void TesterApp::drawStageClock(Entry* e, ImVec2 a, ImVec2 b) {
+    const float S = ui();
+    const palco_theme::Tokens& T = palco_theme::theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float pad = 24 * S;
+    const float x0 = a.x + pad, x1 = b.x - pad;
+    text(dl, uiFonts().mid, ImVec2(x0, a.y + 16 * S), kMuted, "Tempo da música");
+    const palco::Song* s = e ? e->master.get() : nullptr;
+    const double pos = s && engine_ ? double(engine_->positionFrames()) : 0;
+    const std::string now = s ? fmtTime(std::max(0.0, pos) / s->sampleRate) : "0:00";
+    const bool endless = s && !s->sections.empty() && s->sections.back().lengthBars >= 9000;
+    char of[64];
+    if (!s) std::snprintf(of, sizeof of, "sem música");
+    else if (endless) std::snprintf(of, sizeof of, "sem fim");
+    else std::snprintf(of, sizeof of, "de %s", fmtTime(double(s->lengthFrames) / s->sampleRate).c_str());
+    const float boxH = std::clamp((b.y - a.y) * 0.30f, 84 * S, 112 * S);
+    const float boxY = b.y - pad + 4 * S - boxH;
+    {  // tempo enorme (dígitos tabulares), centralizado entre o rótulo e as caixinhas
+        ImFont* f = F(uiFonts().numHuge);
+        ImFont* f2 = uiFonts().num28 ? uiFonts().num28 : uiFonts().title;
+        float fs = FS(uiFonts().numHuge);
+        const float top = a.y + 40 * S;
+        const float room = boxY - top - FS(f2) - 14 * S;
+        fs = std::min(fs, std::max(40 * S, room));
+        const float tw = f->CalcTextSizeA(fs, FLT_MAX, 0, "88:88").x;
+        if (tw > x1 - x0) fs *= (x1 - x0) / tw;
+        const float blockH = fs + FS(f2) + 2 * S;
+        const float ty = top + std::max(0.0f, (boxY - top - 8 * S - blockH) / 2);
+        dl->AddText(f, fs, ImVec2(x0 - fs * 0.03f, ty), col(pos < 0 ? kAccent : kText), pos < 0 ? "0:00" : now.c_str());
+        text(dl, f2, ImVec2(x0, ty + fs + 2 * S), pos < 0 ? kAccent : kMuted, pos < 0 ? "contagem" : of);
+    }
+    if (!s || !engine_) return;
+    // caixinhas: BPM · tom (pad) · compasso/click
+    const float g = 10 * S;
+    const float bw = (x1 - x0 - 2 * g) / 3;
+    const float rr = T.rSmall * S + 2 * S;
+    auto box = [&](int k, const char* val, const char* cap, const ImVec4& vc) {
+        const ImVec2 p(x0 + float(k) * (bw + g), boxY), q(p.x + bw, b.y - pad + 4 * S);
+        dl->AddRectFilled(p, q, col(T.surf), rr);
+        ImFont* big = F(uiFonts().num48);
+        float fs = std::min(FS(uiFonts().num48), q.y - p.y - 40 * S);
+        const float w = big->CalcTextSizeA(fs, FLT_MAX, 0, val).x;
+        if (w > bw - 24 * S) fs *= (bw - 24 * S) / w;
+        dl->AddText(big, fs, ImVec2(p.x + 14 * S, p.y + 8 * S), col(vc), val);
+        text(dl, uiFonts().mid, ImVec2(p.x + 14 * S, q.y - 26 * S), kMuted, ellipsize(uiFonts().mid, cap, bw - 24 * S).c_str());
+        return q;
+    };
+    char v[32], c[64];
+    std::snprintf(v, sizeof v, "%g", std::round(s->bpm * 10) / 10);
+    box(0, v, s->tempoPct ? "BPM (ajustado)" : "BPM", s->tempoPct ? kAmber : kText);
+    const int songK = s->key >= 0 ? ((s->key + s->transpose) % 12 + 12) % 12 : -1;
+    const int padK = std::clamp(engine_->padKeyNow(), 0, 11);
+    std::snprintf(v, sizeof v, "%s", songK >= 0 ? kKeys[songK] : "?");
+    std::snprintf(c, sizeof c, "tom  \xC2\xB7  pad %s%s", kKeys[padK], engine_->isPadEnabled() ? " ligado" : "");
+    box(1, v, c, s->transpose ? kAmber : kText);
+    std::snprintf(v, sizeof v, "%d/4", s->beatsPerBar);
+    std::snprintf(c, sizeof c, "%s", s->generateClick ? "click do app" : "click do VS");
+    const ImVec2 q3 = box(2, v, c, kText);
+    // tempos do compasso: bolinhas acendendo no tempo atual
+    if (pos >= 0 && s->framesPerBar() > 0) {
+        const int64_t f = int64_t(pos);
+        const int bar = s->barAt(f);
+        const int beat = int(s->beatAt(f) - s->barToBeat(bar));
+        const int n = std::clamp(s->beatsPerBar, 1, 12);
+        const float rr2 = 5 * S, sp = 14 * S;
+        const float cx = q3.x - 14 * S - rr2 - float(n - 1) * sp;
+        const float cy = boxY + 24 * S;
+        for (int k = 0; k < n; ++k)
+            dl->AddCircleFilled(ImVec2(cx + float(k) * sp, cy), rr2,
+                                col(k == beat && engine_->isPlaying() ? (k == 0 ? kAccent : kText) : alpha(kMuted, 0.35f)), 16);
+    }
+}
+
+// Faixa de seções (blocos altos, largura proporcional) + onda baixa com o trecho tocado no gradiente da logo.
+void TesterApp::drawStageSections(Entry& e, ImVec2 a, ImVec2 b) {
+    const float S = ui();
+    const palco_theme::Tokens& T = palco_theme::theme();
+    const palco::Song& s = *e.master;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (!engine_) return;
+    struct Blk { int item, sec; int64_t fa, fb, v; };
+    std::vector<Blk> blks;
+    int64_t total = 0;
+    const std::vector<int> order = viewOriginal_ ? std::vector<int>() : s.order;
+    const bool arr = !order.empty();
+    if (arr) {
+        for (const ArrSeg& g : arrangementSegs(s, order, total)) blks.push_back({g.item, g.section, g.a, g.b, g.v});
+    } else {
+        total = std::max<int64_t>(1, s.lengthFrames);
+        for (int i = 0; i < int(s.sections.size()); ++i) blks.push_back({i, i, s.sectionStart(i), s.sectionEnd(i), s.sectionStart(i)});
+    }
+    if (total <= 0) return;
+    const float w = b.x - a.x;
+    auto X = [&](double v) { return a.x + float(std::clamp(v / double(total), 0.0, 1.0)) * w; };
+    const bool playing = engine_->isPlaying();
+    const int64_t pos = std::max<int64_t>(0, engine_->positionFrames());
+    const int curSec = engine_->currentSection();
+    const int curItem = engine_->currentItem();
+    double vpos = double(pos);
+    int curBlk = -1;
+    for (size_t i = 0; i < blks.size(); ++i) {
+        const bool on = arr ? blks[i].item == curItem : blks[i].sec == curSec;
+        if (on) {
+            curBlk = int(i);
+            if (arr) vpos = double(blks[i].v) + double(std::clamp(pos, blks[i].fa, blks[i].fb) - blks[i].fa);
+        }
+    }
+    const float xp = X(vpos);
+    const int cur = engine_->currentSong();
+    const int pend = arr ? engine_->pendingItem()
+                         : (engine_->pendingSection() >= 0 ? engine_->pendingSection() : (pendingSong_ == cur ? pendingSec_ : -1));
+    const float blkH = 44 * S;
+    const ImVec2 ba(a.x, a.y), bb(b.x, a.y + blkH);
+    const float waveY0 = bb.y + 8 * S, waveY1 = std::min(b.y - 22 * S, waveY0 + 40 * S);
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("stagesec", ImVec2(w, waveY1 - a.y));
+    const bool hov = ImGui::IsItemHovered();
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const ImVec2 m = ImGui::GetMousePos();
+    const ImVec4 cardC = cardFlat();
+    const float rr = std::min(T.rSmall * S, 8 * S);
+    const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 9.0f);
+    int hoverBlk = -1;
+    for (size_t i = 0; i < blks.size(); ++i) {
+        const Blk& g = blks[i];
+        const float x0 = X(double(g.v)), x1 = X(double(g.v + (g.fb - g.fa)));
+        const bool isPre = g.item < 0;
+        const std::string name = g.sec >= 0 ? s.sections[size_t(g.sec)].name : std::string("Contagem");
+        const ImVec4 c = sectionColor(name);
+        const bool on = int(i) == curBlk;
+        const bool done = !on && x1 <= xp + 0.5f;
+        const bool sched = !isPre && (arr ? g.item == pend : g.sec == pend);
+        const ImVec2 p(x0 + 1.5f * S, ba.y), q(std::max(x0 + 3 * S, x1 - 1.5f * S), bb.y);
+        const ImVec4 fill = on ? c : mix(cardC, c, done ? T.secDim * 0.7f : T.secDim);
+        dl->AddRectFilled(p, q, col(fill), rr);
+        if (on) dl->AddRect(p - ImVec2(1 * S, 1 * S), q + ImVec2(1 * S, 1 * S), col(1, 1, 1, 0.95f), rr + 1 * S, 0, 2.0f * S);
+        else if (sched) dl->AddRect(p - ImVec2(1 * S, 1 * S), q + ImVec2(1 * S, 1 * S), col(kAccent, 0.4f + 0.6f * pulse), rr + 1 * S, 0, 2.0f * S);
+        const bool loopIcon = on && engine_->isLoopEnabled() && q.x - p.x > 70 * S;
+        if (loopIcon) icon(dl, kIcoRepeat, IconLoop, ImVec2(q.x - 14 * S, (p.y + q.y) / 2), T.secDarkText ? kDarkText : kText, false, true);
+        const float room = q.x - p.x - 14 * S - (loopIcon ? 22 * S : 0);
+        ImFont* f = uiFonts().title;
+        std::string t = name;
+        if (textSize(f, t.c_str()).x > room) t = abbrevSection(name);
+        if (textSize(f, t.c_str()).x > room) {
+            f = uiFonts().mid;
+            t = sectionCode(name);
+        }
+        if (textSize(f, t.c_str()).x <= room) {
+            const ImVec4 tc = on ? (T.secDarkText ? kDarkText : ImVec4(1, 1, 1, 1)) : done ? kMuted : lighten(kMuted, 0.35f);
+            text(dl, f, ImVec2(p.x + 8 * S, (p.y + q.y - FS(f)) / 2 - 1 * S), tc, t.c_str());
+        }
+        if (m.x >= x0 && m.x < x1 && m.y >= ba.y && m.y <= bb.y) hoverBlk = int(i);
+    }
+    // onda baixa: tocado com o gradiente da logo, o resto em cinza
+    const float mid = (waveY0 + waveY1) / 2, amp = (waveY1 - waveY0) * 0.48f;
+    dl->AddRectFilled(ImVec2(a.x, waveY0), ImVec2(b.x, waveY1), col(0, 0, 0, 0.18f), rr);
+    if (!e.overview.empty() && s.lengthFrames > 0) {
+        const int n = int(e.overview.size());
+        const float step = (T.waveThin ? 3.0f : 2.0f) * S, bw = (T.waveThin ? 1.0f : 1.4f) * S;
+        size_t si = 0;
+        for (float x = a.x + 1 * S; x < b.x - 1 * S; x += step) {
+            double real = double(x - a.x) / w * double(total);
+            if (arr && !blks.empty()) {
+                const double v = real;
+                while (si + 1 < blks.size() && double(blks[si].v + (blks[si].fb - blks[si].fa)) <= v) ++si;
+                real = double(blks[si].fa) + (v - double(blks[si].v));
+            }
+            const int k = std::clamp(int(real / double(s.lengthFrames) * n), 0, n - 1);
+            const float h = std::max(0.75f * S, e.overview[size_t(k)] * amp);
+            const bool played = x <= xp;
+            const ImVec4 c = played ? mix(T.wave0, T.wave1, xp > a.x ? (x - a.x) / (xp - a.x) : 0.0f) : alpha(kMuted, 0.45f);
+            dl->AddRectFilled(ImVec2(x, mid - h), ImVec2(x + bw, mid + h), col(c));
+        }
+    } else if (s.framesPerBar() > 0) {  // só click: um traço por compasso
+        const double fpb = s.framesPerBar();
+        const float ppb = float(double(w) * fpb / double(total));
+        int every = 1;
+        while (ppb * float(every) < 6 * S && every < 4096) every *= 2;
+        for (double f = double(s.gridOffset); f < double(total); f += fpb * every) {
+            const float x = X(f);
+            dl->AddLine(ImVec2(x, mid - amp * 0.6f), ImVec2(x, mid + amp * 0.6f), col(x <= xp ? T.wave0 : alpha(kMuted, 0.45f)), 1.5f * S);
+        }
+    }
+    // cabeça de leitura vermelha
+    dl->AddLine(ImVec2(xp, ba.y - 4 * S), ImVec2(xp, waveY1 + 2 * S), col(kRedSys), 2.0f * S);
+    dl->AddTriangleFilled(ImVec2(xp - 6 * S, ba.y - 10 * S), ImVec2(xp + 6 * S, ba.y - 10 * S), ImVec2(xp, ba.y - 2 * S), col(kRedSys));
+    {
+        const std::string tot = fmtTime(double(total) / s.sampleRate);
+        const std::string nw = fmtTime(vpos / s.sampleRate);
+        const float ly = waveY1 + 4 * S;
+        text(dl, uiFonts().label, ImVec2(a.x, ly), kMuted, nw.c_str());
+        text(dl, uiFonts().label, ImVec2(b.x - textSize(uiFonts().label, tot.c_str()).x, ly), kMuted, tot.c_str());
+        const char* hint = playing ? "toque numa seção para pular  ·  toque de novo para cancelar" : "toque numa seção ou na onda para posicionar";
+        textCentered(dl, uiFonts().label, ImVec2((a.x + b.x) / 2, ly + FS(uiFonts().label) / 2), kMuted, hint);
+    }
+    // interação (mesmas regras do layout Completo): tocando, só os blocos pulam (clicar de novo cancela);
+    // parado, o bloco posiciona no início da seção e a onda em qualquer ponto.
+    const double vAt = std::clamp(double(m.x - a.x) / double(w), 0.0, 1.0) * double(total);
+    int at = -1;
+    for (size_t i = 0; i < blks.size(); ++i)
+        if (vAt >= double(blks[i].v) && vAt < double(blks[i].v + (blks[i].fb - blks[i].fa))) at = int(i);
+    if (hov && at >= 0) {
+        const Blk& g = blks[size_t(at)];
+        if (g.item < 0) ImGui::SetTooltip("Contagem");
+        else {
+            const auto& sec = s.sections[size_t(g.sec)];
+            const char* act = playing ? (hoverBlk >= 0 ? (g.item == pend || (!arr && g.sec == pend) ? "Clique: cancelar o pulo" : "Clique: pular para esta seção")
+                                                       : "Tocando, só os blocos das seções pulam")
+                                      : (hoverBlk >= 0 ? "Clique: ir para o início desta seção" : "Clique: ir para este ponto");
+            ImGui::SetTooltip("%s  ·  %d compassos\n%s", sec.name.c_str(), sec.lengthBars, act);
+        }
+    }
+    if (clicked && at >= 0) {
+        const Blk& g = blks[size_t(at)];
+        if (playing) {
+            if (hoverBlk >= 0 && g.item >= 0) {
+                const bool isPend = arr ? g.item == pend : g.sec == pend;
+                if (!arr && g.sec == curSec && engine_->isLoopEnabled()) {
+                    engine_->setLoopSection(false);  // repetir ligado: clicar na atual desliga
+                } else if (isPend) {
+                    engine_->cancelJump();
+                    pendingSec_ = -1;
+                } else {
+                    engine_->jumpToSection(g.item, Quantize(quantize_));
+                    if (!arr && quantize_ != 0) {
+                        pendingSec_ = g.sec;
+                        pendingSong_ = cur;
+                        pendingAt_ = ImGui::GetTime();
+                    }
+                }
+            }
+        } else if (arr) {
+            if (g.item >= 0) engine_->seekItem(g.item, hoverBlk >= 0 ? g.fa : g.fa + int64_t(vAt - double(g.v)));
+        } else if (hoverBlk >= 0) {
+            engine_->jumpToSection(g.sec, Quantize(quantize_));
+        } else {
+            engine_->seek(int64_t(vAt));
+        }
+    }
+    // o pulo agendado some quando acontece, se a música parar ou mudar
+    if (pendingSec_ >= 0 && !arr) {
+        const double fpb = s.framesPerBar();
+        const bool landed = pendingSec_ < int(s.sections.size()) && curSec == pendingSec_ && double(pos) >= double(s.sectionStart(pendingSec_)) &&
+                            double(pos) < double(s.sectionStart(pendingSec_)) + fpb;
+        if (landed || !playing || cur != pendingSong_ || ImGui::GetTime() - pendingAt_ > 120) pendingSec_ = -1;
+    }
+}
+
+// Rodapé do modo Palco: transporte (anterior, PLAY grande, próxima), blocos PAD/CLICK/Repetir/Parar no fim/Fade
+// e o mixer de grupos em barras horizontais (Click, Guia, Banda, Pad, Master).
+void TesterApp::drawStageFooter(ImVec2 a, ImVec2 b) {
+    const float S = ui();
+    const palco_theme::Tokens& T = palco_theme::theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float cy = (a.y + b.y) / 2;
+    const bool playing = engine_ && engine_->isPlaying();
+    float x = a.x + 20 * S;
+    const float rS = 26 * S, rP = std::min(38 * S, (b.y - a.y) / 2 - 8 * S);
+    if (roundButton("sprev", ImVec2(x + rS, cy), rS, kIcoPrev, IconPrev, false, kAccent, "Música anterior", false, true) && engine_) engine_->previousSong();
+    x += rS * 2 + 16 * S;
+    {
+        const ImVec2 c(x + rP, cy);
+        ImGui::SetCursorScreenPos(c - ImVec2(rP, rP));
+        const bool pressed = ImGui::InvisibleButton("splay", ImVec2(rP * 2, rP * 2));
+        const bool hovered = ImGui::IsItemHovered();
+        drawPlayDisc(dl, c, rP, playing, anim(ImGui::GetItemID(), hovered));
+        focusRing(c - ImVec2(rP, rP), c + ImVec2(rP, rP), rP);
+        if (hovered) ImGui::SetTooltip(playing ? "Parar (volta ao início)  ·  espaço" : "Tocar  ·  espaço");
+        if (pressed && engine_) playing ? engine_->pause() : engine_->play();
+    }
+    x += rP * 2 + 16 * S;
+    if (roundButton("snext", ImVec2(x + rS, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
+    x += rS * 2 + 20 * S;
+    dl->AddLine(ImVec2(x, a.y + 18 * S), ImVec2(x, b.y - 18 * S), col(kLine), 1.0f);
+    x += 18 * S;
+    // blocos (os mesmos do topo do layout Completo, com as caixas do tom do pad e do click)
+    const float bgap = 6 * S, bw = 60 * S, bh = std::min(58 * S, b.y - a.y - 24 * S);
+    drawSongBlocks(dl, x, std::floor(cy - bh / 2), bw, bh, bgap);
+    x += 5 * bw + 4 * bgap + 18 * S;
+    dl->AddLine(ImVec2(x, a.y + 18 * S), ImVec2(x, b.y - 18 * S), col(kLine), 1.0f);
+    x += 20 * S;
+    // mixer de grupos
+    struct G { const char* name; float* db; ImVec4 c; const LevelMeter* m; };
+    const G gs[] = {{"Click", &busDb_[palco::BusClick], busColor(palco::BusClick), &busMeters_[palco::BusClick]},
+                    {"Guia", &busDb_[palco::BusGuide], busColor(palco::BusGuide), &busMeters_[palco::BusGuide]},
+                    {"Banda", &busDb_[palco::BusBand], busColor(palco::BusBand), &busMeters_[palco::BusBand]},
+                    {"Pad", &busDb_[palco::BusPad], busColor(palco::BusPad), &busMeters_[palco::BusPad]},
+                    {"Master", &masterDb_, kAccent, &masterMeter_}};
+    const float right = b.x - 22 * S;
+    const float mg = 18 * S;
+    const float colW = (right - x - 4 * mg) / 5;
+    if (colW < 60 * S) return;
+    for (int k = 0; k < 5; ++k) {
+        const G& g = gs[k];
+        const float gx = x + float(k) * (colW + mg);
+        const float ty = cy - 22 * S;
+        ImGui::PushID(k + 900);
+        ImGui::SetCursorScreenPos(ImVec2(gx - 4 * S, ty - 6 * S));
+        ImGui::InvisibleButton("gf", ImVec2(colW + 8 * S, 54 * S));
+        const bool hv = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+        const float tx0 = gx, tx1 = gx + colW;
+        const float trackY = cy + 6 * S, trackH = 10 * S;
+        bool changed = false;
+        if (act && !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            const float nd = faderDb((ImGui::GetMousePos().x - tx0) / (tx1 - tx0));
+            const float sn = std::fabs(nd) < 0.6f ? 0.0f : nd;  // encaixa no 0 dB
+            if (sn != *g.db) {
+                *g.db = sn;
+                changed = true;
+            }
+        }
+        if (hv && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            *g.db = 0;
+            changed = true;
+        }
+        if (hv && ImGui::GetIO().MouseWheel != 0) {
+            *g.db = std::clamp(*g.db + ImGui::GetIO().MouseWheel * (ImGui::GetIO().KeyCtrl ? 0.1f : 1.0f), kFaderMin, kFaderMax);
+            changed = true;
+        }
+        if (changed) applyBusGains();
+        const bool off = faderIsOff(*g.db);
+        dl->AddCircleFilled(ImVec2(gx + 5 * S, ty + FS(uiFonts().mid) / 2 + 1 * S), 4.5f * S, col(off ? alpha(g.c, 0.35f) : g.c), 16);
+        text(dl, uiFonts().mid, ImVec2(gx + 16 * S, ty), off ? kMuted : kText, g.name);
+        char val[24];
+        if (off) std::snprintf(val, sizeof val, "-\xE2\x88\x9E");
+        else if (std::fabs(*g.db) < 0.05f) std::snprintf(val, sizeof val, "0 dB");
+        else std::snprintf(val, sizeof val, "%+.1f dB", double(*g.db));
+        text(dl, uiFonts().mid, ImVec2(tx1 - textSize(uiFonts().mid, val).x, ty), off ? kAmber : lighten(kMuted, 0.25f), val);
+        // trilho + preenchimento até o valor + capa
+        const float t = faderPos(*g.db);
+        const ImVec2 ta(tx0, trackY), tb(tx1, trackY + trackH);
+        dl->AddRectFilled(ta, tb, col(T.surf2), trackH / 2);
+        const float fx = tx0 + (tx1 - tx0) * t;
+        if (t > 0.005f) {
+            if (T.faderLogo) hGrad(dl, ta, ImVec2(fx, tb.y), T.wave0, mix(T.wave0, T.wave1, t), trackH / 2);
+            else dl->AddRectFilled(ta, ImVec2(fx, tb.y), col(off ? alpha(g.c, 0.3f) : g.c), trackH / 2);
+        }
+        const float x0db = tx0 + (tx1 - tx0) * faderPos(0);
+        dl->AddLine(ImVec2(x0db, tb.y + 3 * S), ImVec2(x0db, tb.y + 7 * S), col(kMuted, 0.7f), 1.0f);
+        const float kr = (hv || act ? 9.0f : 8.0f) * S;
+        const ImVec2 kc(fx, (ta.y + tb.y) / 2);
+        if (T.faderMetal) {  // capa metálica
+            gradCircle(dl, kc, kr, ImVec4(0.93f, 0.92f, 0.90f, 1), ImVec4(0.55f, 0.53f, 0.50f, 1));
+            dl->AddCircle(kc, kr, col(0, 0, 0, 0.5f), 24, 1.0f);
+            dl->AddLine(ImVec2(kc.x, kc.y - kr * 0.55f), ImVec2(kc.x, kc.y + kr * 0.55f), col(0, 0, 0, 0.45f), 1.5f * S);
+        } else {
+            dl->AddCircleFilled(kc, kr, col(T.text), 24);
+            dl->AddCircle(kc, kr, col(0, 0, 0, 0.35f), 24, 1.0f);
+        }
+        if (g.m) {  // nível: linha fina embaixo do trilho
+            const float lv = std::clamp((g.m->db + 54.0f) / 54.0f, 0.0f, 1.0f);
+            if (lv > 0.01f)
+                dl->AddRectFilled(ImVec2(tx0, tb.y + 9 * S), ImVec2(tx0 + (tx1 - tx0) * lv, tb.y + 11 * S),
+                                  col(g.m->db > -3 ? kRed : g.m->db > -12 ? kAmber : kGreen, 0.8f), 1 * S);
+        }
+        if (hv) ImGui::SetTooltip("%s: %s\nArraste para ajustar  ·  rodinha: ±1 dB  ·  clique duplo: 0 dB", g.name, val);
+        ImGui::PopID();
+    }
+}
+
+// Aparência: tema (cores e acabamento) e layout da tela Ao vivo. Aplica na hora e salva no config.
+void TesterApp::drawAppearance() {
+    const float S = ui();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos + vp->WorkSize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * S, 20 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (!ImGui::BeginPopup("aparencia")) {
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        return;
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted("Aparência");
+    ImGui::PopFont();
+    ImGui::TextColored(kMuted, "Muda na hora e fica salva. Nada muda no som.");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    caps("Tema");
+    const float cw = 156 * S, chh = 108 * S, g = 10 * S;
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    for (int i = 0; i < palco_theme::themeCount(); ++i) {
+        const palco_theme::Tokens& t = palco_theme::themeAt(i);
+        const ImVec2 a(o.x + float(i) * (cw + g), o.y), b(a.x + cw, a.y + chh);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("tema", b - a) && i != palco_theme::themeIndex()) {
+            palco_theme::setTheme(i);
+            saveSettings();
+        }
+        const float hv = anim(ImGui::GetItemID(), ImGui::IsItemHovered());
+        const bool on = i == palco_theme::themeIndex();
+        // miniatura: fundo, cartão, seções e o Play do tema
+        dl->AddRectFilled(a, b, ImGui::ColorConvertFloat4ToU32(t.bg), 10 * S);
+        const ImVec2 ca(a.x + 8 * S, a.y + 8 * S), cb(b.x - 8 * S, a.y + 62 * S);
+        gradRect(dl, ca, cb, mix(t.bg, alpha(t.cardTop, 1), t.cardTop.w), mix(t.bg, alpha(t.cardBot, 1), t.cardBot.w), t.rSmall * S * 0.6f);
+        const int ks[] = {palco_theme::SecIntro, palco_theme::SecVerse, palco_theme::SecPre, palco_theme::SecChorus, palco_theme::SecBridge, palco_theme::SecEnd};
+        const float sw = (cb.x - ca.x - 12 * S - 5 * 2 * S) / 6;
+        for (int k = 0; k < 6; ++k) {
+            const float sx = ca.x + 6 * S + float(k) * (sw + 2 * S);
+            dl->AddRectFilled(ImVec2(sx, cb.y - 16 * S), ImVec2(sx + sw, cb.y - 6 * S),
+                              ImGui::ColorConvertFloat4ToU32(k == 3 ? t.sec[ks[k]] : mix(t.bg, t.sec[ks[k]], t.secDim)), 2 * S);
+        }
+        text(dl, uiFonts().title, ImVec2(ca.x + 8 * S, ca.y + 4 * S), t.text, "Refrão");
+        {
+            const ImVec2 pc(cb.x - 18 * S, ca.y + 16 * S);
+            if (t.playStyle == palco_theme::PlayLogo) logoDisc(dl, pc, 10 * S);
+            else if (t.playStyle == palco_theme::PlayLinear) gradCircle(dl, pc, 10 * S, t.play0, t.play1);
+            else dl->AddCircleFilled(pc, 10 * S, ImGui::ColorConvertFloat4ToU32(t.play0), 24);
+            dl->AddTriangleFilled(pc + ImVec2(-3 * S, -5 * S), pc + ImVec2(-3 * S, 5 * S), pc + ImVec2(5 * S, 0), ImGui::ColorConvertFloat4ToU32(t.playIcon));
+        }
+        text(dl, uiFonts().mid, ImVec2(a.x + 10 * S, b.y - 30 * S), t.text, t.name);
+        dl->AddCircleFilled(ImVec2(b.x - 14 * S, b.y - 21 * S), 4 * S, ImGui::ColorConvertFloat4ToU32(t.accent), 12);
+        if (on) dl->AddRect(a - ImVec2(2 * S, 2 * S), b + ImVec2(2 * S, 2 * S), col(kAccent), 12 * S, 0, 2.5f * S);
+        else dl->AddRect(a, b, col(1, 1, 1, 0.10f + 0.15f * hv), 10 * S, 0, 1.0f);
+        focusRing(a, b, 10 * S);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tema %s", t.name);
+        ImGui::PopID();
+    }
+    ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + chh + 16 * S));
+    caps("Tela Ao vivo");
+    {
+        const ImVec2 lo = ImGui::GetCursorScreenPos();
+        const char* names[] = {"Palco  (letras grandes)", "Completo  (mixer de todas as faixas)"};
+        const char* tips[] = {"Seção atual e próxima enormes, tempo, seções e o mixer de grupos: para ler de longe",
+                              "O layout de antes: topo com display, linha do tempo e o mixer de todas as faixas"};
+        const ImVec4 ink = palco_theme::theme().secDarkText || palco_theme::themeIndex() == 1 || palco_theme::themeIndex() == 3 ? kDarkText : ImVec4(1, 1, 1, 1);
+        for (int k = 0; k < 2; ++k) {
+            const ImVec2 a(lo.x + float(k) * (310 * S + g), lo.y), sz(310 * S, 40 * S);
+            if (chipButton(k ? "lay1" : "lay0", a, sz, names[k], liveLayout_ == k, kAccent, tips[k], &ink)) setLiveLayout(k);
+        }
+        ImGui::SetCursorScreenPos(lo + ImVec2(0, 50 * S));
+        ImGui::TextColored(kMuted, "Na tela Ao vivo, a tecla Tab alterna entre Palco e Completo.");
+    }
+    ImGui::Dummy(ImVec2(float(palco_theme::themeCount()) * (cw + g) - g, 4 * S));
+    if (button("Fechar", BtnSecondary, ImVec2(120 * S, 0))) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
 }
 
 // Arquivo: troca só as linhas dos arranjos no .palco (guarda uma cópia .palco.antes-v32 antes
@@ -8848,6 +9754,13 @@ void TesterApp::drawMidi() {
 
 void TesterApp::drawHelp() {
     const float S = ui();
+    {  // v38: Aparência (tema e layout da tela Ao vivo)
+        if (button("Aparência…", BtnPrimary, ImVec2(160 * S, 0), "Tema (cores e acabamento) e layout da tela Ao vivo (Palco ou Completo)")) openAppearance_ = true;
+        ImGui::SameLine(0, 12 * S);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(kMuted, "Tema: %s  ·  Ao vivo: %s", palco_theme::theme().name, liveLayout_ ? "Completo" : "Palco");
+        ImGui::Dummy(ImVec2(0, 4 * S));
+    }
     struct Topic { const char* title; const char* body; };
     const Topic topics[] = {
         {"Barra de cima",

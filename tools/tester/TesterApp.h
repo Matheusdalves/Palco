@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+struct ImDrawList;
+struct ImVec2;
 #include "miniaudio.h"
 #include "palco/DeviceLink.h"
 #include "palco/Engine.h"
@@ -220,6 +222,21 @@ private:
     void drawRail();
     void drawHeader();
     void drawFooter();
+    // v38: modo Palco (tela Ao vivo grande, para ler de longe) x Completo (Preparar) e Aparência
+    void drawSongBlocks(ImDrawList* dl, float rx, float by, float bw, float bh, float bgap);
+    void drawStage();
+    void drawStageSetlist(float h);
+    void drawStageNow(Entry* e, ImVec2 a, ImVec2 b);
+    void drawStageClock(Entry* e, ImVec2 a, ImVec2 b);
+    void drawStageSections(Entry& e, ImVec2 a, ImVec2 b);
+    void drawStageFooter(ImVec2 a, ImVec2 b);
+    void drawAppearance();
+    void setLiveLayout(int l);
+    int liveLayout_ = 0;            // 0 Palco (padrão), 1 Completo (Preparar); salvo no config
+    bool openAppearance_ = false;
+    int stageScrollSong_ = -2;      // faixa da setlist: rola até a música atual quando ela muda
+    float stageSetAt_[4] = {0, 0, 0, 0};  // onde fica a faixa da setlist (x0, y0, x1)
+    bool stageMode() const { return view_ == 0 && liveLayout_ == 0; }
     void drawLive();
     void drawSongStrip();
     void drawTimeline(Entry& e);
