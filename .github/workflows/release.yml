@@ -107,17 +107,40 @@ jobs:
           name: Palco-${{ env.VERSION }}-mac
           path: dist/Palco-${{ env.VERSION }}.dmg
 
+  # Publica uma Release quando:
+  #  - chega uma tag v* (ex. v38.0.1), ou
+  #  - chega um push na main com uma versão nova em PALCO_VERSION (CMakeLists.txt) que ainda não tem Release.
+  #    Ou seja: para lançar uma versão, basta subir o número em CMakeLists.txt e dar push.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     needs: [windows, mac]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Versão e se já foi publicada
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" != "tag" ] && gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "A v$V já tem Release: nada a publicar."; echo "PUBLICAR=0" >> "$GITHUB_ENV"
+          else
+            echo "PUBLICAR=1" >> "$GITHUB_ENV"
+          fi
       - uses: actions/download-artifact@v4
+        if: env.PUBLICAR == '1'
         with:
           path: out
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
+        if: env.PUBLICAR == '1'
         with:
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: Palco ${{ env.VERSION }}
+          body_path: INSTALAR.md
+          make_latest: true
           files: |
             out/*.exe
             out/*.dmg
