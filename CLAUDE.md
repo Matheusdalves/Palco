@@ -121,4 +121,4 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
 - **Fontes:** as do Windows; sem elas (Mac ou `PALCO_FONTES_EMBUTIDAS=1`) usa `resources/fonts` (Inter OFL + Material Icons Apache, com remapeamento dos códigos do Segoe em `Theme.cpp`).
 - **Modelo do whisper:** `<dados>/modelos` e, se faltar, `<recursos>/modelos` (instalador e bundle).
 - **Instalador:** `installer/palco.iss` (Inno Setup, per-user possível com /CURRENTUSER). Build de distribuição: `-DPALCO_DIST=ON` (GGML_NATIVE OFF, AVX2). Mac: bundle `Palco.app` (com.palco.app, ícone `resources/mac/Palco.icns`, Info.plist em `resources/mac`).
-- **CI:** `.github/workflows/release.yml` (Windows + Mac universal por lipo; tag v* = Release). Ver `INSTALAR.md`.
+- **CI:** `.github/workflows/release.yml` (Windows + Mac universal por lipo). Release no repo privado Matheusdalves/Palco: sozinha quando a main chega com um `PALCO_VERSION` novo no CMakeLists.txt (ou por tag v*). Runners: windows-latest (sem -G, VS mais novo) e macos-15. Ver `INSTALAR.md`.
