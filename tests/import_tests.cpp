@@ -676,7 +676,7 @@ static std::vector<std::string> snapshot(const fs::path& base) {
         const auto t = fs::last_write_time(e.path(), ec).time_since_epoch().count();
         const auto u = e.path().u8string();
         v.push_back(std::string(u.begin(), u.end()) + "|" + (e.is_regular_file() ? std::to_string(e.file_size()) : "d") + "|" +
-                    std::to_string(t));
+                    std::to_string(static_cast<long long>(t)));
     }
     std::sort(v.begin(), v.end());
     return v;
