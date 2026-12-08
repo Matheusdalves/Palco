@@ -1,2 +1,36 @@
+# builds e instaladores gerados
 build*/
+dist/
+out/
+.vs/
+*.user
+
+# Só o app vai para o git: nenhuma música / VS / dado pessoal
 *.wav
+*.WAV
+*.mp3
+*.flac
+*.aif
+*.aiff
+*.m4a
+*.ogg
+*.als
+*.palco
+*.palco.*
+*.rascunho
+*.setlist
+!examples/*.setlist
+*.medley
+*.removido
+*.zip
+palco_tester_config.txt
+edicao-nao-salva.txt
+perfis/
+Setlists/
+VS/
+falhas/
+*.dmp
+
+# modelos de voz (baixados no CI / copiados na hora de gerar o instalador)
+modelos/
+*.bin

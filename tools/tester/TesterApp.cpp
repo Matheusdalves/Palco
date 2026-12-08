@@ -21,14 +21,12 @@
 #include <windows.h>
 #include <shellapi.h>
 #endif
-#ifdef _WIN32
-#pragma comment(lib, "Normaliz.lib")
-#endif
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "imgui_internal.h"  // SetKeyOwner (Tab alterna o layout Ao vivo)
 #include "palco/Import.h"
 #include "palco/Medley.h"
+#include "Platform.h"
 #include "Theme.h"
 #include "UiFonts.h"
 
@@ -111,7 +109,8 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     // Modelo de voz (opcional) ao lado do programa: entende as falas da guia e nomeia as seções.
     {
         std::error_code ec;
-        const fs::path model = fs::u8path(settingsPath_).parent_path() / "modelos" / "ggml-base-q5_1.bin";
+        fs::path model = fs::u8path(settingsPath_).parent_path() / "modelos" / "ggml-base-q5_1.bin";
+        if (!fs::exists(model, ec)) model = fs::u8path(platform::resourceDir()) / "modelos" / "ggml-base-q5_1.bin";  // instalado: junto do programa
         if (fs::exists(model, ec)) {
             const auto u = model.u8string();
             palco::setSpeechModel(std::string(u.begin(), u.end()));
@@ -852,26 +851,7 @@ std::vector<float> computeOverview(const palco::Song& s, int bins) {
 
 // Junta acentos "soltos" (NFD, de zips do Mac/Telegram) com a letra, para a fonte
 // conseguir desenhar ("c" + U+0327 -> "ç").
-static std::string toNfc(const std::string& s) {
-#ifdef _WIN32
-    if (s.empty()) return s;
-    const int wl = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    std::wstring w(size_t(wl), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), wl);
-    int nl = NormalizeString(NormalizationC, w.data(), wl, nullptr, 0);
-    if (nl <= 0) return s;
-    std::wstring o(size_t(nl), L'\0');
-    nl = NormalizeString(NormalizationC, w.data(), wl, o.data(), nl);
-    if (nl <= 0) return s;
-    o.resize(size_t(nl));
-    const int ul = WideCharToMultiByte(CP_UTF8, 0, o.data(), nl, nullptr, 0, nullptr, nullptr);
-    std::string r(size_t(ul), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, o.data(), nl, r.data(), ul, nullptr, nullptr);
-    return r;
-#else
-    return s;
-#endif
-}
+static std::string toNfc(const std::string& s) { return platform::toNfc(s); }
 // Música só de click: "click|compasso|compassos|contagem|nome" (compassos 0 = sem fim).
 static bool parseClickSource(const std::string& s, std::string& name, int& meter, int& bars, bool& count) {
     if (s.rfind("click|", 0) != 0) return false;
@@ -3772,7 +3752,7 @@ void TesterApp::drawSongStrip() {
         dl->AddRectFilled(p, p + sz, col(mix(kBtn, kBtnHover, h)), 8 * S);
         const ImVec2 c(p.x + sz.x / 2, p.y + sz.y / 2 - 10 * S);
         dl->AddRect(p, p + sz, col(kLine), 8 * S, 0, 1.0f * S);
-        icon(dl, kIcoAdd, -1, c, mix(kMuted, kText, h));
+        icon(dl, kIcoAdd, IconPlus, c, mix(kMuted, kText, h));
         if (!uiFonts().icon) textCentered(dl, uiFonts().title, c, kText, "+");
         textCentered(dl, uiFonts().label, ImVec2(c.x, c.y + 32 * S), mix(kMuted, kText, h), "Adicionar");
         focusRing(p, p + sz, 8 * S);
@@ -7309,16 +7289,9 @@ void TesterApp::drawClickPopup() {
 // ---------- Biblioteca ----------
 
 std::string TesterApp::defaultLibraryDir() {
-#ifdef _WIN32
-    wchar_t buf[1024];
-    const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", buf, 1024);
-    if (n > 0 && n < 1024) {
-        const fs::path p = fs::path(std::wstring(buf, n)) / "Documents" / "Palco" / "VS";
-        const auto u = p.u8string();
-        return std::string(u.begin(), u.end());
-    }
-#endif
-    return "VS";
+    const fs::path p = fs::u8path(platform::documentsDir()) / "Palco" / "VS";
+    const auto u = p.u8string();
+    return std::string(u.begin(), u.end());
 }
 
 std::string TesterApp::libraryRoot() const { return libraryDir_.empty() ? defaultLibraryDir() : libraryDir_; }
@@ -9095,9 +9068,7 @@ void TesterApp::drawDevicesBanner() {
             ImGui::PopFont();
             ImGui::SetCursorScreenPos(ImVec2(p0.x + w - 290 * S, p0.y + 7 * S));
             if (button("Abrir configurações de som", BtnSecondary, ImVec2(240 * S, 32 * S))) {
-#ifdef _WIN32
-                ShellExecuteW(nullptr, L"open", L"ms-settings:sound", nullptr, nullptr, SW_SHOWNORMAL);
-#endif
+                platform::openSoundSettings();
             }
             ImGui::SetCursorScreenPos(ImVec2(p0.x + w - 42 * S, p0.y + 7 * S));
             if (button("x", BtnSecondary, ImVec2(32 * S, 32 * S), "Não mostrar mais")) {

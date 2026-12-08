@@ -1,0 +1,2 @@
+Este arquivo indica que o Palco foi instalado pelo instalador.
+Com ele, o Palco guarda configurações, setlists e perfis em Documentos\Palco (e não na pasta do programa).

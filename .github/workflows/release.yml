@@ -1,0 +1,122 @@
+# Gera o instalador do Windows (Palco-Setup-<versão>.exe) e o .dmg do Mac (Palco-<versão>.dmg).
+# Push/dispatch: só artifacts. Tag v* (ex. v38.0.1): cria também uma GitHub Release com os dois arquivos.
+# Só o app: nenhuma música/VS entra aqui (o .gitignore barra áudio, .palco, .setlist etc.).
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versão
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Compilar (MSVC)
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DPALCO_DIST=ON -DPALCO_VERSION=${{ env.VERSION }}
+          cmake --build build --config Release --target palco_tester palco_tests palco_import_tests -- /m
+
+      - name: Testes
+        run: |
+          build\Release\palco_tests.exe
+          build\Release\palco_import_tests.exe
+
+      - name: Modelo de voz (whisper)
+        shell: bash
+        run: |
+          mkdir -p modelos
+          curl -sSfL -o modelos/ggml-base-q5_1.bin "$MODEL_URL"
+
+      - name: Instalador (Inno Setup)
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=${{ env.VERSION }} /DSourceDir=..\build\Release /DModelDir=..\modelos /DOutDir=..\dist installer\palco.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Palco-Setup-${{ env.VERSION }}
+          path: dist/Palco-Setup-${{ env.VERSION }}.exe
+
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versão
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Modelo de voz (whisper)
+        run: |
+          mkdir -p modelos
+          curl -sSfL -o modelos/ggml-base-q5_1.bin "$MODEL_URL"
+
+      # Universal: um build por arquitetura (o ggml escolhe o código pela CPU-alvo) e lipo junta os dois.
+      - name: Compilar arm64
+        run: |
+          cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
+          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests -j 4
+
+      - name: Testes
+        run: |
+          build-arm64/palco_tests
+          build-arm64/palco_import_tests
+
+      - name: Compilar x86_64
+        run: |
+          cmake -S . -B build-x86_64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
+            -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
+          cmake --build build-x86_64 --target palco_tester -j 4
+
+      - name: Juntar (universal), assinar (ad-hoc) e criar o .dmg
+        run: |
+          APP=build-arm64/Palco.app
+          lipo -create "$APP/Contents/MacOS/Palco" build-x86_64/Palco.app/Contents/MacOS/Palco -output Palco-universal
+          mv Palco-universal "$APP/Contents/MacOS/Palco"
+          lipo -info "$APP/Contents/MacOS/Palco"
+          lipo "$APP/Contents/MacOS/Palco" -verify_arch arm64 x86_64
+          codesign --force --deep -s - "$APP"
+          codesign --verify --verbose "$APP"
+          mkdir -p dmg dist
+          cp -R "$APP" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Palco" -srcfolder dmg -ov -format UDZO "dist/Palco-$VERSION.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Palco-${{ env.VERSION }}-mac
+          path: dist/Palco-${{ env.VERSION }}.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/*.exe
+            out/*.dmg

@@ -5,15 +5,15 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <shobjidl.h>
-#include <dbghelp.h>
 #include <shlobj.h>
 #include <wincodec.h>
-#pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #include <algorithm>
+#include <filesystem>
 #include <string>
 #include <vector>
 
+#include "Platform.h"
 #include "TesterApp.h"
 #include "Theme.h"
 #include "UiFonts.h"
@@ -30,98 +30,6 @@ ID3D11DeviceContext* g_context = nullptr;
 IDXGISwapChain* g_swapChain = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 UINT g_resizeW = 0, g_resizeH = 0;
-
-std::string toUtf8(const wchar_t* w) {
-    const int len = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(len > 0 ? len - 1 : 0), '\0');
-    if (len > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), len, nullptr, nullptr);
-    return s;
-}
-
-std::string pickFolder(HWND owner) {
-    std::string result;
-    IFileOpenDialog* dlg = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
-    DWORD opts = 0;
-    dlg->GetOptions(&opts);
-    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    dlg->SetTitle(L"Escolha a pasta do VS (um arquivo de áudio por instrumento)");
-    SetForegroundWindow(owner);  // garante que a janela de escolha aparece na frente
-    if (SUCCEEDED(dlg->Show(owner))) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dlg->GetResult(&item))) {
-            PWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                result = toUtf8(path);
-                CoTaskMemFree(path);
-            }
-            item->Release();
-        }
-    }
-    dlg->Release();
-    return result;
-}
-
-// Foto de uma interface (Devices > Trocar imagem…): PNG ou JPG.
-std::string pickImage(HWND owner) {
-    std::string result;
-    IFileOpenDialog* dlg = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
-    DWORD opts = 0;
-    dlg->GetOptions(&opts);
-    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-    const COMDLG_FILTERSPEC types[] = {{L"Imagens (PNG, JPG)", L"*.png;*.jpg;*.jpeg"}};
-    dlg->SetFileTypes(1, types);
-    dlg->SetTitle(L"Escolha uma foto da interface");
-    SetForegroundWindow(owner);
-    if (SUCCEEDED(dlg->Show(owner))) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dlg->GetResult(&item))) {
-            PWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                result = toUtf8(path);
-                CoTaskMemFree(path);
-            }
-            item->Release();
-        }
-    }
-    dlg->Release();
-    return result;
-}
-
-// Setlist: importar (abrir) ou exportar (salvar) um arquivo .setlist.
-std::string pickSetlistFile(HWND owner, bool save, const std::string& defName) {
-    std::string result;
-    IFileDialog* dlg = nullptr;
-    if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
-    DWORD opts = 0;
-    dlg->GetOptions(&opts);
-    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST));
-    const COMDLG_FILTERSPEC types[] = {{L"Setlist do Palco", L"*.setlist"}};
-    dlg->SetFileTypes(1, types);
-    dlg->SetDefaultExtension(L"setlist");
-    dlg->SetTitle(save ? L"Exportar setlist" : L"Importar setlist");
-    if (save) {
-        const int n = MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, nullptr, 0);
-        std::wstring w(size_t(n > 0 ? n : 1), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, w.data(), n);
-        dlg->SetFileName(w.c_str());
-    }
-    SetForegroundWindow(owner);
-    if (SUCCEEDED(dlg->Show(owner))) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dlg->GetResult(&item))) {
-            PWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                result = toUtf8(path);
-                CoTaskMemFree(path);
-            }
-            item->Release();
-        }
-    }
-    dlg->Release();
-    return result;
-}
 
 // Carrega uma imagem (WIC) como textura do ImGui, reduzida para no máximo 512 px. nullptr se falhar.
 void* loadTexture(const std::string& pathUtf8, int& w, int& h) {
@@ -232,43 +140,6 @@ void* loadLogoTexture(int& w, int& h) {
     return out;
 }
 
-// Falha inesperada: grava um minidump e um resumo em Documentos\Palco\falhas (nada no registro
-// nem no sistema). Na próxima abertura o Palco avisa ("O Palco fechou inesperadamente…").
-wchar_t g_crashDir[MAX_PATH] = {};
-
-LONG WINAPI onCrash(EXCEPTION_POINTERS* ep) {
-    if (!g_crashDir[0]) return EXCEPTION_CONTINUE_SEARCH;
-    SHCreateDirectoryExW(nullptr, g_crashDir, nullptr);
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    wchar_t base[MAX_PATH];
-    swprintf_s(base, L"%s\\falha-%04d%02d%02d-%02d%02d%02d", g_crashDir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    wchar_t dmp[MAX_PATH], txt[MAX_PATH], flag[MAX_PATH];
-    swprintf_s(dmp, L"%s.dmp", base);
-    swprintf_s(txt, L"%s.txt", base);
-    swprintf_s(flag, L"%s\\ultima-falha.txt", g_crashDir);
-    HANDLE f = CreateFileW(dmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f != INVALID_HANDLE_VALUE) {
-        MINIDUMP_EXCEPTION_INFORMATION mi{GetCurrentThreadId(), ep, FALSE};
-        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpWithThreadInfo, &mi, nullptr, nullptr);
-        CloseHandle(f);
-    }
-    const ULONG_PTR addr = ep && ep->ExceptionRecord ? ULONG_PTR(ep->ExceptionRecord->ExceptionAddress) : 0;
-    const ULONG_PTR rva = addr - ULONG_PTR(GetModuleHandleW(nullptr));
-    char line[256];
-    const int n = sprintf_s(line, "Palco fechou inesperadamente.\r\ncodigo 0x%08lX, endereco +0x%llX (palco_tester.exe), thread %lu\r\n",
-                            ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0, (unsigned long long)rva, GetCurrentThreadId());
-    for (const wchar_t* p : {txt, flag}) {
-        HANDLE t = CreateFileW(p, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (t != INVALID_HANDLE_VALUE) {
-            DWORD w = 0;
-            WriteFile(t, line, DWORD(n > 0 ? n : 0), &w, nullptr);
-            CloseHandle(t);
-        }
-    }
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
 void createRenderTarget() {
     ID3D11Texture2D* back = nullptr;
     g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
@@ -338,20 +209,13 @@ LRESULT WINAPI wndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    {  // relatórios de falha: <pasta Palco>\falhas (a pasta acima de "Versões"; senão, ao lado do programa)
-        wchar_t exePath[MAX_PATH];
-        GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-        std::wstring d(exePath);
-        d = d.substr(0, d.find_last_of(L"\\/"));
-        const size_t up = d.find_last_of(L"\\/");
-        if (up != std::wstring::npos && _wcsicmp(d.substr(up + 1).c_str(), L"Vers\u00F5es") == 0) d = d.substr(0, up);
-        else if (up != std::wstring::npos) {
-            const std::wstring parent = d.substr(0, up);
-            const size_t up2 = parent.find_last_of(L"\\/");
-            if (up2 != std::wstring::npos && _wcsicmp(parent.substr(up2 + 1).c_str(), L"Vers\u00F5es") == 0) d = parent.substr(0, up2);
-        }
-        swprintf_s(g_crashDir, L"%s\\falhas", d.c_str());
-        SetUnhandledExceptionFilter(onCrash);
+    // Config, perfis, setlists e falhas: ao lado do .exe (cópias em Versões\) ou em Documentos\Palco (instalado).
+    const std::string dataDir = platform::dataDir();
+    {  // relatórios de falha: <pasta Palco>\falhas (a pasta acima de "Versões"; senão, a pasta de dados)
+        std::filesystem::path root = std::filesystem::u8path(dataDir);
+        if (root.parent_path().filename() == std::filesystem::u8path("Versões")) root = root.parent_path().parent_path();
+        const auto u = (root / "falhas").u8string();
+        platform::installCrashHandler(std::string(u.begin(), u.end()));
     }
     ImGui_ImplWin32_EnableDpiAwareness();
     // Ícone do Palco (palco.ico no recurso 1): janela, Alt+Tab e barra de tarefas.
@@ -387,21 +251,22 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
 
-    // Configurações ficam ao lado do executável.
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring dir(exe);
-    dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
+    platform::setOwnerWindow(hwnd);
     {
-        TesterApp app([hwnd] { return pickFolder(hwnd); }, toUtf8((dir + L"palco_tester_config.txt").c_str()));
-        app.setImageHooks([hwnd] { return pickImage(hwnd); }, loadTexture);
+        const auto cfg = (std::filesystem::u8path(dataDir) / "palco_tester_config.txt").u8string();
+        TesterApp app([] { return platform::pickFolder("Escolha a pasta do VS (um arquivo de áudio por instrumento)"); },
+                      std::string(cfg.begin(), cfg.end()));
+        app.setImageHooks([] { return platform::pickFile("Escolha uma foto da interface", "Imagens (PNG, JPG)", {"png", "jpg", "jpeg"}); }, loadTexture);
         {
             int lw = 0, lh = 0;
             app.setLogo(loadLogoTexture(lw, lh));
         }
-        app.setSetlistFileHook([hwnd](bool save, const std::string& def) { return pickSetlistFile(hwnd, save, def); });
+        app.setSetlistFileHook([](bool save, const std::string& def) {
+            return save ? platform::saveFile("Exportar setlist", "Setlist do Palco", "setlist", def)
+                        : platform::pickFile("Importar setlist", "Setlist do Palco", {"setlist"});
+        });
         g_app = &app;
-        SetUnhandledExceptionFilter(onCrash);  // de novo: bibliotecas iniciadas no caminho podem ter trocado o filtro
+        platform::installCrashHandler("");  // de novo: bibliotecas iniciadas no caminho podem ter trocado o filtro
         bool done = false;
         while (!done) {
             MSG msg;

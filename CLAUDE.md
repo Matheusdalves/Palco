@@ -114,3 +114,11 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
 - 3 VS fora da biblioteca, em `Downloads\Telegram Desktop`: mover só com o sim dele.
 - Ideia adiada: transformar áudio em VS (separação com Demucs, click e guia gerados). Só com o OK dele para instalar o modelo. Sem YouTube.
 - Contagem falada ("1, 2, 3, 4") não existe: não há amostras de voz; a contagem é só o click.
+
+## 7. Distribuição (Windows e Mac, 08/12/2026)
+- **Plataforma:** `tools/tester/Platform.h/.cpp` (diálogos, pasta de dados, recursos, fontes, NFC, falhas). `main_win32.cpp` (DX11, padrão no Windows) e `main_glfw.cpp` (GLFW 3.4 + OpenGL 3; Mac sempre, Windows com `-DPALCO_UI_GLFW=ON`).
+- **Pasta de dados:** ao lado do .exe (Versões\ e build, como sempre); instalado (há `palco-instalado.txt` ao lado do .exe) = `%USERPROFILE%\Documents\Palco`; Mac = `~/Library/Application Support/Palco`; `PALCO_DADOS=<pasta>` força outra.
+- **Fontes:** as do Windows; sem elas (Mac ou `PALCO_FONTES_EMBUTIDAS=1`) usa `resources/fonts` (Inter OFL + Material Icons Apache, com remapeamento dos códigos do Segoe em `Theme.cpp`).
+- **Modelo do whisper:** `<dados>/modelos` e, se faltar, `<recursos>/modelos` (instalador e bundle).
+- **Instalador:** `installer/palco.iss` (Inno Setup, per-user possível com /CURRENTUSER). Build de distribuição: `-DPALCO_DIST=ON` (GGML_NATIVE OFF, AVX2). Mac: bundle `Palco.app` (com.palco.app, ícone `resources/mac/Palco.icns`, Info.plist em `resources/mac`).
+- **CI:** `.github/workflows/release.yml` (Windows + Mac universal por lipo; tag v* = Release). Ver `INSTALAR.md`.

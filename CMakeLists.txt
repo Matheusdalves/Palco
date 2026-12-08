@@ -1,5 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
+# Mac: roda do macOS 11 em diante (precisa vir antes do project()).
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
 project(palco_engine LANGUAGES C CXX)
+
+# Versão do Palco (instalador do Windows, Info.plist do Mac). Ex.: -DPALCO_VERSION=38.0.1
+set(PALCO_VERSION "38.0.0" CACHE STRING "Versão do Palco (X.Y.Z)")
+# Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
+option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
+# Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
+option(PALCO_UI_GLFW "Interface com GLFW + OpenGL em vez de Win32 + DirectX 11" OFF)
+if(APPLE OR (UNIX AND NOT WIN32))
+  set(PALCO_UI_GLFW ON CACHE BOOL "" FORCE)
+endif()
+# Modelo do whisper (ggml-base-q5_1.bin) a copiar para dentro do Palco.app (opcional).
+set(PALCO_WHISPER_MODEL "" CACHE FILEPATH "Modelo de voz para embutir no bundle do Mac")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,8 +59,17 @@ if(PALCO_SPEECH)
   set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
   set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
   set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
-  if(CMAKE_CROSSCOMPILING)
+  if(CMAKE_CROSSCOMPILING OR PALCO_DIST)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+  endif()
+  if(PALCO_DIST AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x64" AND NOT APPLE)
+    # qualquer PC de 2013 em diante (Haswell / AVX2)
+    foreach(o GGML_AVX GGML_AVX2 GGML_FMA GGML_F16C)
+      set(${o} ON CACHE BOOL "" FORCE)
+    endforeach()
+  endif()
+  if(APPLE)
+    set(GGML_METAL OFF CACHE BOOL "" FORCE)  # só CPU (Accelerate): nada de shader do Metal no bundle
   endif()
   add_subdirectory(third_party/whisper.cpp EXCLUDE_FROM_ALL)
   if(MINGW)
@@ -103,20 +126,73 @@ if(WIN32)
   target_link_libraries(palco_render PRIVATE shell32)
 endif()
 
-# Programa de teste com janela (Windows por enquanto): Dear ImGui + DirectX 11.
-if(WIN32)
-  add_library(imgui STATIC
-    third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp
-    third_party/imgui/imgui_widgets.cpp third_party/imgui/backends/imgui_impl_win32.cpp
-    third_party/imgui/backends/imgui_impl_dx11.cpp)
-  target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/backends)
+# O app (palco_tester): Dear ImGui com Win32 + DirectX 11 (Windows) ou GLFW + OpenGL 3 (Mac; Windows com PALCO_UI_GLFW).
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+set(IMGUI_CORE ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp)
+set(TESTER_COMMON tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform.cpp)
+set(PALCO_RES ${CMAKE_CURRENT_SOURCE_DIR}/resources)
+
+if(WIN32 AND NOT PALCO_UI_GLFW)
+  add_library(imgui STATIC ${IMGUI_CORE} ${IMGUI_DIR}/backends/imgui_impl_win32.cpp ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp)
+  target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
   target_link_libraries(imgui PUBLIC d3d11 d3dcompiler dxgi dwmapi)
-  add_executable(palco_tester WIN32 tools/tester/main_win32.cpp tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/res/palco.rc)
+  add_executable(palco_tester WIN32 tools/tester/main_win32.cpp ${TESTER_COMMON} tools/tester/res/palco.rc)
   target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui ole32 shell32 uuid)
   if(MINGW)
     target_link_options(palco_tester PRIVATE -static -municode)
   elseif(MSVC)
     target_link_options(palco_tester PRIVATE /MAP)  # mapa de endereços: acha a função de um endereço de falha
+  endif()
+elseif(PALCO_UI_GLFW)
+  include(FetchContent)
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 3.4 GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(glfw)
+  find_package(OpenGL REQUIRED)
+
+  add_library(imgui STATIC ${IMGUI_CORE} ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
+  target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+  target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
+  if(APPLE)
+    target_compile_definitions(imgui PUBLIC GL_SILENCE_DEPRECATION)
+  endif()
+
+  set(MAC_RES "")
+  if(APPLE)
+    # Recursos dentro do Palco.app/Contents/Resources (fontes, logo, ícone e, se houver, o modelo de voz).
+    file(GLOB PALCO_FONTS ${PALCO_RES}/fonts/*)
+    set(MAC_RES ${PALCO_RES}/mac/Palco.icns ${CMAKE_CURRENT_SOURCE_DIR}/tools/tester/res/palco-icon-256.png)
+    set_source_files_properties(${MAC_RES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_source_files_properties(${PALCO_FONTS} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/fonts)
+    list(APPEND MAC_RES ${PALCO_FONTS})
+    if(PALCO_WHISPER_MODEL AND EXISTS "${PALCO_WHISPER_MODEL}")
+      set_source_files_properties(${PALCO_WHISPER_MODEL} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/modelos)
+      list(APPEND MAC_RES ${PALCO_WHISPER_MODEL})
+    endif()
+  endif()
+  add_executable(palco_tester WIN32 MACOSX_BUNDLE tools/tester/main_glfw.cpp ${TESTER_COMMON} ${MAC_RES})
+  target_include_directories(palco_tester PRIVATE third_party/stb)
+  target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui)
+  if(WIN32)
+    target_link_libraries(palco_tester PRIVATE ole32 shell32 uuid)
+    # fontes livres e logo ao lado do .exe (o build GLFW não tem o recurso .rc)
+    add_custom_command(TARGET palco_tester POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory ${PALCO_RES}/fonts $<TARGET_FILE_DIR:palco_tester>/fonts
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/tools/tester/res/palco-icon-256.png $<TARGET_FILE_DIR:palco_tester>/)
+  endif()
+  if(APPLE)
+    target_link_libraries(palco_tester PRIVATE "-framework CoreFoundation")
+    set_target_properties(palco_tester PROPERTIES
+      OUTPUT_NAME "Palco"
+      MACOSX_BUNDLE_INFO_PLIST ${PALCO_RES}/mac/Info.plist.in
+      MACOSX_BUNDLE_BUNDLE_NAME "Palco"
+      MACOSX_BUNDLE_GUI_IDENTIFIER "com.palco.app"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PALCO_VERSION}"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PALCO_VERSION}"
+      MACOSX_BUNDLE_ICON_FILE "Palco.icns")
   endif()
 endif()
 

@@ -97,6 +97,7 @@ void shadow(ImDrawList* dl, ImVec2 a, ImVec2 b, float rounding, float S, float s
 }  // namespace palco_theme
 
 // Estilo do ImGui + fontes. Chamar uma vez, depois de criar o contexto.
-void applyTheme(float dpiScale);
+// fontDensity: 2 no Mac Retina (fontes nítidas sem mudar as medidas).
+void applyTheme(float dpiScale, float fontDensity = 1.0f);
 // Cor de limpeza da janela (= kBg).
 void themeClearColor(float out[4]);

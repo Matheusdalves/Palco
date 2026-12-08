@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 
+#include "Platform.h"
 #include "UiFonts.h"
 
 namespace palco_theme {
@@ -210,10 +211,34 @@ void themeClearColor(float out[4]) {
 
 namespace {
 
-ImFont* addFont(const char* const* files, float px, const ImWchar* ranges) {
+float g_fontDensity = 1.0f;  // Mac Retina: rasteriza as fontes em 2x sem mudar as medidas
+
+// Caminho de cada fonte: a do Windows (se houver) e, senão, a que vem junto com o Palco (Inter, licença OFL).
+std::string fontFile(const char* windowsFile, const char* bundled) {
+    if (windowsFile) {
+        const std::string p = platform::systemFont(windowsFile);
+        if (!p.empty()) return p;
+    }
+    return bundled ? platform::bundledFont(bundled) : std::string();
+}
+
+struct FontChoice {
+    const char* win[3];   // arquivos do Windows, em ordem de preferência
+    const char* bundled;  // arquivo em resources/fonts
+};
+
+ImFont* addFont(const FontChoice& c, float px, const ImWchar* ranges) {
     ImGuiIO& io = ImGui::GetIO();
-    for (const char* const* f = files; *f; ++f)
-        if (ImFont* r = io.Fonts->AddFontFromFileTTF(*f, px, nullptr, ranges)) return r;
+    ImFontConfig cfg;
+    cfg.RasterizerDensity = g_fontDensity;
+    for (const char* w : c.win) {
+        if (!w) break;
+        const std::string p = fontFile(w, nullptr);
+        if (!p.empty())
+            if (ImFont* r = io.Fonts->AddFontFromFileTTF(p.c_str(), px, &cfg, ranges)) return r;
+    }
+    const std::string b = fontFile(nullptr, c.bundled);
+    if (!b.empty()) return io.Fonts->AddFontFromFileTTF(b.c_str(), px, &cfg, ranges);
     return nullptr;
 }
 
@@ -222,26 +247,76 @@ void mergeFallback(float px, const ImWchar* ranges) {
     ImGuiIO& io = ImGui::GetIO();
     ImFontConfig cfg;
     cfg.MergeMode = true;
-    io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", px, &cfg, ranges);
-    io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisym.ttf", px, &cfg, ranges);
+    cfg.RasterizerDensity = g_fontDensity;
+    for (const char* w : {"segoeui.ttf", "seguisym.ttf"}) {
+        const std::string p = platform::systemFont(w);
+        if (!p.empty()) io.Fonts->AddFontFromFileTTF(p.c_str(), px, &cfg, ranges);
+    }
+}
+
+// Ícones: os pontos de código do Segoe Fluent Icons (Windows) e o equivalente no Material Icons
+// (Apache 2.0, vem junto com o Palco) para quando a fonte do Windows não existe (Mac).
+struct IconMap { ImWchar segoe, material; };
+const IconMap kIconMap[] = {
+    {0xE768, 0xE037}, {0xE769, 0xE034}, {0xE71A, 0xE047}, {0xE892, 0xE045}, {0xE893, 0xE044},  // play, pause, stop, anterior, próxima
+    {0xE8EE, 0xE040}, {0xE710, 0xE145}, {0xE838, 0xE2C7}, {0xE8FD, 0xE03D}, {0xE7F5, 0xE32D},  // repetir, +, pasta, lista, caixas
+    {0xE897, 0xE887}, {0xE8D6, 0xE405}, {0xE765, 0xE521}, {0xE706, 0xE1B8}, {0xE738, 0xE15B},  // ajuda, música, MIDI, pad, −
+    {0xE8F1, 0xE030}, {0xE772, 0xE32E}, {0xE70F, 0xE3C9},                                      // biblioteca, devices, editar
+};
+
+bool g_materialIcons = false;  // os ícones vieram do Material Icons (remapear depois de montar o atlas)
+
+ImFont* addIconFont(float px) {
+    static const FontChoice icons{{"SegoeIcons.ttf", "segmdl2.ttf", nullptr}, nullptr};
+    static const ImWchar segoeRanges[] = {0xE700, 0xF8FF, 0};
+    if (ImFont* f = addFont(icons, px, segoeRanges)) return f;
+    const std::string p = platform::bundledFont("MaterialIcons-Regular.ttf");
+    if (p.empty()) return nullptr;
+    static ImWchar matRanges[sizeof kIconMap / sizeof kIconMap[0] * 2 + 1] = {};
+    if (!matRanges[0]) {
+        size_t k = 0;
+        for (const IconMap& m : kIconMap) matRanges[k++] = m.material, matRanges[k++] = m.material;
+        matRanges[k] = 0;
+    }
+    ImFontConfig cfg;
+    cfg.RasterizerDensity = g_fontDensity;
+    g_materialIcons = true;
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(p.c_str(), px, &cfg, matRanges);
+}
+
+// Algarismos com a mesma largura (o tempo não "dança"): a Inter tem dígitos proporcionais.
+void tabularDigits(ImFont* f) {
+    if (!f) return;
+    float maxAdv = 0;
+    for (ImWchar c = '0'; c <= '9'; ++c)
+        if (const ImFontGlyph* g = f->FindGlyphNoFallback(c)) maxAdv = std::max(maxAdv, g->AdvanceX);
+    bool changed = false;
+    for (ImFontGlyph& g : f->Glyphs)
+        if (g.Codepoint >= '0' && g.Codepoint <= '9' && g.AdvanceX < maxAdv) {
+            const float dx = (maxAdv - g.AdvanceX) / 2;
+            g.X0 += dx;
+            g.X1 += dx;
+            g.AdvanceX = maxAdv;
+            changed = true;
+        }
+    if (changed) f->BuildLookupTable();
 }
 
 }  // namespace
 
-void applyTheme(float scale) {
+void applyTheme(float scale, float fontDensity) {
     ImGuiIO& io = ImGui::GetIO();
+    g_fontDensity = fontDensity;
     // Latim + pontuação (…, –, ·), setas (→), − e ∞.
     static const ImWchar latin[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x221E, 0x221E, 0};
     static const ImWchar digits[] = {0x0020, 0x007F, 0x00B7, 0x00B7, 0x2212, 0x2212, 0x221E, 0x221E, 0};  // números grandes: só ASCII
-    static const char* const regular[] = {"C:\\Windows\\Fonts\\SegUIVar.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", nullptr};
-    static const char* const semibold[] = {"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", nullptr};
-    static const char* const bold[] = {"C:\\Windows\\Fonts\\segoeuib.ttf", nullptr};
-    static const char* const black[] = {"C:\\Windows\\Fonts\\seguibl.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", nullptr};
-    static const char* const numbers[] = {"C:\\Windows\\Fonts\\segoeui.ttf", nullptr};  // algarismos tabulares, traço firme
-    // display com algarismos tabulares (Bahnschrift: DIN, ótimo de longe); senão Segoe UI
-    static const char* const display[] = {"C:\\Windows\\Fonts\\bahnschrift.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", nullptr};
-    static const char* const icons[] = {"C:\\Windows\\Fonts\\SegoeIcons.ttf", "C:\\Windows\\Fonts\\segmdl2.ttf", nullptr};
-    static const ImWchar iconRanges[] = {0xE700, 0xF8FF, 0};
+    static const FontChoice regular{{"SegUIVar.ttf", "segoeui.ttf", nullptr}, "Inter-Regular.ttf"};
+    static const FontChoice semibold{{"seguisb.ttf", "segoeui.ttf", nullptr}, "Inter-SemiBold.ttf"};
+    static const FontChoice bold{{"segoeuib.ttf", nullptr, nullptr}, "Inter-Bold.ttf"};
+    static const FontChoice black{{"seguibl.ttf", "segoeuib.ttf", nullptr}, "Inter-Black.ttf"};
+    static const FontChoice numbers{{"segoeui.ttf", nullptr, nullptr}, "Inter-Regular.ttf"};  // algarismos tabulares, traço firme
+    // display com algarismos tabulares (Bahnschrift: DIN, ótimo de longe); senão Segoe UI / Inter
+    static const FontChoice display{{"bahnschrift.ttf", "segoeui.ttf", nullptr}, "Inter-SemiBold.ttf"};
 
     // Fonte base: Segoe UI Variable (senão Segoe UI), 18 px na escala do monitor (mesmo tamanho de antes:
     // as medidas da tela derivam dela, então nada ao vivo fica menor).
@@ -256,16 +331,24 @@ void applyTheme(float scale) {
     f.heavy = addFont(bold, 44.0f * scale, latin);
     f.tiny = addFont(regular, 9.0f * scale, latin);
     f.tinyBold = addFont(semibold, 10.0f * scale, latin);
-    f.iconSmall = addFont(icons, 14.0f * scale, iconRanges);
-    f.iconMid = addFont(icons, 24.0f * scale, iconRanges);
-    f.icon = addFont(icons, 18.0f * scale, iconRanges);
-    f.iconBig = addFont(icons, 26.0f * scale, iconRanges);
+    f.iconSmall = addIconFont(14.0f * scale);
+    f.iconMid = addIconFont(24.0f * scale);
+    f.icon = addIconFont(18.0f * scale);
+    f.iconBig = addIconFont(26.0f * scale);
     // modo Palco: tamanhos grandes carregados de verdade (nada de esticar fonte pequena)
     f.stageName = addFont(black, 86.0f * scale, latin);
     f.stageNext = addFont(bold, 44.0f * scale, latin);
     f.numHuge = addFont(display, 104.0f * scale, digits);
     f.num48 = addFont(display, 48.0f * scale, digits);
     f.num28 = addFont(display, 28.0f * scale, latin);
+
+    // Monta o atlas agora para acertar os algarismos e os ícones do Material Icons.
+    io.Fonts->Build();
+    for (ImFont* nf : {f.big, f.numHuge, f.num48, f.num28}) tabularDigits(nf);
+    if (g_materialIcons)
+        for (ImFont* icf : {f.iconSmall, f.iconMid, f.icon, f.iconBig})
+            if (icf)
+                for (const IconMap& m : kIconMap) icf->AddRemapChar(m.segoe, m.material);
 
     ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
