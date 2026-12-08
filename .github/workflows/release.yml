@@ -74,7 +74,7 @@ jobs:
         run: |
           cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
-          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests -j 4
+          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests -j 4 -- -k
 
       - name: Testes
         run: |
