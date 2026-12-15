@@ -1,0 +1,1 @@
+QR Code generator library (C++) v1.8.0 - https://github.com/nayuki/QR-Code-generator
