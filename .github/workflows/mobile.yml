@@ -1,0 +1,45 @@
+# Palco no iPad/iPhone e no Android: compila a cada push (branches claude/** e main).
+# Android: gera o APK (assinado com a chave de testes enquanto não houver a chave do Palco nos segredos).
+# iOS: compila para aparelho, sem assinatura (a assinatura e o envio ao TestFlight vêm com a conta Apple).
+name: mobile
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Compilar APK
+        run: gradle -p mobile/android assembleRelease --no-daemon --stacktrace
+      - name: Versão
+        run: echo "VERSION=$(sed -n 's/^set(PALCO_VERSION "\([0-9.]*\)".*/\1/p' CMakeLists.txt)" >> "$GITHUB_ENV"
+      - name: Renomear
+        run: cp mobile/android/app/build/outputs/apk/release/app-release.apk "Palco-$VERSION-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Palco-${{ env.VERSION }}-android
+          path: Palco-${{ env.VERSION }}-android.apk
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gerar projeto Xcode
+        run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64
+      - name: Compilar (aparelho, sem assinatura)
+        run: |
+          xcodebuild -project build-ios/palco_engine.xcodeproj -target palco_tester -configuration Release \
+            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tail -n 60
+          test "${PIPESTATUS[0]}" -eq 0
+          ls -la build-ios/Release-iphoneos/Palco.app

@@ -1,7 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
-# Mac: roda do macOS 11 em diante (precisa vir antes do project()).
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
+# Mac: roda do macOS 11 em diante; iPad/iPhone: iOS 15 (precisa vir antes do project()).
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Versão mínima do iOS")
+else()
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
+endif()
 project(palco_engine LANGUAGES C CXX)
+
+# iPad/iPhone (CMAKE_SYSTEM_NAME=iOS, gerador Xcode) e Android (Gradle, mobile/android): só o motor
+# e o app (alvo palco_tester no iOS, biblioteca "palco" no Android); sem as ferramentas de linha de comando.
+if(IOS OR ANDROID)
+  set(PALCO_MOBILE ON)
+else()
+  set(PALCO_MOBILE OFF)
+endif()
 
 # Versão do Palco (instalador do Windows, Info.plist do Mac). Ex.: -DPALCO_VERSION=38.0.1
 set(PALCO_VERSION "38.0.0" CACHE STRING "Versão do Palco (X.Y.Z)")
@@ -9,7 +21,7 @@ set(PALCO_VERSION "38.0.0" CACHE STRING "Versão do Palco (X.Y.Z)")
 option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
 # Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
 option(PALCO_UI_GLFW "Interface com GLFW + OpenGL em vez de Win32 + DirectX 11" OFF)
-if(APPLE OR (UNIX AND NOT WIN32))
+if((APPLE OR (UNIX AND NOT WIN32)) AND NOT PALCO_MOBILE)
   set(PALCO_UI_GLFW ON CACHE BOOL "" FORCE)
 endif()
 # Modelo do whisper (ggml-base-q5_1.bin) a copiar para dentro do Palco.app (opcional).
@@ -32,11 +44,22 @@ option(PALCO_SANITIZE "Compilar com AddressSanitizer/UBSan" OFF)
 find_package(Threads REQUIRED)
 
 # miniaudio: drivers de áudio (Core Audio, WASAPI, AAudio, ALSA...) e decodificação.
-add_library(miniaudio STATIC src/miniaudio_impl.c)
+if(IOS)
+  enable_language(OBJC)
+  add_library(miniaudio STATIC src/miniaudio_impl_ios.m)
+else()
+  add_library(miniaudio STATIC src/miniaudio_impl.c)
+endif()
 target_include_directories(miniaudio PUBLIC third_party/miniaudio)
 target_link_libraries(miniaudio PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(UNIX AND NOT APPLE)
   target_link_libraries(miniaudio PUBLIC m)
+endif()
+if(IOS)
+  # No iOS o miniaudio é Objective-C (AVAudioSession) e liga os frameworks direto (exigência da Apple).
+  target_compile_options(miniaudio PRIVATE -fobjc-arc)
+  target_compile_definitions(miniaudio PUBLIC MA_NO_RUNTIME_LINKING)
+  target_link_libraries(miniaudio PUBLIC "-framework Foundation" "-framework AVFoundation" "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation")
 endif()
 
 # Núcleo do motor: não depende de nenhum driver de áudio.
@@ -52,7 +75,12 @@ add_library(palco_io STATIC src/AbletonSet.cpp src/SongLoader.cpp src/AudioFile.
 target_link_libraries(palco_io PUBLIC palco_core miniaudio)
 
 # Reconhecimento de voz offline (whisper.cpp) para entender as falas da guia.
-option(PALCO_SPEECH "Entender as falas da guia com whisper.cpp" ON)
+# No celular fica desligado por enquanto (pesado; as seções chegam prontas do computador).
+if(PALCO_MOBILE)
+  option(PALCO_SPEECH "Entender as falas da guia com whisper.cpp" OFF)
+else()
+  option(PALCO_SPEECH "Entender as falas da guia com whisper.cpp" ON)
+endif()
 if(PALCO_SPEECH)
   set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -93,7 +121,9 @@ endif()
 # RtMidi: entrada MIDI (WinMM no Windows, CoreMIDI no Mac, ALSA no Linux).
 add_library(rtmidi STATIC third_party/rtmidi/RtMidi.cpp)
 target_include_directories(rtmidi PUBLIC third_party/rtmidi)
-if(WIN32)
+if(PALCO_MOBILE)
+  target_compile_definitions(rtmidi PUBLIC __RTMIDI_DUMMY__)  # MIDI do celular: Core MIDI / Android MIDI (etapa 2)
+elseif(WIN32)
   target_compile_definitions(rtmidi PUBLIC __WINDOWS_MM__)
   target_link_libraries(rtmidi PUBLIC winmm)
 elseif(APPLE)
@@ -108,6 +138,52 @@ else()
     message(STATUS "ALSA não encontrado: MIDI desativado neste build")
     target_compile_definitions(rtmidi PUBLIC __RTMIDI_DUMMY__)
   endif()
+endif()
+
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+set(IMGUI_CORE ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp)
+set(PALCO_RES ${CMAKE_CURRENT_SOURCE_DIR}/resources)
+set(TESTER_MOBILE tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform_mobile.cpp)
+
+if(IOS)
+  # iPad e iPhone: TesterApp desenhado com Metal (tools/tester/main_ios.mm).
+  enable_language(OBJCXX)
+  add_library(imgui STATIC ${IMGUI_CORE} ${IMGUI_DIR}/backends/imgui_impl_metal.mm)
+  target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+  target_compile_options(imgui PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+  target_link_libraries(imgui PUBLIC "-framework Metal" "-framework MetalKit" "-framework QuartzCore")
+  file(GLOB PALCO_FONTS ${PALCO_RES}/fonts/*)
+  set_source_files_properties(${PALCO_FONTS} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/fonts)
+  add_executable(palco_tester MACOSX_BUNDLE tools/tester/main_ios.mm ${TESTER_MOBILE} ${PALCO_FONTS})
+  target_compile_options(palco_tester PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+  target_compile_definitions(palco_tester PRIVATE PALCO_IOS)
+  target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui
+    "-framework UIKit" "-framework Metal" "-framework MetalKit" "-framework AVFoundation" "-framework UniformTypeIdentifiers" "-framework CoreFoundation")
+  set_target_properties(palco_tester PROPERTIES
+    OUTPUT_NAME "Palco"
+    MACOSX_BUNDLE_INFO_PLIST ${PALCO_RES}/ios/Info.plist.in
+    MACOSX_BUNDLE_BUNDLE_NAME "Palco"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.palco.app"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PALCO_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PALCO_VERSION}"
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.palco.app"
+    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+    XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "15.0"
+    XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC "YES")
+  return()
+elseif(ANDROID)
+  # Android: biblioteca libpalco.so carregada pela PalcoActivity (NativeActivity); OpenGL ES 3.
+  add_library(imgui STATIC ${IMGUI_CORE} ${IMGUI_DIR}/backends/imgui_impl_android.cpp ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
+  target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+  target_compile_definitions(imgui PUBLIC IMGUI_IMPL_OPENGL_ES3)
+  target_link_libraries(imgui PUBLIC android EGL GLESv3 log)
+  add_library(native_app_glue STATIC ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
+  target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
+  add_library(palco SHARED tools/tester/main_android.cpp ${TESTER_MOBILE})
+  target_compile_definitions(palco PRIVATE PALCO_ANDROID)
+  target_link_options(palco PRIVATE "-u" "ANativeActivity_onCreate")
+  target_link_libraries(palco PRIVATE palco_io rtmidi imgui native_app_glue android log EGL GLESv3)
+  return()
 endif()
 
 add_executable(palco_play tools/play.cpp)
@@ -127,10 +203,7 @@ if(WIN32)
 endif()
 
 # O app (palco_tester): Dear ImGui com Win32 + DirectX 11 (Windows) ou GLFW + OpenGL 3 (Mac; Windows com PALCO_UI_GLFW).
-set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
-set(IMGUI_CORE ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp)
 set(TESTER_COMMON tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform.cpp)
-set(PALCO_RES ${CMAKE_CURRENT_SOURCE_DIR}/resources)
 
 if(WIN32 AND NOT PALCO_UI_GLFW)
   add_library(imgui STATIC ${IMGUI_CORE} ${IMGUI_DIR}/backends/imgui_impl_win32.cpp ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp)

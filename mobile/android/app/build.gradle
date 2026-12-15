@@ -1,0 +1,67 @@
+// Palco para Android. O código nativo vem do CMakeLists.txt da raiz do repositório (alvo "palco").
+plugins {
+    id "com.android.application"
+}
+
+def palcoVersion = (file("../../../CMakeLists.txt").text =~ /set\(PALCO_VERSION "([0-9.]+)"/)[0][1]
+def parts = palcoVersion.tokenize(".").collect { it as int }
+
+android {
+    namespace "com.palco.app"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.palco.app"
+        minSdk 26          // Android 8 (AAudio)
+        targetSdk 35
+        versionCode parts[0] * 10000 + parts[1] * 100 + parts[2]
+        versionName palcoVersion
+        ndk {
+            abiFilters "arm64-v8a", "armeabi-v7a", "x86_64"
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DPALCO_SPEECH=OFF", "-DANDROID_STL=c++_static", "-DPALCO_VERSION=" + palcoVersion
+                targets "palco"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Assinatura do APK do site: chave do Matheus nas variáveis PALCO_KEYSTORE* (CI).
+            if (System.getenv("PALCO_KEYSTORE")) {
+                signingConfig signingConfigs.create("palco") {
+                    storeFile file(System.getenv("PALCO_KEYSTORE"))
+                    storePassword System.getenv("PALCO_KEYSTORE_PASSWORD")
+                    keyAlias System.getenv("PALCO_KEY_ALIAS")
+                    keyPassword System.getenv("PALCO_KEY_PASSWORD")
+                }
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "../../../CMakeLists.txt"
+        }
+    }
+
+    // Fontes do Palco dentro do APK (assets/fonts)
+    sourceSets {
+        main {
+            assets.srcDirs = ["../../../resources"]
+        }
+    }
+    androidResources {
+        ignoreAssetsPattern "!mac"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

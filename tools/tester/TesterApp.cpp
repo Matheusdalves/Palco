@@ -135,7 +135,14 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     if (const char* v = std::getenv("PALCO_TESTE_EDICAO")) testEdit_ = v;
     if (const char* v = std::getenv("PALCO_LOG_PONTE")) logPonte_ = v;
     if (const char* v = std::getenv("PALCO_TESTE_RESPOSTA")) testAnswer_ = v;  // teste: respostas às perguntas (s/n/c, r/d/a)  // teste: abre o editor e faz uma mudança
-    ctxOk_ = ma_context_init(nullptr, 0, nullptr, &ctx_) == MA_SUCCESS;
+    {
+        ma_context_config cc = ma_context_config_init();
+#ifdef PALCO_IOS
+        // iPad/iPhone: a sessão de áudio (Playback, várias saídas) é configurada pelo main_ios.mm
+        cc.coreaudio.sessionCategory = ma_ios_session_category_none;
+#endif
+        ctxOk_ = ma_context_init(nullptr, 0, &cc, &ctx_) == MA_SUCCESS;
+    }
     reloadProfiles();
     reloadCatalog();
     refreshDevices();

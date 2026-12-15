@@ -3,6 +3,7 @@
 // (janelas de escolher pasta/arquivo, pastas de dados e de recursos, fontes, abrir no
 // Explorer/Finder). A interface (TesterApp) e o motor não chamam API do sistema direto.
 // Caminhos sempre em UTF-8.
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -50,5 +51,17 @@ std::string bundledFont(const char* file);
 
 // Relatório de falhas (só Windows: minidump + txt em <pasta>). No Mac não faz nada.
 void installCrashHandler(const std::string& crashDir);
+
+// iPad/iPhone e Android: o app (main_ios.mm / main_android.cpp) informa as pastas do aparelho e
+// abre as janelas do sistema (escolher pasta/arquivo). Os ganchos são chamados fora da thread da
+// tela e podem esperar a resposta do usuário. No Windows e no Mac isto não é usado.
+struct MobileHooks {
+    std::string resourceDir;   // recursos do app (fontes, logo)
+    std::string dataDir;       // config, perfis, setlists
+    std::string documentsDir;  // a biblioteca fica em <documentsDir>/Palco/VS
+    std::function<std::string(const std::string& title)> pickFolder;
+    std::function<std::string(const std::string& title, const std::vector<std::string>& exts)> pickFile;
+};
+void setMobileHooks(MobileHooks hooks);
 
 }  // namespace platform
