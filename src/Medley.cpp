@@ -147,7 +147,9 @@ std::unique_ptr<Song> buildMedleySong(const Medley& m, const std::vector<const S
             const double k = 1.0 + double(rg.tempoPct) / 100.0;
             const double bpm = rs.bpm * k, fpb = sr * 60.0 / bpm;
             const int bpb = rs.beatsPerBar;
-            out->tempoMap.push_back({F, B, R, bpm, bpb, seg.restClick});
+            TempoSeg rt{F, B, R, bpm, bpb, seg.restClick};
+            rt.count = seg.restCount;  // contagem falada nos compassos vazios
+            out->tempoMap.push_back(rt);
             const double semis = double(rs.transpose + rg.transpose) + rs.pitchFix - 12.0 * std::log2(k);
             const double cue = rs.pitchFix - 12.0 * std::log2(k);
             const int key = rs.key >= 0 ? (((rs.key + rs.transpose + rg.transpose) % 12) + 12) % 12 : -1;

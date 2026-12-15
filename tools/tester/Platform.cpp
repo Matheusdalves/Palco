@@ -202,6 +202,75 @@ void installCrashHandler(const std::string& crashDir) {
     SetUnhandledExceptionFilter(onCrash);
 }
 
+// Contagem falada (Windows): um script do PowerShell com System.Speech (vem com o Windows) grava
+// os números. O script é gravado em UTF-8 com BOM (o PowerShell 5.1 lê assim os acentos do caminho).
+bool synthesizeCountVoice(const std::string& folder, std::string& voiceName, std::string& error) {
+    std::error_code ec;
+    const fs::path dir = fs::u8path(folder);
+    fs::create_directories(dir, ec);
+    std::string q;  // caminho entre aspas simples do PowerShell (' vira '')
+    for (char c : folder) q += c == '\'' ? std::string("''") : std::string(1, c);
+    const std::string ps = std::string("\xEF\xBB\xBF") +
+        "$ErrorActionPreference = 'Stop'\r\n"
+        "Add-Type -AssemblyName System.Speech\r\n"
+        "$dir = '" + q + "'\r\n"
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\r\n"
+        "$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like 'pt*' } |\r\n"
+        "     Sort-Object { if ($_.VoiceInfo.Culture.Name -eq 'pt-BR') { 0 } else { 1 } } | Select-Object -First 1\r\n"
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }\r\n"
+        "$s.Rate = 2\r\n"
+        "$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000, "
+        "[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)\r\n"
+        "for ($i = 1; $i -le 12; $i++) {\r\n"
+        "  $s.SetOutputToWaveFile((Join-Path $dir ('' + $i + '.wav')), $fmt)\r\n"
+        "  $s.Speak('' + $i)\r\n"
+        "}\r\n"
+        "$s.SetOutputToNull()\r\n"
+        "[IO.File]::WriteAllText((Join-Path $dir 'voz.txt'), $s.Voice.Name, (New-Object System.Text.UTF8Encoding($false)))\r\n"
+        "$s.Dispose()\r\n";
+    const fs::path script = dir / "gerar-voz.ps1";
+    {
+        FILE* f = _wfopen(script.c_str(), L"wb");
+        if (!f) {
+            error = "não consegui gravar na pasta da contagem";
+            return false;
+        }
+        std::fwrite(ps.data(), 1, ps.size(), f);
+        std::fclose(f);
+    }
+    std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    bool ok = false;
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_TIMEOUT) {
+            TerminateProcess(pi.hProcess, 1);
+            error = "a voz do Windows demorou demais";
+        } else {
+            DWORD code = 1;
+            GetExitCodeProcess(pi.hProcess, &code);
+            ok = code == 0;
+            if (!ok) error = "a voz do Windows não respondeu";
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        error = "não consegui abrir o PowerShell";
+    }
+    fs::remove(script, ec);
+    ok = ok && fs::exists(dir / "1.wav", ec);
+    if (ok) {
+        if (FILE* f = _wfopen((dir / "voz.txt").c_str(), L"rb")) {
+            char buf[256] = {};
+            const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+            std::fclose(f);
+            voiceName.assign(buf, n);
+        }
+    }
+    return ok;
+}
+
 }  // namespace platform
 
 #else  // ---------------------------------------------------------------- Mac e outros Unix
@@ -378,6 +447,55 @@ std::string toNfc(const std::string& s) {
 std::string systemFont(const char*) { return ""; }  // no Mac a interface usa as fontes que vêm no bundle
 
 void installCrashHandler(const std::string&) {}
+
+// Contagem falada (Mac: `say`, que vem com o macOS; Linux: espeak-ng, se estiver instalado).
+bool synthesizeCountVoice(const std::string& folder, std::string& voiceName, std::string& error) {
+    std::error_code ec;
+    const fs::path dir = fs::u8path(folder);
+    fs::create_directories(dir, ec);
+    voiceName.clear();
+#ifdef __APPLE__
+    // "Luciana             pt_BR    # Olá, meu nome é Luciana." -> Luciana (pt_BR primeiro, depois pt_PT)
+    const std::string list = run("/usr/bin/say -v '?' 2>/dev/null");
+    for (const char* loc : {" pt_BR", " pt_PT"}) {
+        size_t a = 0;
+        while (voiceName.empty() && a < list.size()) {
+            size_t b = list.find('\n', a);
+            if (b == std::string::npos) b = list.size();
+            const std::string line = list.substr(a, b - a);
+            const size_t p = line.find(loc);
+            if (p != std::string::npos && line.find('#') > p) {
+                std::string n = line.substr(0, p);
+                while (!n.empty() && n.back() == ' ') n.pop_back();
+                voiceName = n;
+            }
+            a = b + 1;
+        }
+        if (!voiceName.empty()) break;
+    }
+    for (int i = 1; i <= 12; ++i) {
+        const std::string out = u8(dir / (std::to_string(i) + ".wav"));
+        run("/usr/bin/say " + (voiceName.empty() ? std::string() : "-v " + shq(voiceName) + " ") +
+            "-r 200 --file-format=WAVE --data-format=LEI16@48000 -o " + shq(out) + " " + std::to_string(i) + " 2>/dev/null");
+    }
+    if (voiceName.empty()) voiceName = "voz padrão do Mac";
+#else
+    for (int i = 1; i <= 12; ++i) {
+        const std::string out = u8(dir / (std::to_string(i) + ".wav"));
+        run("espeak-ng -v pt-br -w " + shq(out) + " " + std::to_string(i) + " 2>/dev/null");
+    }
+    voiceName = "espeak-ng";
+#endif
+    if (!fs::exists(dir / "1.wav", ec)) {
+        error = "a voz do computador não respondeu";
+        return false;
+    }
+    if (FILE* f = std::fopen(u8(dir / "voz.txt").c_str(), "wb")) {
+        std::fwrite(voiceName.data(), 1, voiceName.size(), f);
+        std::fclose(f);
+    }
+    return true;
+}
 
 }  // namespace platform
 

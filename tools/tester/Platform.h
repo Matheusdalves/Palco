@@ -48,6 +48,13 @@ std::string systemFont(const char* windowsFile);
 // Fonte que vem junto com o Palco (resources/fonts/<arquivo>), "" se faltar.
 std::string bundledFont(const char* file);
 
+// Contagem falada: grava <pasta>/1.wav..12.wav com a voz do computador, um número por arquivo
+// (Windows: vozes do Windows pelo System.Speech, sem instalar nada; Mac: `say`; Linux: espeak-ng,
+// se houver). Usa uma voz em português se houver (pt-BR primeiro); senão a voz padrão, que fala
+// os números na língua dela. Grava também voz.txt com o nome da voz. Demora alguns segundos:
+// chame fora da thread da interface. Não chame se a pasta já tiver vozes (ela sobrescreve).
+bool synthesizeCountVoice(const std::string& folder, std::string& voiceName, std::string& error);
+
 // Relatório de falhas (só Windows: minidump + txt em <pasta>). No Mac não faz nada.
 void installCrashHandler(const std::string& crashDir);
 
