@@ -1,0 +1,71 @@
+-- Nuvem do Palco: banco de dados (Cloudflare D1 / SQLite).
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  asaas_customer_id TEXT,
+  created_at INTEGER NOT NULL
+);
+
+-- Código de 6 dígitos enviado por e-mail (login sem senha). Guardado só o hash.
+CREATE TABLE IF NOT EXISTS codes (
+  email TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
+
+-- Sessões: o token fica no aparelho; aqui só o hash.
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+
+-- Aparelhos da conta. Só celular/tablet (ios, android) contam no limite do plano.
+CREATE TABLE IF NOT EXISTS devices (
+  user_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+
+-- Assinatura da nuvem (uma por conta).
+CREATE TABLE IF NOT EXISTS subscriptions (
+  user_id TEXT PRIMARY KEY,
+  plan TEXT NOT NULL,              -- nuvem20 | nuvem50 | nuvem100
+  period TEXT NOT NULL,            -- mensal | anual
+  extra_devices INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,            -- pendente | ativa | atrasada | cancelada
+  paid_until INTEGER NOT NULL DEFAULT 0,
+  asaas_subscription_id TEXT UNIQUE,
+  updated_at INTEGER NOT NULL
+);
+
+-- Músicas (VS) na nuvem: um .palco + os stems.
+CREATE TABLE IF NOT EXISTS songs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL DEFAULT '',
+  song_key TEXT NOT NULL DEFAULT '',
+  bpm REAL NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL,
+  status TEXT NOT NULL,            -- enviando | pronta
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS songs_user ON songs(user_id);
+
+CREATE TABLE IF NOT EXISTS files (
+  song_id TEXT NOT NULL,
+  path TEXT NOT NULL,              -- caminho relativo dentro da pasta do VS
+  size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  PRIMARY KEY (song_id, path)
+);

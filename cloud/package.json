@@ -1,0 +1,19 @@
+{
+  "name": "palco-nuvem",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:local": "wrangler d1 execute palco --local --file=schema.sql",
+    "typecheck": "tsc --noEmit",
+    "test": "node test/e2e.mjs"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.0.0"
+  }
+}
