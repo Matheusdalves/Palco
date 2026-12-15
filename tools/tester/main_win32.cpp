@@ -9,6 +9,9 @@
 #include <wincodec.h>
 #pragma comment(lib, "windowscodecs.lib")
 #include <algorithm>
+#include <cfloat>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -30,6 +33,82 @@ ID3D11DeviceContext* g_context = nullptr;
 IDXGISwapChain* g_swapChain = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 UINT g_resizeW = 0, g_resizeH = 0;
+
+// Foto da tela para divulgação (PALCO_FOTO=<arquivo.png>): desenha a interface num tamanho fixo
+// (PALCO_FOTO_TAM=LxA, padrão 2732x1394) e na escala PALCO_ESCALA (padrão 2), espera PALCO_FOTO_ESPERA
+// segundos (padrão 5), grava o PNG e fecha. Não depende do tamanho da tela do computador.
+struct Foto {
+    std::wstring path;
+    UINT w = 2732, h = 1394;
+    float scale = 2.0f, wait = 5.0f;
+    bool on = false;
+};
+Foto readFoto() {
+    Foto f;
+    const wchar_t* p = _wgetenv(L"PALCO_FOTO");
+    if (!p || !*p) return f;
+    f.on = true;
+    f.path = p;
+    if (const char* t = std::getenv("PALCO_FOTO_TAM")) {
+        unsigned w = 0, h = 0;
+        if (std::sscanf(t, "%ux%u", &w, &h) == 2 && w >= 320 && h >= 240 && w <= 8192 && h <= 8192) f.w = w, f.h = h;
+    }
+    if (const char* e = std::getenv("PALCO_ESCALA")) { const float v = float(std::atof(e)); if (v >= 0.5f && v <= 4.0f) f.scale = v; }
+    if (const char* e = std::getenv("PALCO_FOTO_ESPERA")) { const float v = float(std::atof(e)); if (v >= 0.5f && v <= 120.0f) f.wait = v; }
+    return f;
+}
+
+// Copia o back buffer (RGBA 8 bits) e grava como PNG opaco pelo WIC.
+bool saveBackBufferPng(const std::wstring& path) {
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back)))) return false;
+    D3D11_TEXTURE2D_DESC d{};
+    back->GetDesc(&d);
+    d.Usage = D3D11_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    d.MiscFlags = 0;
+    ID3D11Texture2D* st = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(g_device->CreateTexture2D(&d, nullptr, &st))) {
+        g_context->CopyResource(st, back);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (SUCCEEDED(g_context->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+            std::vector<BYTE> px(size_t(d.Width) * d.Height * 4);
+            for (UINT y = 0; y < d.Height; ++y) {
+                const BYTE* src = static_cast<const BYTE*>(m.pData) + size_t(y) * m.RowPitch;
+                BYTE* dst = px.data() + size_t(y) * d.Width * 4;
+                for (UINT x = 0; x < d.Width; ++x) {  // RGBA -> BGRA, alfa 255
+                    dst[x * 4 + 0] = src[x * 4 + 2];
+                    dst[x * 4 + 1] = src[x * 4 + 1];
+                    dst[x * 4 + 2] = src[x * 4 + 0];
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            g_context->Unmap(st, 0);
+            IWICImagingFactory* f = nullptr;
+            IWICStream* stream = nullptr;
+            IWICBitmapEncoder* enc = nullptr;
+            IWICBitmapFrameEncode* fr = nullptr;
+            WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) &&
+                SUCCEEDED(f->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+                SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) &&
+                SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) && SUCCEEDED(enc->CreateNewFrame(&fr, nullptr)) &&
+                SUCCEEDED(fr->Initialize(nullptr)) && SUCCEEDED(fr->SetSize(d.Width, d.Height)) && SUCCEEDED(fr->SetPixelFormat(&fmt)) &&
+                SUCCEEDED(fr->WritePixels(d.Height, d.Width * 4, UINT(px.size()), px.data())) && SUCCEEDED(fr->Commit()) &&
+                SUCCEEDED(enc->Commit()))
+                ok = true;
+            if (fr) fr->Release();
+            if (enc) enc->Release();
+            if (stream) stream->Release();
+            if (f) f->Release();
+        }
+        st->Release();
+    }
+    back->Release();
+    return ok;
+}
 
 // Carrega uma imagem (WIC) como textura do ImGui, reduzida para no máximo 512 px. nullptr se falhar.
 void* loadTexture(const std::string& pathUtf8, int& w, int& h) {
@@ -245,7 +324,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;  // Tab/setas percorrem os controles (contorno verde-água)
-    const float scale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+    const Foto foto = readFoto();
+    const float scale = foto.on ? foto.scale : ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
     applyTheme(scale);  // cores, medidas e fontes (Theme.cpp)
     ImGui::GetStyle().ScaleAllSizes(scale);
     ImGui_ImplWin32_Init(hwnd);
@@ -276,6 +356,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 if (msg.message == WM_QUIT) done = true;
             }
             if (done) break;
+            if (foto.on) g_resizeW = g_resizeH = 0;  // o tamanho da foto não segue a janela
+            static bool fotoSized = false;
+            if (foto.on && !fotoSized) {
+                cleanupRenderTarget();
+                g_swapChain->ResizeBuffers(0, foto.w, foto.h, DXGI_FORMAT_UNKNOWN, 0);
+                createRenderTarget();
+                fotoSized = true;
+            }
             if (g_resizeW != 0 && g_resizeH != 0) {
                 cleanupRenderTarget();
                 g_swapChain->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, 0);
@@ -284,6 +372,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             }
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
+            if (foto.on) {
+                io.DisplaySize = ImVec2(float(foto.w), float(foto.h));
+                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // sem mouse: nada fica destacado na foto
+            }
             ImGui::NewFrame();
             app.draw();
             ImGui::Render();
@@ -292,6 +384,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
             g_context->ClearRenderTargetView(g_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            if (foto.on && ImGui::GetTime() >= foto.wait) {
+                saveBackBufferPng(foto.path);
+                break;
+            }
             g_swapChain->Present(1, 0);
             if (app.closeApproved()) DestroyWindow(hwnd);  // respondeu à pergunta de fechar
         }
