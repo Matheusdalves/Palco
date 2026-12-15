@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "palco/CountVoice.h"
 #include "palco/PadSynth.h"
 #include <mutex>
 #include <vector>
@@ -84,6 +85,14 @@ public:
     // bpm 40..240; beatsPerBar 2/3/4/6; compound = 6/8 (acento no 1 e no 4); accent = tempo 1 mais agudo.
     // Ligar começa na hora, no tempo 1. Com a música tocando não liga; se a música começar, ele para.
     bool setFreeClick(bool on, double bpm, int beatsPerBar, bool compound, bool accent);
+    // Contagem falada ("1, 2, 3, 4"): em cada tempo da contagem o motor fala o número do tempo
+    // no compasso, junto com o click, no barramento do Click (nunca no PA). Contagem = antes da
+    // 1ª seção, as seções "Contagem..." e o intervalo antes de uma música que segue sozinha
+    // (posição negativa). Trechos de medley com contagem falada própria (TempoSeg::count) falam
+    // mesmo com a opção desligada. gain: volume da voz em relação ao click (1 = igual).
+    bool setSpokenCount(bool on, float gain = 1.0f);
+    // As vozes dos números (copiadas; a antiga é liberada em collectGarbage()).
+    bool setCountVoice(const CountVoice& voice);
     // Knobs do pad (qualquer thread; vale no próximo bloco). Ver PadSynth.h.
     void setPadParam(int param, float value);
     float padParam(int param) const;
@@ -110,6 +119,8 @@ public:
     bool isPadEnabled() const { return padPub_.load(std::memory_order_relaxed); }
     bool isFreeClickOn() const { return freeOnPub_.load(std::memory_order_relaxed); }
     int freeClickBeat() const { return freeBeatPub_.load(std::memory_order_relaxed); }  // tempo do compasso que soou por último
+    bool isSpokenCountOn() const { return countOnPub_.load(std::memory_order_relaxed); }
+    int spokenNumber() const { return countNumPub_.load(std::memory_order_relaxed); }  // último número falado (0 = nenhum ainda)
     int padKeyNow() const { return padKeyPub_.load(std::memory_order_relaxed); }  // tom em que o pad está (0..11)
     bool isCrossfading() const { return xfadePub_.load(std::memory_order_relaxed); }
     int transpose() const { return transposePub_.load(std::memory_order_relaxed); }  // da música atual
@@ -183,11 +194,12 @@ private:
     };
     enum class CmdType {
         SetSetlist, Play, Pause, Seek, GoToSong, StepSong, Jump, Loop, StopAtEnd, Pad, PadKey, Transpose, Fade,
-        StemGain, StemMute, BusGain, Route, ClearRoutes, FreeClick, Tempo, PlaySong
+        StemGain, StemMute, BusGain, Route, ClearRoutes, FreeClick, Tempo, PlaySong, SpokenCount, SetCountVoice
     };
     struct Command {
         CmdType type{};
         Setlist* setlist = nullptr;
+        CountVoice* voice = nullptr;
         int64_t frame = 0;
         int a = 0, b = 0, c = 0;
         float value = 0.0f;
@@ -231,6 +243,7 @@ private:
     const PitchSeg* appliedPitch_ = nullptr;  // medley: trecho cujo tom está aplicado
     float padGate_ = 1.0f;                    // medley: pad nos compassos vazios (1 = soando)
     void renderClick(int offset, int numFrames);
+    void renderCount(int offset, int numFrames);
     void applyDefaultRouting();
     // Arranjo: a música toca os itens de Song::order em sequência; no fim de cada item há um
     // pulo para o próximo (ou segue direto, se ele for a continuação no áudio).
@@ -309,6 +322,20 @@ private:
     int freeBeats_ = 4, freeBeatIdx_ = 0, freeLast_ = 0;
     int64_t freeAge_ = 1 << 30;
     void renderFreeClick(int n);
+    // contagem falada (só a thread de áudio)
+    CountVoice* voice_ = nullptr;
+    SpscQueue<CountVoice*, 16> retiredVoices_;
+    bool countOn_ = false;
+    float countGain_ = 1.0f;
+    struct VoicePlay {
+        const std::vector<float>* word = nullptr;
+        double pos = 0;
+        float fade = 1.0f, fadeStep = 0.0f;
+    };
+    VoicePlay voicePlay_[2];  // [0] a palavra atual, [1] a anterior saindo (5 ms)
+    void mixVoice(float* L, float* R, int n);
+    std::atomic<bool> countOnPub_{false};
+    std::atomic<int> countNumPub_{0};
     std::atomic<int> padKeyPub_{0};
     std::atomic<bool> xfadePub_{false};
     std::atomic<int> transposePub_{0};

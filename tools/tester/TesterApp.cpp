@@ -482,6 +482,7 @@ void TesterApp::openAudio() {
     }
     applyBusGains();
     for (int i = 0; i < palco::kPadParamCount; ++i) engine_->setPadParam(i, padVals_[i]);
+    applySpokenCount();
     pushSetlist();
     if (!ctxOk_) {
         audioStatus_ = "Não consegui iniciar o sistema de áudio.";
@@ -1077,6 +1078,7 @@ void TesterApp::saveSettings() {
     f << "outputs " << outputs_ << "\nsplit " << split_ << "\nbuffer " << bufferIdx_ << "\nexclusive " << exclusive_ << "\n";
     f << "padpreset " << padPreset_ << "\nquantize " << quantize_ << "\n";
     f << "freeclick " << freeBpm_ << " " << freeMeter_ << " " << (freeAccent_ ? 1 : 0) << "\n";
+    f << "contagem_falada " << (countOn_ ? 1 : 0) << " " << countDb_ << "\n";
     if (routesSaved_) {
         savedRoutesDual_ = dual();
         f << "routes_outputs " << outputs_ << "\nroutes_dual " << (dual() ? 1 : 0) << "\n";
@@ -1148,6 +1150,13 @@ void TesterApp::loadSettings() {
                 freeMeter_ = std::clamp(m, 0, 3);
                 freeAccent_ = a != 0;
             }
+        }
+        else if (key == "contagem_falada") {
+            int on = 0;
+            float db = 0;
+            ss >> on >> db;
+            countOn_ = on != 0;
+            countDb_ = std::isfinite(db) ? std::clamp(db, -12.0f, 6.0f) : 0.0f;
         }
         else if (key == "outputs") ss >> outputs_;
         else if (key == "split") ss >> split_;
@@ -2622,6 +2631,12 @@ void TesterApp::draw() {
         *p = 1;
     }
     pollLibrary();
+    if (!countBoot_) {  // 1º quadro: vozes da contagem que já estão na pasta (sem gravar nada)
+        countBoot_ = true;
+        if (countOn_) wantCountVoice();
+        else reloadCountVoice();
+    }
+    pollCountVoice();
     if (!captureSpec_.empty()) runCapture();
     if (engine_) {
         engine_->collectGarbage();
@@ -7151,6 +7166,61 @@ void TesterApp::applyFreeClick(bool on) {
     engine_->setFreeClick(on, freeBpm_, beats[std::clamp(freeMeter_, 0, 3)], freeMeter_ == 3, freeAccent_);
 }
 
+// ---------- Contagem falada ----------
+
+std::string TesterApp::countDir() const { return u8of(fs::u8path(platform::dataDir()) / "contagem"); }
+
+void TesterApp::reloadCountVoice() {
+    auto v = std::make_shared<palco::CountVoice>();
+    std::string err;
+    if (palco::loadCountVoice(countDir(), *v, err)) {
+        countVoice_ = v;
+        countErr_.clear();
+        std::ifstream f(fs::u8path(countDir()) / "voz.txt");
+        std::string n;
+        std::getline(f, n);
+        countVoiceName_ = n.empty() ? "gravações da pasta" : n;
+        if (engine_) engine_->setCountVoice(*v);
+    } else {
+        countVoice_.reset();
+        countErr_ = err;
+    }
+}
+
+void TesterApp::wantCountVoice() {
+    if (countVoice_ || (countGen_ && countGen_->state.load() == 1)) return;
+    reloadCountVoice();
+    std::error_code ec;
+    // Grava com a voz do computador só se a pasta não tiver o 1.wav (nunca por cima das gravações da pessoa).
+    if (countVoice_ || countTried_ || fs::exists(fs::u8path(countDir()) / "1.wav", ec)) return;
+    countTried_ = true;
+    auto g = std::make_shared<CountGen>();
+    countGen_ = g;
+    const std::string dir = countDir();
+    std::thread([g, dir] {
+        std::string name, err;
+        const bool ok = platform::synthesizeCountVoice(dir, name, err);
+        g->name = name;
+        g->err = err;
+        g->state.store(ok ? 2 : 3);
+    }).detach();
+}
+
+void TesterApp::pollCountVoice() {
+    if (!countGen_) return;
+    const int st = countGen_->state.load();
+    if (st == 1) return;
+    if (st == 2) reloadCountVoice();
+    else countErr_ = countGen_->err.empty() ? "a voz do computador não respondeu" : countGen_->err;
+    countGen_.reset();
+}
+
+void TesterApp::applySpokenCount() {
+    if (!engine_) return;
+    if (countVoice_) engine_->setCountVoice(*countVoice_);
+    engine_->setSpokenCount(countOn_, std::pow(10.0f, countDb_ / 20.0f));
+}
+
 // Caixa do CLICK: BPM (digitar, ±1, ±5, Tap), compasso, acento e "Usar BPM da música".
 void TesterApp::drawClickPopup() {
     const float S = ui();
@@ -7161,7 +7231,7 @@ void TesterApp::drawClickPopup() {
         ImGui::OpenPopup("clickpop");
     }
     const float w = 340 * S;
-    placePopup(ImVec2(clickAt_[0], clickAt_[1]), ImVec2(clickAt_[2], clickAt_[3]), ImVec2(w, 400 * S));
+    placePopup(ImVec2(clickAt_[0], clickAt_[1]), ImVec2(clickAt_[2], clickAt_[3]), ImVec2(w, 540 * S));
     ImGui::SetNextWindowSize(ImVec2(w, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * S);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * S, 12 * S));
@@ -7273,6 +7343,50 @@ void TesterApp::drawClickPopup() {
             if (button(lab, BtnSecondary, ImVec2(-1, 36 * S)) && s) {
                 setBpm(s->bpm);
                 freeMeter_ = s->beatsPerBar == 2 ? 0 : s->beatsPerBar == 3 ? 1 : s->beatsPerBar == 6 ? 3 : 2;
+            }
+            ImGui::EndDisabled();
+        }
+        // contagem falada: vale para as músicas (não para o click livre)
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        {
+            const ImVec2 a = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddLine(a, a + ImVec2(ImGui::GetContentRegionAvail().x, 0), col(kFieldLine), 1 * S);
+        }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "CONTAGEM FALADA");
+        ImGui::PopFont();
+        if (toggleSwitch("spoken", "Falar \"1, 2, 3, 4\"", &countOn_,
+                         "Antes da música (e nas seções \"Contagem\"), uma voz fala o número de cada tempo junto com o click. "
+                         "Sai pela saída e pelo fader do Click.")) {
+            if (countOn_) wantCountVoice();
+            applySpokenCount();
+            saveSettings();
+        }
+        const bool generating = countGen_ && countGen_->state.load() == 1;
+        if (countOn_ || generating) {
+            if (slider("spokenvol", &countDb_, -12, 6, "%+.0f dB", ImGui::GetContentRegionAvail().x, "Volume da voz em relação ao click")) {
+                applySpokenCount();
+                saveSettings();
+            }
+            ImGui::PushFont(F(uiFonts().label));
+            if (generating) ImGui::TextColored(kMuted, "Preparando a voz do computador...");
+            else if (countVoice_) ImGui::TextColored(kMuted, "Voz: %s", countVoiceName_.c_str());
+            else if (!countErr_.empty()) ImGui::TextColored(kAmber, "Sem voz: %s", countErr_.c_str());
+            ImGui::PopFont();
+            const float bw2 = (ImGui::GetContentRegionAvail().x - 6 * S) / 2;
+            if (button("Abrir pasta", BtnSecondary, ImVec2(bw2, 32 * S),
+                       "Para usar a sua voz: grave 1.wav, 2.wav, 3.wav, 4.wav... (uma palavra por arquivo), troque os desta pasta e clique em Recarregar")) {
+                std::error_code ec;
+                fs::create_directories(fs::u8path(countDir()), ec);
+                platform::openPath(countDir());
+            }
+            ImGui::SameLine(0, 6 * S);
+            ImGui::BeginDisabled(generating);
+            if (button("Recarregar", BtnSecondary, ImVec2(bw2, 32 * S), "Lê de novo as vozes da pasta")) {
+                countVoice_.reset();
+                countTried_ = false;
+                wantCountVoice();
             }
             ImGui::EndDisabled();
         }
@@ -10020,6 +10134,11 @@ void TesterApp::drawHelp() {
          "Palco reconhece click, guia, pad e instrumentos pelo nome dos arquivos, e o tom e o BPM pelo nome da pasta (por "
          "exemplo \"Minha Música [E] 72bpm\" ou \"Minha Música - E - 72bpm\") ou pelo próprio click. Escolha o que acontece "
          "depois de cada música: parar, seguir sozinho com contagem, ou misturar."},
+        {"Contagem falada",
+         "Segure o bloco CLICK (ou clique com o botão direito) e ligue \"Falar 1, 2, 3, 4\": antes da música, nas seções "
+         "\"Contagem\" e na contagem entre músicas, uma voz fala o número de cada tempo junto com o click, pela saída do Click. "
+         "Na primeira vez o Palco grava a voz com a voz do computador. Para usar a sua voz, clique em \"Abrir pasta\", troque "
+         "1.wav, 2.wav, 3.wav, 4.wav... pelas suas gravações (uma palavra por arquivo) e clique em Recarregar."},
         {"Seções",
          "Um VS novo vem como uma seção só. Clique em \"Gravar .palco na pasta\", abra o arquivo .palco no Bloco de Notas e "
          "acrescente linhas como \"section Refrão 9 8\" (nome, compasso inicial, número de compassos). Tire a música da "
@@ -11047,10 +11166,11 @@ void TesterApp::drawEditVs() {
                 medPush();
                 sg.restPad = !sg.restPad;
             }
-            ImGui::BeginDisabled();
-            toggle("cnt", "Contagem falada", false, nullptr);
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Ainda não há amostras de voz \"1, 2, 3, 4\" no Palco");
+            if (toggle("cnt", "Contagem falada", sg.restCount, "Uma voz fala \"1, 2, 3, 4\" nos compassos vazios")) {
+                medPush();
+                sg.restCount = !sg.restCount;
+                if (sg.restCount) wantCountVoice();
+            }
             float bx = std::max(rp.x + 300 * S, rp.x + W - 380 * S);
             auto smallBtn = [&](const char* id, const char* lab, const char* tip) {
                 const bool r = chipButton(id, ImVec2(bx, rp.y + 8 * S), ImVec2(textSize(uiFonts().label, lab).x + 18 * S, 24 * S), lab, false, kMuted, tip);
