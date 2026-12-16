@@ -1,24 +1,28 @@
-// Planos do Palco. Mensais aprovados pelo Matheus em 16/12/2026; os anuais da nuvem e dos
-// combos (marcados "a confirmar") ainda esperam o OK dele. Preços em centavos de real.
+// Planos do Palco, aprovados pelo Matheus em 16/12/2026.
+// Cobrado agora: "preço de fundador" (lançamento); quem assina mantém enquanto continuar assinando.
+// full*: preço cheio, mostrado riscado na página e usado depois que houver comunidade e conteúdo.
+// Preços em centavos de real.
 export interface Plan {
   id: string;
   name: string;
   pro: boolean;            // libera o Palco Pro no computador
   songs: number;           // músicas na nuvem (o próprio cliente envia)
   devices: number;         // aparelhos (celular/tablet) incluídos
-  monthlyCents: number;
-  yearlyCents: number;
+  monthlyCents: number;    // fundador
+  yearlyCents: number;     // fundador
+  fullMonthlyCents: number;
+  fullYearlyCents: number;
 }
 
 export const PLANS: Plan[] = [
-  { id: "pro", name: "Palco Pro", pro: true, songs: 0, devices: 0, monthlyCents: 2700, yearlyCents: 19700 },
-  { id: "nuvem20", name: "Nuvem 20 músicas", pro: false, songs: 20, devices: 1, monthlyCents: 1490, yearlyCents: 12900 },   // anual a confirmar
-  { id: "nuvem50", name: "Nuvem 50 músicas", pro: false, songs: 50, devices: 1, monthlyCents: 2490, yearlyCents: 19900 },   // anual a confirmar
-  { id: "nuvem100", name: "Nuvem 100 músicas", pro: false, songs: 100, devices: 2, monthlyCents: 3990, yearlyCents: 32900 }, // anual a confirmar
-  // Pro + nuvem: 30% de desconto na nuvem
-  { id: "pro_nuvem20", name: "Pro + Nuvem 20", pro: true, songs: 20, devices: 1, monthlyCents: 3790, yearlyCents: 27900 },  // anual a confirmar
-  { id: "pro_nuvem50", name: "Pro + Nuvem 50", pro: true, songs: 50, devices: 1, monthlyCents: 4490, yearlyCents: 32900 },  // anual a confirmar
-  { id: "pro_nuvem100", name: "Pro + Nuvem 100", pro: true, songs: 100, devices: 2, monthlyCents: 5490, yearlyCents: 41900 }, // anual a confirmar
+  { id: "pro", name: "Palco Pro", pro: true, songs: 0, devices: 0, monthlyCents: 1990, yearlyCents: 14700, fullMonthlyCents: 2700, fullYearlyCents: 19700 },
+  { id: "nuvem20", name: "Nuvem 20 músicas", pro: false, songs: 20, devices: 1, monthlyCents: 990, yearlyCents: 8900, fullMonthlyCents: 1490, fullYearlyCents: 12900 },
+  { id: "nuvem50", name: "Nuvem 50 músicas", pro: false, songs: 50, devices: 1, monthlyCents: 1490, yearlyCents: 11900, fullMonthlyCents: 2490, fullYearlyCents: 19900 },
+  { id: "nuvem100", name: "Nuvem 100 músicas", pro: false, songs: 100, devices: 2, monthlyCents: 2490, yearlyCents: 19900, fullMonthlyCents: 3990, fullYearlyCents: 32900 },
+  // Pro + nuvem (desconto na nuvem)
+  { id: "pro_nuvem20", name: "Pro + Nuvem 20", pro: true, songs: 20, devices: 1, monthlyCents: 2490, yearlyCents: 17900, fullMonthlyCents: 3790, fullYearlyCents: 27900 },
+  { id: "pro_nuvem50", name: "Pro + Nuvem 50", pro: true, songs: 50, devices: 1, monthlyCents: 2990, yearlyCents: 21900, fullMonthlyCents: 4490, fullYearlyCents: 32900 },
+  { id: "pro_nuvem100", name: "Pro + Nuvem 100", pro: true, songs: 100, devices: 2, monthlyCents: 3790, yearlyCents: 28900, fullMonthlyCents: 5490, fullYearlyCents: 41900 },
 ];
 
 export const EXTRA_DEVICE = { monthlyCents: 490, yearlyCents: 4900 };
