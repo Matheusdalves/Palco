@@ -3,7 +3,8 @@
 // envio dos VS pelo computador e download no celular/tablet, cobrança pelo Asaas (Pix/cartão).
 // Os VS ficam no R2: <usuário>/<música>/<caminho do arquivo>.
 import { AwsClient } from "aws4fetch";
-import { EXTRA_DEVICE, findPlan, GRACE_DAYS, MAX_DEVICES, MAX_FILES_PER_SONG, MAX_SONG_BYTES, PLANS, priceCents } from "./plans";
+import { DEVICES_PAGE } from "./site";
+import { EXTRA_DEVICE, findPlan, GRACE_DAYS, INCLUDED_DEVICES, MAX_DEVICES, MAX_FILES_PER_SONG, MAX_SONG_BYTES, PLANS, priceCents } from "./plans";
 
 export interface Env {
   DB: D1Database;
@@ -28,15 +29,18 @@ export interface Env {
 const DAY = 86400;
 const CODE_TTL = 10 * 60;
 const LINK_TTL = 6 * 3600;
-const LIVE_PLATFORMS = new Set(["ios", "android"]);
+// O site ("web") não ocupa vaga; computador, celular e tablet ocupam.
+const UNCOUNTED_PLATFORMS = new Set(["web"]);
 
 // ---------------------------------------------------------------- utilidades
 
 class HttpError extends Error {
-  constructor(public status: number, public code: string, message: string) {
+  constructor(public status: number, public code: string, message: string, public extra: Record<string, unknown> = {}) {
     super(message);
   }
 }
+
+const siteUrl = (env: Env, req: Request) => env.PUBLIC_URL ?? new URL(req.url).origin;
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -151,7 +155,8 @@ async function entitlement(env: Env, userId: string): Promise<Entitlement> {
     status: sub?.status ?? "sem_plano",
     paidUntil: sub?.paid_until ?? 0,
     songLimit: active && plan ? plan.songs : 0,
-    deviceLimit: active && plan ? Math.min(MAX_DEVICES, plan.devices + (sub?.extra_devices ?? 0)) : 0,
+    // sem plano ativo a conta ainda entra (para assinar), com o limite básico
+    deviceLimit: active && plan ? Math.min(MAX_DEVICES, plan.devices + (sub?.extra_devices ?? 0)) : INCLUDED_DEVICES,
     extraDevices: sub?.extra_devices ?? 0,
   };
 }
@@ -193,7 +198,7 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
   const deviceId = String(b.device_id ?? "").trim();
   const platform = String(b.platform ?? "").trim();
   if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) throw new HttpError(400, "aparelho_invalido", "Identificação do aparelho inválida.");
-  if (!["windows", "mac", "linux", "ios", "android"].includes(platform)) throw new HttpError(400, "plataforma_invalida", "Plataforma inválida.");
+  if (!["windows", "mac", "linux", "ios", "android", "web"].includes(platform)) throw new HttpError(400, "plataforma_invalida", "Plataforma inválida.");
 
   const row = await env.DB.prepare("SELECT code_hash, expires_at, attempts FROM codes WHERE email = ?").bind(email).first<{
     code_hash: string;
@@ -212,6 +217,23 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
     user = { id: crypto.randomUUID() };
     await env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)").bind(user.id, email, now()).run();
   }
+  // Limite de aparelhos: um aparelho novo além do limite não entra; o cliente remove um no site.
+  if (!UNCOUNTED_PLATFORMS.has(platform)) {
+    const known = await env.DB.prepare("SELECT 1 FROM devices WHERE user_id = ? AND id = ?").bind(user.id, deviceId).first();
+    if (!known) {
+      const ent = await entitlement(env, user.id);
+      const used = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND platform <> 'web'").bind(user.id).first<{ n: number }>();
+      if ((used?.n ?? 0) >= ent.deviceLimit) {
+        const url = `${siteUrl(env, req)}/dispositivos`;
+        throw new HttpError(
+          403,
+          "limite_aparelhos",
+          `Capacidade máxima de dispositivos excedida (${ent.deviceLimit}). Remova um dispositivo no site: ${url}`,
+          { url, device_limit: ent.deviceLimit },
+        );
+      }
+    }
+  }
   const name = String(b.device_name ?? platform).slice(0, 80);
   await env.DB.prepare(
     "INSERT INTO devices (user_id, id, name, platform, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen",
@@ -225,14 +247,14 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
   return json({ token, account: await accountInfo(env, user.id, deviceId) });
 }
 
-// Aparelhos do Palco Live (celular/tablet) liberados: os mais antigos, até o limite do plano.
+// Aparelhos liberados: os mais antigos, até o limite do plano (se o plano diminuir, os mais novos ficam bloqueados).
 async function liveDevices(env: Env, userId: string, limit: number) {
   const { results } = await env.DB.prepare("SELECT id, name, platform, created_at, last_seen FROM devices WHERE user_id = ? ORDER BY created_at, rowid")
     .bind(userId)
     .all<{ id: string; name: string; platform: string; created_at: number; last_seen: number }>();
   let used = 0;
   return results.map((d) => {
-    const live = LIVE_PLATFORMS.has(d.platform);
+    const live = !UNCOUNTED_PLATFORMS.has(d.platform);
     const allowed = !live || used < limit;
     if (live && allowed) used++;
     return { ...d, counts: live, allowed };
@@ -260,7 +282,8 @@ async function accountInfo(env: Env, userId: string, deviceId: string) {
     device_limit: ent.deviceLimit,
     devices,
     // este aparelho pode usar o Palco Live?
-    this_device_allowed: !!me && (!me.counts || (ent.active && me.allowed)),
+    this_device_allowed: !!me && me.allowed,
+    devices_page: "/dispositivos",
   };
 }
 
@@ -432,7 +455,9 @@ async function downloadSong(req: Request, env: Env, s: Session, songId: string):
   const info = await accountInfo(env, s.userId, s.deviceId);
   if (!info.active) throw new HttpError(402, "sem_plano", "Seu plano da nuvem não está ativo.");
   if (!info.this_device_allowed)
-    throw new HttpError(403, "aparelho_bloqueado", `Seu plano libera ${info.device_limit} aparelho(s). Remova um aparelho ou adicione outro ao plano.`);
+    throw new HttpError(403, "limite_aparelhos", `Capacidade máxima de dispositivos excedida (${info.device_limit}). Remova um dispositivo no site: ${siteUrl(env, req)}/dispositivos`, {
+      url: `${siteUrl(env, req)}/dispositivos`,
+    });
   const song = await env.DB.prepare("SELECT status FROM songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first<{ status: string }>();
   if (!song) throw new HttpError(404, "nao_encontrada", "Música não encontrada.");
   if (song.status !== "pronta") throw new HttpError(409, "enviando", "Esta música ainda está sendo enviada.");
@@ -554,6 +579,8 @@ async function route(req: Request, env: Env): Promise<Response> {
       },
     });
 
+  if ((p === "/dispositivos" || p === "") && m === "GET")
+    return new Response(DEVICES_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
   if (p === "/v1/plans" && m === "GET") return json({ plans: PLANS, extra_device: EXTRA_DEVICE, max_devices: MAX_DEVICES });
   if (p === "/v1/auth/code" && m === "POST") return authCode(req, env);
   if (p === "/v1/auth/verify" && m === "POST") return authVerify(req, env);
@@ -584,7 +611,7 @@ export default {
     try {
       return await route(req, env);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);
+      if (e instanceof HttpError) return json({ error: e.code, message: e.message, ...e.extra }, e.status);
       console.error(e);
       return json({ error: "interno", message: "Erro no servidor." }, 500);
     }

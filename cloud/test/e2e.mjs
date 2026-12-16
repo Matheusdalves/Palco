@@ -67,7 +67,7 @@ const hook = await fetch(BASE + "/v1/webhooks/asaas", {
 });
 check(hook.status === 200, "webhook de pagamento aceito");
 const me = await call("GET", "/v1/me", { token: T });
-check(me.data.active && me.data.song_limit === 20 && me.data.device_limit === 1, "plano ativo: 20 músicas, 1 aparelho");
+check(me.data.active && me.data.song_limit === 20 && me.data.device_limit === 3, "plano ativo: 20 músicas, 3 aparelhos");
 
 const evil = await call("POST", "/v1/songs", { token: T, body: { title: "x", files: [{ path: "../x", size: 1, sha256: sha("x") }] } });
 check(evil.status === 400, "caminho com .. é recusado");
@@ -97,12 +97,19 @@ for (const f of dl.data.files) {
   check(sha(b) === f.sha256, `download confere: ${f.path}`);
 }
 const tab2 = await login(email, "celular-00000002", "ios");
-check(tab2.data.account.this_device_allowed === false, "2º aparelho passa do limite do plano");
-const dl2 = await call("GET", `/v1/songs/${created.data.id}/download`, { token: tab2.data.token });
-check(dl2.status === 403, "2º aparelho não baixa");
-await call("DELETE", "/v1/devices/tablet-00000001", { token: T });
-const me2 = await call("GET", "/v1/me", { token: tab2.data.token });
-check(me2.data.this_device_allowed === true, "removendo o 1º, o 2º aparelho é liberado");
+check(tab2.status === 200 && tab2.data.account.this_device_allowed, "3º aparelho (plano inclui 3) entra");
+const web = await login(email, "web-00000000-site", "web");
+check(web.status === 200, "o site não ocupa vaga");
+const tab3 = await login(email, "tablet-00000003", "android");
+check(tab3.status === 403 && tab3.data.error === "limite_aparelhos" && /\/dispositivos$/.test(tab3.data.url), "4º aparelho: capacidade máxima excedida, com o link da página");
+const page = await fetch(BASE + "/dispositivos");
+check(page.ok && (await page.text()).includes("Meus dispositivos"), "página Meus dispositivos no ar");
+await call("DELETE", "/v1/devices/tablet-00000001", { token: web.data.token });
+const tab3b = await login(email, "tablet-00000003", "android");
+check(tab3b.status === 200, "removendo um no site, o novo aparelho entra");
+const dl3 = await call("GET", `/v1/songs/${created.data.id}/download`, { token: tab3b.data.token });
+check(dl3.status === 200, "e baixa as músicas");
+check((await call("GET", "/v1/me", { token: tab1.data.token })).status === 401, "o aparelho removido perde a sessão");
 
 const tampered = new URL(dl.data.files[0].url);
 tampered.searchParams.set("e", String(Number(tampered.searchParams.get("e")) + 1));
