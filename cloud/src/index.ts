@@ -252,6 +252,7 @@ async function accountInfo(env: Env, userId: string, deviceId: string) {
     plan: ent.plan ? { id: ent.plan.id, name: ent.plan.name, period: ent.period } : null,
     status: ent.status,
     active: ent.active,
+    pro: ent.active && !!ent.plan?.pro,   // Palco Pro liberado no computador
     paid_until: ent.paidUntil,
     song_limit: ent.songLimit,
     songs_used: songs?.n ?? 0,
@@ -346,7 +347,7 @@ async function listSongs(env: Env, s: Session): Promise<Response> {
 async function createSong(req: Request, env: Env, s: Session): Promise<Response> {
   const b = await body<{ title: string; artist?: string; key?: string; bpm?: number; files: FileIn[]; replace_id?: string }>(req);
   const ent = await entitlement(env, s.userId);
-  if (!ent.active) throw new HttpError(402, "sem_plano", "Assine um plano da nuvem para enviar músicas.");
+  if (!ent.active || ent.songLimit === 0) throw new HttpError(402, "sem_plano", "Assine um plano da nuvem para enviar músicas.");
   const title = String(b.title ?? "").trim().slice(0, 200);
   if (!title) throw new HttpError(400, "titulo", "Falta o nome da música.");
   if (!Array.isArray(b.files) || b.files.length === 0 || b.files.length > MAX_FILES_PER_SONG)

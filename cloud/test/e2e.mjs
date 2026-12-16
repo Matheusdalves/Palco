@@ -30,7 +30,7 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 const email = `teste+${Date.now()}@exemplo.com`;
 
 const plans = await call("GET", "/v1/plans");
-check(plans.data.plans.length === 3, "três planos");
+check(plans.data.plans.length === 7, "sete planos");
 
 const bad = await call("POST", "/v1/auth/verify", { body: { email, code: "000000", device_id: "pc-00000001", platform: "windows" } });
 check(bad.status === 400, "código sem pedido é recusado");
