@@ -12,6 +12,7 @@ export interface Env {
   ENVIRONMENT?: string;            // "dev" devolve o código de login na resposta (sem e-mail)
   APP_SECRET: string;              // assina os links de envio/download no modo sem credenciais do R2
   PUBLIC_URL?: string;             // ex.: https://nuvem.palco.app
+  DEVICES_URL?: string;            // página "Meus dispositivos" do site (ex.: https://palco.app/conta.html#dispositivos)
   // R2 pela API S3 (links diretos, sem passar pelo servidor)
   R2_ACCOUNT_ID?: string;
   R2_BUCKET?: string;
@@ -41,6 +42,8 @@ class HttpError extends Error {
 }
 
 const siteUrl = (env: Env, req: Request) => env.PUBLIC_URL ?? new URL(req.url).origin;
+// Para onde o aviso de "capacidade máxima de dispositivos" manda o cliente.
+const devicesUrl = (env: Env, req: Request) => env.DEVICES_URL ?? `${siteUrl(env, req)}/dispositivos`;
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -224,7 +227,7 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
       const ent = await entitlement(env, user.id);
       const used = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND platform <> 'web'").bind(user.id).first<{ n: number }>();
       if ((used?.n ?? 0) >= ent.deviceLimit) {
-        const url = `${siteUrl(env, req)}/dispositivos`;
+        const url = devicesUrl(env, req);
         throw new HttpError(
           403,
           "limite_aparelhos",
@@ -455,8 +458,8 @@ async function downloadSong(req: Request, env: Env, s: Session, songId: string):
   const info = await accountInfo(env, s.userId, s.deviceId);
   if (!info.active) throw new HttpError(402, "sem_plano", "Seu plano da nuvem não está ativo.");
   if (!info.this_device_allowed)
-    throw new HttpError(403, "limite_aparelhos", `Capacidade máxima de dispositivos excedida (${info.device_limit}). Remova um dispositivo no site: ${siteUrl(env, req)}/dispositivos`, {
-      url: `${siteUrl(env, req)}/dispositivos`,
+    throw new HttpError(403, "limite_aparelhos", `Capacidade máxima de dispositivos excedida (${info.device_limit}). Remova um dispositivo no site: ${devicesUrl(env, req)}`, {
+      url: devicesUrl(env, req),
     });
   const song = await env.DB.prepare("SELECT status FROM songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first<{ status: string }>();
   if (!song) throw new HttpError(404, "nao_encontrada", "Música não encontrada.");

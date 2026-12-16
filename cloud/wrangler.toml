@@ -6,6 +6,7 @@ compatibility_date = "2026-12-01"
 
 [vars]
 ENVIRONMENT = "dev"
+# DEVICES_URL = "https://<site do Palco>/conta.html#dispositivos"   # página Meus dispositivos do site
 
 [[d1_databases]]
 binding = "DB"
