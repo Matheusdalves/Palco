@@ -4,7 +4,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
 project(palco_engine LANGUAGES C CXX)
 
 # Versão do Palco (instalador do Windows, Info.plist do Mac). Ex.: -DPALCO_VERSION=38.0.1
-set(PALCO_VERSION "38.0.0" CACHE STRING "Versão do Palco (X.Y.Z)")
+set(PALCO_VERSION "38.1.0" CACHE STRING "Versão do Palco (X.Y.Z)")
 # Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
 option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
 # Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
@@ -48,8 +48,11 @@ if(MSVC)
   target_compile_options(palco_core PRIVATE /bigobj)
 endif()
 
-add_library(palco_io STATIC src/AbletonSet.cpp src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp src/Speech.cpp)
+add_library(palco_io STATIC src/AbletonSet.cpp src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp src/Speech.cpp src/AsioHost.cpp)
 target_link_libraries(palco_io PUBLIC palco_core miniaudio)
+if(WIN32)
+  target_link_libraries(palco_io PUBLIC ole32 advapi32)  # ASIO (COM + registro)
+endif()
 
 # Reconhecimento de voz offline (whisper.cpp) para entender as falas da guia.
 option(PALCO_SPEECH "Entender as falas da guia com whisper.cpp" ON)
