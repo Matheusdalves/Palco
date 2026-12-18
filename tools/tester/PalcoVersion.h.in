@@ -1,3 +1,4 @@
 // Gerado pelo CMake (PalcoVersion.h.in): a versão do programa, vinda do CMakeLists.txt.
 #pragma once
 #define PALCO_VERSION_STR "@PALCO_VERSION@"
+#define PALCO_VERSION_RC @PALCO_VERSION_RC@

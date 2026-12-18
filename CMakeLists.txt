@@ -12,6 +12,12 @@ if(PALCO_VERSION_CI)
 else()
   set(PALCO_VERSION "${PALCO_VERSION_ARQUIVO}")
 endif()
+string(REGEX MATCHALL "[0-9]+" _pv "${PALCO_VERSION}")
+list(APPEND _pv 0 0 0)
+list(GET _pv 0 _pv0)
+list(GET _pv 1 _pv1)
+list(GET _pv 2 _pv2)
+set(PALCO_VERSION_RC "${_pv0},${_pv1},${_pv2},0")  # para o recurso de versão do .exe
 # A versão entra no programa por um cabeçalho gerado (não por -D com aspas, que o MSVC pode perder).
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/tools/tester/PalcoVersion.h.in ${CMAKE_BINARY_DIR}/generated/PalcoVersion.h @ONLY)
 # Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
