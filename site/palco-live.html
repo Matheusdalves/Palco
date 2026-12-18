@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Palco Live e Nuvem</title>
+<link rel="icon" href="img/orb-64.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/palco.css">
+</head>
+<body>
+<header class="top"><div class="w"><div class="bar" style="position:relative">
+  <a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a>
+  <nav class="nav" aria-label="Principal"><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html" aria-current="page">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html">Baixar</a></nav>
+  <a class="enter" href="conta.html">Entrar</a>
+  <details class="mm"><summary aria-label="Abrir menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary><nav class="drop" aria-label="Menu"><a href="index.html">Início</a><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html">Baixar</a><a href="conta.html">Entrar</a></nav></details>
+  <div class="prog" aria-hidden="true"><i id="prog"></i></div>
+</div></div></header>
+<main>
+<section class="hero"><div class="w">
+  <div class="hd" style="max-width:900px"><span class="st wip"><i></i>Em ensaio</span><h1>Palco Live e Nuvem</h1><p class="lead">O Palco no iPhone, no iPad e no Android, com as suas músicas guardadas na sua Nuvem. Ainda estamos construindo. Aqui você acompanha o que já está pronto.</p></div>
+</div></section>
+
+<section class="sec" style="padding-top:0"><div class="w">
+  <div class="two">
+    <div class="panel box"><span class="chip verso">Palco Live</span><h3>O Palco no celular e no tablet</h3><p>App grátis na App Store e no Google Play. Usa o mesmo motor de áudio do Palco Pro, com a tela feita para o toque.</p></div>
+    <div class="panel box" id="nuvem"><span class="chip pr">Nuvem</span><h3>As suas músicas em todo lugar</h3><p>Você sobe os seus próprios VS e multitracks pelo Palco Pro no computador e baixa a setlist no celular ou no iPad. Planos de 20, 50 e 100 músicas, com 3 aparelhos por conta.</p></div>
+  </div>
+</div></section>
+
+<section class="sec"><div class="w">
+  <div class="hd"><span class="chip refrao">Andamento</span><h2>Onde estamos</h2><p class="lead">Cada bloco é uma parte do trabalho, como as seções de uma música.</p></div>
+  <div class="track">
+    <div class="done"><small>Pronto</small><b>Motor de áudio no celular</b><span>iPhone, iPad e Android, com o código base escrito.</span></div>
+    <div class="done"><small>Pronto · em testes</small><b>Servidor da Nuvem</b><span>Entrada por código no e-mail, planos, aparelhos, envio e download.</span></div>
+    <div class="wip"><small>Em construção</small><b>Enviar e baixar</b><span>Subir o VS pelo computador e baixar no celular.</span></div>
+    <div class="wip"><small>Em construção</small><b>Tela para toque</b><span>No celular e no tablet.</span></div>
+    <div class="next"><small>Depois</small><b>Nas lojas</b><span>App Store e Google Play.</span></div>
+  </div>
+</div></section>
+
+<section class="sec" style="padding-top:0"><div class="w"><div class="panel cta"><div><h2>Nuvem a partir de <span class="num">R$ 9,90</span> por mês.</h2><p class="mute" style="margin-top:10px">Mais barato junto com o Palco Pro.</p></div><a class="play plain" href="precos.html#nuvem">Ver preços</a></div></div></section>
+
+</main>
+<footer><div class="w ft">
+  <div><a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a><p>Playback ao vivo para quem toca na igreja, na banda e no palco.</p><div class="wv" aria-hidden="true"></div></div>
+  <div><h4>Apps</h4><ul><li><a href="palco-pro.html">Palco Pro</a></li><li><a href="palco-live.html">Palco Live</a></li><li><a href="palco-live.html#nuvem">Nuvem</a></li></ul></div>
+  <div><h4>Ajuda</h4><ul><li><a href="baixar.html">Baixar</a></li><li><a href="palco-pro.html#perguntas">Perguntas</a></li><li><a href="precos.html">Preços</a></li></ul></div>
+  <div><h4>Conta</h4><ul><li><a href="conta.html">Entrar</a></li><li><a href="conta.html#dispositivos">Meus dispositivos</a></li></ul></div>
+</div></footer>
+
+<script>
+(()=>{const p=document.getElementById('prog');const u=()=>{const h=document.documentElement;const m=h.scrollHeight-innerHeight;p.style.width=(m>0?h.scrollTop/m*100:0)+'%'};addEventListener('scroll',u,{passive:true});u();
+document.addEventListener('click',e=>{document.querySelectorAll('details.mm[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')})});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('details.mm[open]').forEach(d=>d.removeAttribute('open'))});
+const dz=document.getElementById('zoom');if(dz){const zi=document.getElementById('zi');
+document.querySelectorAll('.shot').forEach(el=>{el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label','Ampliar imagem');const o=()=>{const im=el.querySelector('img');zi.src=im.dataset.full||im.currentSrc;zi.alt=im.alt;dz.showModal();const pn=dz.querySelector('.pan');pn.scrollLeft=0;pn.scrollTop=0};el.addEventListener('click',o);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();o()}})});
+document.getElementById('zc').addEventListener('click',()=>dz.close());dz.addEventListener('click',e=>{if(e.target===dz)dz.close()})}})();
+</script>
+
+</body>
+</html>
