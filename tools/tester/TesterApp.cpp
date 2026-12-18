@@ -4326,6 +4326,43 @@ void TesterApp::drawTimeline(Entry& e) {
                     setSections(e, secs);
                 }
             }
+            // Deslocar o começo: todas as seções (caixinha marcada) ou só esta, em 1, 2... compassos.
+            if (!playing && s.sections.size() > 1) {
+                auto shift = [&](int d) {
+                    auto secs = s.sections;
+                    if (secAllShift_) {
+                        const int end = secs.back().startBar + secs.back().lengthBars;
+                        for (size_t k = 1; k < secs.size(); ++k) secs[k].startBar += d;
+                        for (size_t k = 0; k + 1 < secs.size(); ++k) secs[k].lengthBars = secs[k + 1].startBar - secs[k].startBar;
+                        secs.back().lengthBars = end - secs.back().startBar;
+                    } else {
+                        if (i == 0) return;
+                        const int end = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars;
+                        secs[size_t(i)].startBar += d;
+                        secs[size_t(i)].lengthBars = end - secs[size_t(i)].startBar;
+                        secs[size_t(i - 1)].lengthBars = secs[size_t(i)].startBar - secs[size_t(i - 1)].startBar;
+                    }
+                    for (const auto& x : secs)
+                        if (x.lengthBars < 1 || x.startBar < 1) return;  // não cabe: não mexe
+                    setSections(e, secs);
+                };
+                ImGui::Separator();
+                ImGui::Checkbox("Todas as seções", &secAllShift_);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(secAllShift_ ? "Deslocar o começo de todas" : "Deslocar o começo desta");
+                ImGui::SameLine(0, 8 * S);
+                if (button("-##sh", BtnSecondary, ImVec2(30 * S, 0)) && secShiftBars_ > 1) --secShiftBars_;
+                ImGui::SameLine(0, 4 * S);
+                ImGui::Text("%d", secShiftBars_);
+                ImGui::SameLine(0, 4 * S);
+                if (button("+##sh", BtnSecondary, ImVec2(30 * S, 0)) && secShiftBars_ < 8) ++secShiftBars_;
+                ImGui::SameLine(0, 4 * S);
+                ImGui::TextUnformatted(secShiftBars_ == 1 ? "compasso" : "compassos");
+                if (button("Começar depois", BtnPrimary, ImVec2(150 * S, 0), "Empurra o começo para a frente")) shift(+secShiftBars_);
+                ImGui::SameLine(0, 6 * S);
+                if (button("Começar antes", BtnSecondary, ImVec2(150 * S, 0), "Puxa o começo para trás")) shift(-secShiftBars_);
+                if (secAllShift_) ImGui::TextColored(kMuted, "A primeira seção fica onde está.");
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Renomear...")) {
                 std::snprintf(secName_, sizeof secName_, "%s", sec.name.c_str());
