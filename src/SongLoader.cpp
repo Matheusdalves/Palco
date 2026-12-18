@@ -10,6 +10,7 @@
 #include "palco/Speech.h"
 
 #include <algorithm>
+#include <set>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -230,6 +231,21 @@ std::unique_ptr<Song> loadSongFile(const std::string& path, double sampleRate, s
     while (std::getline(in, line)) {
         ++lineNo;
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        // "#@revisar_andamento 146.3" / "#@revisar_secoes 3 5": conferir ao abrir (versões
+        // antigas leem como comentário).
+        if (line.rfind("#@revisar_andamento ", 0) == 0) {
+            std::istringstream rs(line.substr(20));
+            double v = 0;
+            if (rs >> v && v >= 20 && v <= 400) song->tempoReviewBpm = v;
+            continue;
+        }
+        if (line.rfind("#@revisar_secoes", 0) == 0) {
+            std::istringstream rs(line.substr(16));
+            int n = 0;
+            while (rs >> n)
+                if (n >= 1) song->reviewSections.push_back(n - 1);
+            continue;
+        }
         stripComment(line);
         std::istringstream ss(line);
         std::string key;
@@ -395,9 +411,45 @@ void setSpeechModel(const std::string& modelPath) {
 // Seções automáticas: 1) marcadores gravados nos WAV (com nome, quando têm);
 // 2) falas da guia ("Refrão", "Ponte"...), que avisam a seção seguinte;
 // 3) nenhuma: a música inteira vira uma seção só.
+// Posição em compassos (0 = começo do compasso 1) de um frame do motor, com mapa de andamento.
+static double barPosition(const Song& song, int64_t f) {
+    if (song.tempoMap.empty()) return double(f - song.gridOffset) / song.framesPerBar();
+    const int bar = song.barAt(f);
+    const int64_t a = song.barToFrame(bar), b = song.barToFrame(bar + 1);
+    return double(bar - 1) + (b > a ? double(f - a) / double(b - a) : 0.0);
+}
+
+// Volume (dB) de cada stem da banda (sem click, guia e pad) em cada compasso, lendo 1 a cada 16 quadros.
+static std::vector<std::vector<float>> bandEnergyPerBar(const Song& song, int totalBars) {
+    std::vector<std::vector<float>> out;
+    for (const auto& st : song.stems) {
+        if (!st.audio || !st.pieces.empty() || st.bus == BusClick || st.bus == BusGuide || st.bus == BusPad) continue;
+        const StemAudio& a = *st.audio;
+        const int ch = std::min(a.channels, 2);
+        std::vector<float> e(size_t(totalBars), -100.0f);
+        for (int b = 1; b <= totalBars; ++b) {
+            if ((b & 15) == 0 && importCancelled()) return {};
+            const int64_t f0 = int64_t(double(song.barToFrame(b)) * st.rate), f1 = int64_t(double(song.barToFrame(b + 1)) * st.rate);
+            double sum = 0;
+            int64_t n = 0;
+            for (int64_t f = std::max<int64_t>(0, f0); f < std::min(f1, a.frames); f += 16)
+                for (int c = 0; c < ch; ++c) {
+                    const double v = a.sample(f, c);
+                    sum += v * v;
+                    ++n;
+                }
+            if (n > 0) e[size_t(b - 1)] = float(10.0 * std::log10(sum / double(n) + 1e-10));
+        }
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
 static void detectSections(Song& song, int totalBars, ImportReport& report,
                            const std::vector<std::pair<int, std::string>>& preset = {}) {
     std::vector<std::pair<int, std::string>> starts = preset;  // compasso, nome
+    std::map<int, double> cueStart;  // compasso da seção (pela guia) -> onde o aviso começa (em compassos)
+    std::set<int> unsureBars;        // seções (compasso inicial) para conferir
     // Marcadores úteis: os que têm nome de seção ou um rótulo próprio. Programas
     // como o Logic gravam um marcador "Tempo: 76.0" no início de todo arquivo:
     // esses não contam.
@@ -446,7 +498,7 @@ static void detectSections(Song& song, int totalBars, ImportReport& report,
                 c.start = int64_t(double(c.start) / guide->rate);
                 c.end = int64_t(double(c.end) / guide->rate);
             }
-            const auto groups = groupGuideCues(cues, song.gridOffset, song.framesPerBar(), totalBars);
+            const auto groups = groupGuideCues(cues, [&](int64_t f) { return barPosition(song, f); }, song.framesPerBar(), totalBars);
             // Com o modelo de voz: só os avisos que dizem um nome de seção viram seção.
             std::vector<std::string> said;
             if (!groups.empty()) {
@@ -470,6 +522,7 @@ static void detectSections(Song& song, int totalBars, ImportReport& report,
                 for (size_t k = g.firstCue; k < g.endCue && k < said.size() && name.empty(); ++k) name = sectionNameFromText(said[k]);
                 if (!name.empty()) ++named;
                 starts.push_back({g.bar, name});
+                cueStart[g.bar] = g.startPos;
             }
             if (named > 0) {
                 // A guia às vezes fala o aviso em duas partes ("Pré..." e, 2 compassos
@@ -486,6 +539,42 @@ static void detectSections(Song& song, int totalBars, ImportReport& report,
                 report.sectionSource = "falas da guia, reconhecidas por voz (" + guide->name + ")";
             } else if (!starts.empty()) {
                 report.sectionSource = "falas da guia (" + guide->name + ")";
+            }
+            // A fala é só uma pista: a guia costuma avisar antes (ex.: 2 compassos). A seção vai
+            // para onde a banda muda, com a mesma distância para todas (a mais votada); as que
+            // apontaram outra distância ficam para conferir.
+            std::vector<size_t> idx;
+            std::vector<int> cueBars;
+            for (size_t k = 0; k < starts.size(); ++k)
+                if (auto it = cueStart.find(starts[k].first); it != cueStart.end()) {
+                    idx.push_back(k);
+                    cueBars.push_back(int(std::floor(it->second + 0.45)) + 1);
+                }
+            if (cueBars.size() >= 2) {
+                const auto energy = bandEnergyPerBar(song, totalBars);
+                const GuideLead gl = guideLeadFromEnergy(energy, cueBars);
+                if (gl.lead >= 0) {
+                    int prev = 1;
+                    for (size_t k = 0; k < idx.size(); ++k) {
+                        int bar = gl.bars[k];
+                        const bool fits = bar > prev && bar <= totalBars && (idx[k] + 1 >= starts.size() || k + 1 >= idx.size() || bar < gl.bars[k + 1]);
+                        if (!fits) bar = starts[idx[k]].first;  // não cabe: fica no aviso
+                        if (bar <= prev) continue;
+                        starts[idx[k]].first = bar;
+                        if (gl.unsure[k] || !fits) unsureBars.insert(bar);
+                        prev = bar;
+                    }
+                    // seções que ficaram fora de ordem saem
+                    std::vector<std::pair<int, std::string>> ok;
+                    for (const auto& s : starts)
+                        if (ok.empty() || s.first > ok.back().first) ok.push_back(s);
+                    starts = ok;
+                    if (gl.lead > 0)
+                        report.warnings.push_back("a guia fala " + std::to_string(gl.lead) + " compasso(s) antes de cada seção: as seções começam onde a banda muda");
+                } else if (!energy.empty()) {
+                    for (const auto& s : starts)
+                        if (cueStart.count(s.first)) unsureBars.insert(s.first);
+                }
             }
         }
     }
@@ -543,6 +632,11 @@ static void detectSections(Song& song, int totalBars, ImportReport& report,
         if (name.empty()) name = "Parte " + std::to_string(++unnamed);
         song.sections.push_back({name, starts[i].first, end - starts[i].first});
     }
+    song.reviewSections.clear();
+    for (int i = 0; i < int(song.sections.size()); ++i)
+        if (unsureBars.count(song.sections[size_t(i)].startBar)) song.reviewSections.push_back(i);
+    if (!song.reviewSections.empty())
+        report.warnings.push_back(std::to_string(song.reviewSections.size()) + " seção(ões) para conferir: o Palco mostra ao abrir a música");
     // Voltas seguidas com o mesmo nome ("Ponte", "Ponte"...) ficam separadas e sem
     // número: o número só aparece quando a própria guia fala ("Bridge 1", "Bridge 2").
     if (report.sectionSource.rfind("falas da guia (", 0) == 0)
@@ -647,11 +741,11 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
     }
     if (clickStem) {
         song->generateClick = false;
-        // Analisa até 90 s do click, na taxa do arquivo.
-        const StemAudio& ca = *clickStem->audio;
-        const std::vector<float> head = readFrames(ca, int64_t(ca.sampleRate * 90));
-        ClickAnalysis a = analyzeClick(head.data(), int64_t(head.size()) / ca.channels, ca.channels, ca.sampleRate);
+        // Analisa o click inteiro (lido direto do arquivo), na taxa do arquivo.
+        ClickAnalysis a = analyzeClick(*clickStem->audio);
         a.firstBeat = int64_t(std::llround(double(a.firstBeat) / clickStem->rate));
+        for (auto& f : a.barStarts)
+            if (f >= 0) f = int64_t(std::llround(double(f) / clickStem->rate));
         if (a.bpm > 0) {
             if (song->bpm <= 0) {
                 song->bpm = a.bpm;
@@ -664,6 +758,34 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
             song->beatsPerBar = a.beatsPerBar;
             // Silêncio antes do primeiro tempo 1, até um compasso.
             song->gridOffset = int64_t(std::fmod(double(a.firstBeat), song->framesPerBar()));
+            // Click que muda de andamento (contagem mais rápida, ritardando, música ao vivo):
+            // mapa de andamento medido nos próprios clicks. Ao abrir, o Palco pergunta se segue
+            // o click ou usa tempo fixo.
+            const auto segs = tempoFromBarStarts(a.barStarts, song->beatsPerBar, song->sampleRate);
+            bool varies = false;
+            for (const auto& sg : segs) varies |= std::fabs(sg.second - a.bpm) > std::max(0.5, a.bpm * 0.004);
+            if (varies && segs.size() > 1) {
+                const int shift = int(std::llround(double(a.firstBeat - song->gridOffset) / song->framesPerBar()));
+                // andamento fixo sugerido: o do trecho mais longo
+                double steady = a.bpm;
+                int longest = 0;
+                for (size_t i = 0; i < segs.size(); ++i) {
+                    const int len = (i + 1 < segs.size() ? segs[i + 1].first : int(a.barStarts.size())) - segs[i].first;
+                    if (len > longest) {
+                        longest = len;
+                        steady = std::round(segs[i].second * 100.0) / 100.0;
+                    }
+                }
+                song->barTempos.clear();
+                for (const auto& sg : segs) song->barTempos.push_back({sg.first + shift, sg.second});
+                song->rebuildBarTempoMap();
+                song->tempoReviewBpm = steady;
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "o click muda de andamento (%.1f a %.1f BPM): a grade segue o click; ao abrir dá para trocar para tempo fixo",
+                              std::min_element(segs.begin(), segs.end(), [](auto& x, auto& y) { return x.second < y.second; })->second,
+                              std::max_element(segs.begin(), segs.end(), [](auto& x, auto& y) { return x.second < y.second; })->second);
+                report.warnings.push_back(buf);
+            }
         } else {
             report.warnings.push_back("não consegui analisar o click");
         }
@@ -683,6 +805,9 @@ static std::unique_ptr<Song> importFolderImpl(const std::string& folder, double 
         std::string alsError;
         if (readAbletonSet(utf8(alsPath), als, alsError)) {
             const double oldBpm = song->bpm;
+            song->barTempos.clear();  // o projeto do Ableton vale mais que o mapa medido no click
+            song->tempoMap.clear();
+            song->tempoReviewBpm = 0;
             song->bpm = als.initialBpm();
             song->beatsPerBar = als.beatsPerBar;
             report.bpmSource = "projeto do Ableton (" + utf8(alsPath.filename()) + ")";
@@ -772,7 +897,14 @@ bool writeSongFile(const Song& song, const ImportReport& report, const std::stri
         out << "# Andamento que muda (o click do VS acompanha): compasso e BPM a partir dele\n";
         for (const auto& bt : song.barTempos) out << "tempo_bar " << bt.first << " " << bt.second << "\n";
     }
+    if (song.tempoReviewBpm > 0)
+        out << "#@revisar_andamento " << song.tempoReviewBpm << "\n";
     if (!song.generateClick) out << "click off       # o VS já tem click\n";
+    if (!song.reviewSections.empty()) {
+        out << "#@revisar_secoes";
+        for (int i : song.reviewSections) out << " " << i + 1;
+        out << "\n";
+    }
     out << "\n# Seções: nome, compasso inicial, número de compassos. Exemplo:\n"
            "#   section Intro 1 4\n#   section Verso 5 8\n";
     for (const auto& s : song.sections) out << "section " << quoteIfNeeded(s.name) << " " << s.startBar << " " << s.lengthBars << "\n";

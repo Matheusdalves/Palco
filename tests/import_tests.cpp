@@ -863,6 +863,110 @@ static void test_asio_sample_conversion() {
     CHECK(!supported() && listDrivers().empty());
 #endif
 }
+// Click sem acento (todos iguais, volume variando um pouco), contagem de 2 compassos mais
+// rápida (152) e o resto a 146; guia que fala o nome 2 compassos antes da seção; banda que
+// muda de volume onde a seção começa de verdade.
+static void test_click_tempo_map_and_guide_lead() {
+    const double sr = 48000;
+    const int bars = 44;
+    std::vector<double> beats;
+    double t = 0;
+    for (int k = 0; k <= bars * 4; ++k) {
+        beats.push_back(t);
+        t += 60.0 / (k < 7 ? 152.0 : 146.0);
+    }
+    const double total = beats.back() + 2.0;
+    std::vector<float> click(size_t(sr * total), 0.0f);
+    uint32_t rnd = 12345;
+    auto next = [&] { rnd = rnd * 1664525u + 1013904223u; return float(rnd >> 8) / float(1u << 24); };
+    for (double b : beats) {
+        const float amp = 0.8f + 0.2f * next();  // sem acento: só variação
+        const int64_t start = int64_t(std::llround(b * sr));
+        for (int64_t i = 0; i < int64_t(sr * 0.03) && start + i < int64_t(click.size()); ++i)
+            click[size_t(start + i)] = amp * float(std::sin(2 * 3.14159265 * 1200 * double(i) / sr) * std::exp(-double(i) / (sr * 0.008)));
+    }
+    {
+        const ClickAnalysis a = analyzeClick(click.data(), int64_t(click.size()), 1, sr);
+        CHECK(!a.accent);
+        CHECK(a.firstBeat < 50);  // compasso 1 no primeiro click (antes ia para o 2º)
+        CHECK(a.barStarts.size() >= size_t(bars));
+        const auto segs = tempoFromBarStarts(a.barStarts, 4, sr);
+        CHECK(segs.size() >= 2 && segs.front().first == 1 && segs.front().second > 149);
+        if (!segs.empty()) CHECK(std::fabs(segs.back().second - 146.0) < 0.1);
+    }
+    const fs::path base = fs::temp_directory_path() / "palco_tempo_map_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    const fs::path dir = base / "Mapa - E";
+    fs::create_directories(dir);
+    writeWav(dir / "Click.wav", click, sr);
+    auto barTime = [&](int bar) { return beats[size_t((bar - 1) * 4)]; };
+    std::vector<float> guide(click.size(), 0.0f);
+    for (size_t i = 0; i < guide.size(); ++i) guide[i] = float((i * 2654435761u) % 1000) / 1000.0f * 0.002f;
+    for (int bar : {9, 21, 33}) addSpeech(guide, sr, barTime(bar) + 0.05, 0.6);  // fala no começo do compasso
+    writeWav(dir / "Guide.wav", guide, sr);
+    // banda: muda no compasso 11, 23 e 35 (2 depois da fala), com variação a cada tempo
+    std::vector<float> drums(click.size(), 0.0f), bass(click.size(), 0.0f);
+    for (size_t i = 0; i < drums.size(); ++i) {
+        const double tt = double(i) / sr;
+        const float lvl = tt < barTime(11) ? 0.03f : tt < barTime(23) ? 0.3f : tt < barTime(35) ? 0.08f : 0.4f;
+        const float beatEnv = float(std::exp(-std::fmod(tt, 0.41) * 8.0));
+        drums[i] = lvl * beatEnv * (next() * 2.0f - 1.0f);
+        bass[i] = lvl * 0.5f * float(std::sin(2 * 3.14159265 * 55 * tt));
+    }
+    writeWav(dir / "Drums.wav", drums, sr);
+    writeWav(dir / "Bass.wav", bass, sr);
+
+    std::string err;
+    ImportReport rep;
+    const auto u = dir.u8string();
+    auto song = importFolder(std::string(u.begin(), u.end()), sr, err, &rep);
+    CHECK(song != nullptr);
+    if (!song) return;
+    CHECK(song->gridOffset < 50);
+    CHECK(!song->barTempos.empty());
+    CHECK(std::fabs(song->tempoReviewBpm - 146.0) < 0.1);
+    // a grade segue o click: compasso 11 cai no click certo
+    CHECK(std::llabs(song->barToFrame(11) - int64_t(barTime(11) * sr)) < int64_t(sr * 0.01));
+    std::vector<int> startsGot;
+    for (const auto& sec : song->sections) startsGot.push_back(sec.startBar);
+    const bool okStarts = startsGot.size() == 4 && startsGot[1] == 11 && startsGot[2] == 23 && startsGot[3] == 35;
+    if (!okStarts) {
+        std::printf("  seções:");
+        for (int b : startsGot) std::printf(" %d", b);
+        std::printf("\n");
+    }
+    CHECK(okStarts);
+    CHECK(song->reviewSections.empty());
+    // grava e reabre: mapa e pergunta continuam
+    const std::string palco = (std::string(u.begin(), u.end())) + "/Mapa.palco";
+    CHECK(writeSongFile(*song, rep, palco, err));
+    auto again = loadSongFile(palco, sr, err);
+    CHECK(again != nullptr);
+    if (again) {
+        CHECK(again->barTempos.size() == song->barTempos.size());
+        CHECK(std::fabs(again->tempoReviewBpm - song->tempoReviewBpm) < 0.01);
+        CHECK(std::llabs(again->sectionStart(1) - song->sectionStart(1)) < 100);
+    }
+    // seção para conferir também volta
+    song->reviewSections = {2};
+    CHECK(writeSongFile(*song, rep, palco, err));
+    again = loadSongFile(palco, sr, err);
+    CHECK(again && again->reviewSections.size() == 1 && again->reviewSections[0] == 2);
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
+
+static void test_guide_lead_from_energy() {
+    // 3 avisos; a banda muda 2 compassos depois de cada um (um deles, 1 compasso depois).
+    std::vector<float> e(40, -40.0f);
+    for (int b = 0; b < 40; ++b) e[size_t(b)] = b >= 10 && b < 20 ? -10.0f : b >= 25 ? -5.0f : -40.0f;  // muda no 11, 21, 26
+    const GuideLead gl = guideLeadFromEnergy({e}, {9, 19, 25});
+    CHECK(gl.lead == 2);
+    CHECK(gl.bars.size() == 3 && gl.bars[0] == 11 && gl.bars[1] == 21 && gl.bars[2] == 27);
+    CHECK(gl.unsure.size() == 3 && !gl.unsure[0] && !gl.unsure[1] && gl.unsure[2]);
+    // banda parada: não decide
+    CHECK(guideLeadFromEnergy({std::vector<float>(40, -20.0f)}, {9, 19}).lead < 0);
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"contagem falada: vozes 1.wav..N.wav", test_count_voice_folder},
@@ -872,6 +976,8 @@ int main() {
         {"reconhece stems pelo nome", test_classify_names},
         {"tom e BPM pelo nome", test_key_and_bpm_from_names},
         {"BPM, início e compasso pelo click", test_analyze_click},
+        {"click sem acento com contagem mais rápida: compasso 1 certo e mapa de andamento", test_click_tempo_map_and_guide_lead},
+        {"guia que fala antes: seção onde a banda muda", test_guide_lead_from_energy},
         {"importa pasta de VS, grava e reabre .palco, setlist", test_import_folder},
         {"arranjos: grava, lê e sobrevive a reimportação", test_arrangements_roundtrip},
         {"VS com click próprio: só contagem", test_engine_click_off_counts_in_only},

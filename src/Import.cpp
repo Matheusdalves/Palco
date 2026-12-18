@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
@@ -113,11 +114,24 @@ double bpmFromText(const std::string& text) {
     return (bpm >= 30 && bpm <= 300) ? bpm : 0.0;
 }
 
-ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, double sr) {
+namespace {
+
+// Análise do click a partir de uma função que lê amostras (vetor na memória ou WAV mapeado).
+template <class Sample>
+ClickAnalysis analyzeClickImpl(int64_t frames, int channels, double sr, Sample sample) {
     ClickAnalysis out;
-    if (frames <= 0 || channels <= 0) return out;
+    if (frames <= 0 || channels <= 0 || sr <= 0) return out;
+    // Lê de 4 em 4 quadros para achar o pico e os inícios; o início exato é refinado depois.
+    auto absAt = [&](int64_t f) {
+        float v = 0.0f;
+        for (int c = 0; c < channels; ++c) v = std::max(v, std::fabs(sample(f, c)));
+        return v;
+    };
     float peak = 0.0f;
-    for (int64_t i = 0; i < frames * channels; ++i) peak = std::max(peak, std::fabs(samples[i]));
+    for (int64_t f = 0; f < frames; ++f) {
+        if ((f & 0xFFFFF) == 0 && importCancelled()) return out;
+        peak = std::max(peak, absAt(f));
+    }
     if (peak <= 0.0f) return out;
 
     // Detecta inícios de click: passa do limiar depois de um tempo em silêncio relativo.
@@ -127,13 +141,14 @@ ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, d
     std::vector<Onset> onsets;
     int64_t last = -refractory;
     for (int64_t f = 0; f < frames; ++f) {
-        float v = 0.0f;
-        for (int c = 0; c < channels; ++c) v = std::max(v, std::fabs(samples[f * channels + c]));
-        if (v >= threshold && f - last >= refractory) {
+        if (f - last < refractory) {
+            f = last + refractory - 1;
+            continue;
+        }
+        if (absAt(f) >= threshold) {
             // nível do click: pico nos próximos 20 ms
             float lvl = 0.0f;
-            for (int64_t g = f; g < std::min(frames, f + int64_t(sr * 0.02)); ++g)
-                for (int c = 0; c < channels; ++c) lvl = std::max(lvl, std::fabs(samples[g * channels + c]));
+            for (int64_t g = f; g < std::min(frames, f + int64_t(sr * 0.02)); ++g) lvl = std::max(lvl, absAt(g));
             onsets.push_back({f, lvl});
             last = f;
         }
@@ -155,7 +170,8 @@ ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, d
     const double rounded = std::round(bpm);
     bpm = std::fabs(bpm - rounded) < 0.15 ? rounded : std::round(bpm * 10.0) / 10.0;
     out.bpm = bpm;
-    out.firstBeat = onsets.front().frame;
+    // Sem acento confiável, o tempo 1 é o primeiro click (a contagem do VS começa no tempo 1).
+    size_t first = 0;
 
     // Compasso pelo acento: procura o período (2..7) em que os clicks fortes se repetem.
     float maxLvl = 0.0f, minLvl = peak;
@@ -174,15 +190,106 @@ ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, d
             std::nth_element(d.begin(), d.begin() + std::ptrdiff_t(d.size() / 2), d.end());
             const size_t period = d[d.size() / 2];
             if (period >= 2 && period <= 7) {
-                // Acento a cada 2 tempos quase sempre é 4/4 com o tempo 3 acentuado
-                // (2/4 é raro em VS); o usuário pode corrigir no .palco.
-                out.beatsPerBar = period == 2 ? 4 : int(period);
-                // primeiro tempo 1: o primeiro click forte, recuando compassos inteiros
-                size_t first = strong.front();
-                while (first >= period) first -= period;
-                out.firstBeat = onsets[first].frame;
+                // O acento só vale se for regular: quase todos os clicks nessa posição do
+                // compasso são fortes e quase nenhum dos outros. Click sem acento (todos
+                // iguais, com o volume variando um pouco) não pode virar "tempo 1 falso".
+                const size_t phase = strong.front() % period;
+                size_t onPhase = 0, onPhaseStrong = 0, offPhase = 0, offPhaseStrong = 0;
+                std::vector<char> isStrong(onsets.size(), 0);
+                for (size_t i : strong) isStrong[i] = 1;
+                for (size_t i = 0; i < onsets.size(); ++i) {
+                    if (i % period == phase) {
+                        ++onPhase;
+                        onPhaseStrong += isStrong[i];
+                    } else {
+                        ++offPhase;
+                        offPhaseStrong += isStrong[i];
+                    }
+                }
+                const bool regular = onPhase >= 2 && double(onPhaseStrong) >= 0.7 * double(onPhase) &&
+                                     double(offPhaseStrong) <= 0.1 * double(offPhase);
+                if (regular) {
+                    // Acento a cada 2 tempos quase sempre é 4/4 com o tempo 3 acentuado
+                    // (2/4 é raro em VS); o usuário pode corrigir no .palco.
+                    out.beatsPerBar = period == 2 ? 4 : int(period);
+                    out.accent = true;
+                    first = phase;  // primeiro click forte, recuando compassos inteiros
+                }
             }
         }
+    }
+    out.firstBeat = onsets[first].frame;
+
+    // Começo de cada compasso, medido nos próprios clicks (para seguir mudanças de andamento).
+    // Cada click recebe o número do tempo pelo intervalo até o anterior (um click que falta
+    // conta como dois tempos); o compasso começa no click do tempo 1.
+    {
+        const int bpb = out.beatsPerBar;
+        out.barStarts.clear();
+        double period = median;
+        int64_t beat = 0;
+        out.barStarts.push_back(onsets[first].frame);
+        for (size_t i = first + 1; i < onsets.size(); ++i) {
+            const double gap = double(onsets[i].frame - onsets[i - 1].frame);
+            const int64_t k = std::llround(gap / period);
+            if (k < 1) continue;
+            if (k == 1) period = 0.7 * period + 0.3 * gap;  // acompanha o andamento aos poucos
+            beat += k;
+            if (beat % bpb == 0) {
+                const size_t bar = size_t(beat / bpb);
+                while (out.barStarts.size() < bar) out.barStarts.push_back(-1);  // compasso sem click no tempo 1
+                out.barStarts.push_back(onsets[i].frame);
+            }
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, double sr) {
+    return analyzeClickImpl(frames, channels, sr, [&](int64_t f, int c) { return samples[f * channels + c]; });
+}
+
+ClickAnalysis analyzeClick(const StemAudio& a) {
+    const int ch = std::min(a.channels, 2);
+    return analyzeClickImpl(a.frames, ch, a.sampleRate, [&](int64_t f, int c) { return a.sample(f, c); });
+}
+
+std::vector<std::pair<int, double>> tempoFromBarStarts(const std::vector<int64_t>& barStartsIn, int beatsPerBar, double sr,
+                                                       double toleranceSec) {
+    std::vector<std::pair<int, double>> out;
+    // Preenche compassos sem click no tempo 1 pela média dos vizinhos conhecidos.
+    std::vector<double> t;
+    for (int64_t f : barStartsIn) t.push_back(f < 0 ? -1.0 : double(f) / sr);
+    size_t lastKnown = 0;
+    for (size_t i = 1; i < t.size(); ++i) {
+        if (t[i] < 0) continue;
+        for (size_t j = lastKnown + 1; j < i; ++j)
+            t[j] = t[lastKnown] + (t[i] - t[lastKnown]) * double(j - lastKnown) / double(i - lastKnown);
+        lastKnown = i;
+    }
+    t.resize(lastKnown + 1);
+    if (t.size() < 2 || t[0] < 0) return out;
+    // Trechos de andamento constante: o mais longo possível em que todos os compassos do meio
+    // caem a menos de `toleranceSec` da grade.
+    size_t s = 0;
+    while (s + 1 < t.size()) {
+        size_t e = s + 1;
+        while (e + 1 < t.size()) {
+            const size_t ne = e + 1;
+            const double per = (t[ne] - t[s]) / double(ne - s);
+            bool ok = true;
+            for (size_t j = s + 1; j < ne && ok; ++j) ok = std::fabs(t[s] + per * double(j - s) - t[j]) <= toleranceSec;
+            if (!ok) break;
+            e = ne;
+        }
+        const double per = (t[e] - t[s]) / double(e - s);
+        if (per > 0) {
+            const double bpm = std::round(60.0 * beatsPerBar / per * 10000.0) / 10000.0;
+            if (out.empty() || std::fabs(out.back().second - bpm) > 0.0001) out.push_back({int(s) + 1, bpm});
+        }
+        s = e;
     }
     return out;
 }
@@ -255,20 +362,78 @@ std::vector<GuideCue> findGuideCues(const StemAudio& a) {
 
 std::vector<CueGroup> groupGuideCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
                                      int totalBars) {
+    if (framesPerBar <= 0) return {};
+    return groupGuideCues(cues, [&](int64_t f) { return double(f - gridOffset) / framesPerBar; }, framesPerBar, totalBars);
+}
+
+std::vector<CueGroup> groupGuideCues(const std::vector<GuideCue>& cues, const std::function<double(int64_t)>& barPos,
+                                     double barLen, int totalBars) {
     std::vector<CueGroup> groups;
-    if (framesPerBar <= 0) return groups;
+    if (barLen <= 0) return groups;
     size_t i = 0;
     while (i < cues.size()) {
         int64_t end = cues[i].end;
         size_t j = i + 1;
-        while (j < cues.size() && double(cues[j].start - end) < framesPerBar) end = std::max(end, cues[j++].end);
+        while (j < cues.size() && double(cues[j].start - end) < barLen) end = std::max(end, cues[j++].end);
         // Primeiro tempo 1 depois do aviso (folga de 1/8 de compasso para falas que encostam no tempo).
-        const double pos = double(end - gridOffset) / framesPerBar - 0.125;
+        const double pos = barPos(end) - 0.125;
         const int bar = int(std::ceil(pos)) + 1;
-        if (bar > 1 && bar <= totalBars && (groups.empty() || bar > groups.back().bar)) groups.push_back({bar, i, j});
+        if (bar > 1 && bar <= totalBars && (groups.empty() || bar > groups.back().bar))
+            groups.push_back({bar, i, j, barPos(cues[i].start)});
         i = j;
     }
     return groups;
+}
+
+GuideLead guideLeadFromEnergy(const std::vector<std::vector<float>>& energy, const std::vector<int>& cueBars) {
+    GuideLead out;
+    const int kMax = 4, w = 2;
+    if (energy.empty() || cueBars.size() < 2) return out;
+    const int nBars = int(energy.front().size());
+    // Mudança da banda no começo do compasso b (1..): soma, nos stems, da diferença de volume
+    // entre os 2 compassos depois e os 2 antes (limitada a 24 dB por stem).
+    auto change = [&](int b) -> double {
+        const int i = b - 1;
+        if (i - w < 0 || i + w > nBars) return 0.0;
+        double sum = 0.0;
+        for (const auto& e : energy) {
+            double after = 0, before = 0;
+            for (int k = 0; k < w; ++k) {
+                after += e[size_t(i + k)];
+                before += e[size_t(i - 1 - k)];
+            }
+            sum += std::min(24.0, std::fabs(after - before) / w);
+        }
+        return sum;
+    };
+    std::vector<std::array<double, kMax + 1>> sc(cueBars.size());
+    std::vector<int> best(cueBars.size(), -1);
+    std::array<int, kMax + 1> votes{};
+    std::array<double, kMax + 1> total{};
+    int voters = 0;
+    for (size_t c = 0; c < cueBars.size(); ++c) {
+        double mx = 0;
+        for (int d = 0; d <= kMax; ++d) mx = std::max(mx, sc[c][size_t(d)] = change(cueBars[c] + d));
+        if (mx <= 1.0) continue;  // banda parada ou fora da música
+        ++voters;
+        for (int d = 0; d <= kMax; ++d) {
+            sc[c][size_t(d)] /= mx;
+            total[size_t(d)] += sc[c][size_t(d)];
+            if (sc[c][size_t(d)] >= 1.0 && best[c] < 0) best[c] = d;
+        }
+        if (best[c] >= 0) ++votes[size_t(best[c])];
+    }
+    int lead = 0;
+    for (int d = 1; d <= kMax; ++d)
+        if (votes[size_t(d)] > votes[size_t(lead)] || (votes[size_t(d)] == votes[size_t(lead)] && total[size_t(d)] > total[size_t(lead)]))
+            lead = d;
+    if (voters < 2 || votes[size_t(lead)] < std::max(2, (voters + 1) / 2)) return out;  // a banda não decide
+    out.lead = lead;
+    for (size_t c = 0; c < cueBars.size(); ++c) {
+        out.bars.push_back(cueBars[c] + lead);
+        out.unsure.push_back(best[c] != lead);
+    }
+    return out;
 }
 
 std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
