@@ -4326,6 +4326,23 @@ void TesterApp::drawTimeline(Entry& e) {
                     setSections(e, secs);
                 }
             }
+            // Guia que avisa antes: todas as seções (menos a primeira) começam 1 compasso depois, ou voltam 1.
+            {
+                auto shiftAll = [&](int d) {
+                    auto secs = s.sections;
+                    if (secs.size() < 2) return;
+                    const int end = secs.back().startBar + secs.back().lengthBars;
+                    for (size_t k = 1; k < secs.size(); ++k) secs[k].startBar += d;
+                    for (size_t k = 0; k + 1 < secs.size(); ++k) secs[k].lengthBars = secs[k + 1].startBar - secs[k].startBar;
+                    secs.back().lengthBars = end - secs.back().startBar;
+                    for (const auto& x : secs)
+                        if (x.lengthBars < 1) return;  // não cabe: não mexe
+                    setSections(e, secs);
+                };
+                ImGui::Separator();
+                if (ImGui::MenuItem("Todas as seções: começar 1 compasso depois", nullptr, false, s.sections.size() > 1 && !playing)) shiftAll(+1);
+                if (ImGui::MenuItem("Todas as seções: começar 1 compasso antes", nullptr, false, s.sections.size() > 1 && !playing)) shiftAll(-1);
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Renomear...")) {
                 std::snprintf(secName_, sizeof secName_, "%s", sec.name.c_str());
