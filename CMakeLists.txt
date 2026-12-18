@@ -6,7 +6,7 @@ project(palco_engine LANGUAGES C CXX)
 # Versão do Palco (instalador do Windows, Info.plist do Mac, aviso de atualização). É a linha abaixo, sempre.
 # Não é mais variável de cache: uma pasta build antiga guardava a versão velha e o app novo se achava
 # desatualizado ("Versão X disponível" para a própria X). Só o CI de tag troca: -DPALCO_VERSION_CI=38.0.1
-set(PALCO_VERSION_ARQUIVO "38.3.5")
+set(PALCO_VERSION_ARQUIVO "38.3.6")
 if(PALCO_VERSION_CI)
   set(PALCO_VERSION "${PALCO_VERSION_CI}")
 else()
