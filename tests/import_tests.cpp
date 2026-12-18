@@ -18,6 +18,7 @@
 #include "miniaudio.h"
 #include "palco/AudioFile.h"
 #include "palco/Engine.h"
+#include "palco/CountVoice.h"
 #include "palco/Prefetcher.h"
 #include "palco/Import.h"
 #include "palco/SongLoader.h"
@@ -791,6 +792,37 @@ static void test_mojibake_names() {
     CHECK(scanVs(dir.u8string(), v) && v.title == ate && v.bpm == 134);
     { std::error_code ec; fs::remove_all(base, ec); }
 }
+// Vozes da contagem falada: 1.wav..N.wav, silêncio cortado, normalizadas; 44,1 kHz e estéreo também.
+static void test_count_voice_folder() {
+    const fs::path dir = fs::temp_directory_path() / "palco_contagem_test";
+    { std::error_code ec; fs::remove_all(dir, ec); }
+    fs::create_directories(dir);
+    CountVoice v;
+    std::string err;
+    CHECK(!loadCountVoice(dir.u8string(), v, err) && !err.empty());  // pasta vazia
+    auto word = [](double sr, double freq) {
+        std::vector<float> w(size_t(sr * 0.5), 0.0f);  // 0,1 s de silêncio + 0,3 s de "fala" + 0,1 s
+        for (size_t i = size_t(sr * 0.1); i < size_t(sr * 0.4); ++i) w[i] = 0.2f * float(std::sin(2 * 3.14159265 * freq * double(i) / sr));
+        return w;
+    };
+    writeWav(dir / "1.wav", word(48000, 300), 48000);
+    writeWav(dir / "2.wav", word(48000, 350), 48000);
+    writeWav(dir / "4.wav", word(44100, 400), 44100);  // outra taxa: convertida para a do 1.wav
+    writeWav(dir / "leia-me.wav", word(48000, 500), 48000);  // ignorado
+    CHECK(loadCountVoice(dir.u8string(), v, err));
+    CHECK(v.sampleRate == 48000);
+    CHECK(!v.number[0].empty() && !v.number[1].empty() && v.number[2].empty() && !v.number[3].empty());
+    for (int n : {0, 1, 3}) {
+        const auto& w = v.number[size_t(n)];
+        float peak = 0;
+        for (float x : w) peak = std::max(peak, std::fabs(x));
+        CHECK(std::fabs(peak - 0.6f) < 0.02f);                       // normalizada como o click
+        CHECK(w.size() > size_t(48000 * 0.28) && w.size() < size_t(48000 * 0.34));  // sem o silêncio das pontas
+        CHECK(std::fabs(w.front()) < 0.01f && std::fabs(w.back()) < 0.01f);         // rampas nas pontas
+    }
+    { std::error_code ec; fs::remove_all(dir, ec); }
+}
+
 static void test_asio_sample_conversion() {
     using namespace palco::asio;
     const float src[] = {0.0f, 9.0f, 1.0f, 9.0f, -1.0f, 9.0f, 0.5f, 9.0f, 2.0f, 9.0f};  // canal 0 de 2 (o 9 é o outro canal)
@@ -833,6 +865,7 @@ static void test_asio_sample_conversion() {
 }
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
+        {"contagem falada: vozes 1.wav..N.wav", test_count_voice_folder},
         {"biblioteca: varredura leve, estados, preparar", test_library_scan},
         {"nomes estragados por zip (CP437/CP1252) e NFD", test_mojibake_names},
         {"setlist portátil: caminho relativo à biblioteca", test_setlist_paths_portable},

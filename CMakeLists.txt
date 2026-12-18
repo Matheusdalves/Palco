@@ -48,7 +48,7 @@ if(MSVC)
   target_compile_options(palco_core PRIVATE /bigobj)
 endif()
 
-add_library(palco_io STATIC src/AbletonSet.cpp src/SongLoader.cpp src/AudioFile.cpp src/Prefetcher.cpp src/Speech.cpp src/AsioHost.cpp)
+add_library(palco_io STATIC src/AbletonSet.cpp src/SongLoader.cpp src/AudioFile.cpp src/CountVoice.cpp src/Prefetcher.cpp src/Speech.cpp src/AsioHost.cpp)
 target_link_libraries(palco_io PUBLIC palco_core miniaudio)
 if(WIN32)
   target_link_libraries(palco_io PUBLIC ole32 advapi32)  # ASIO (COM + registro)

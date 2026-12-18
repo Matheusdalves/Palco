@@ -152,6 +152,24 @@ private:
     char bpmBuf_[16] = {};
     void applyFreeClick(bool on);
     void drawClickPopup();
+    // Contagem falada ("1, 2, 3, 4") nos tempos da contagem, junto com o click; config
+    // "contagem_falada <0|1> <dB>". Vozes em <dados>/contagem (1.wav..12.wav): gravadas com a voz
+    // do computador na 1ª vez (em outra thread) ou trocadas pela pessoa.
+    bool countOn_ = false;
+    float countDb_ = 0;
+    std::shared_ptr<palco::CountVoice> countVoice_;  // reenviada ao motor quando a placa reabre
+    std::string countVoiceName_, countErr_;
+    struct CountGen {
+        std::atomic<int> state{1};  // 1 gravando, 2 pronta, 3 falhou
+        std::string name, err;
+    };
+    std::shared_ptr<CountGen> countGen_;
+    bool countTried_ = false, countBoot_ = false;
+    std::string countDir() const;
+    void reloadCountVoice();
+    void wantCountVoice();  // lê a pasta; sem vozes nela, grava com a voz do computador (uma vez por execução)
+    void pollCountVoice();
+    void applySpokenCount();
     bool openPadKey_ = false;   // abrir o popup de tom do pad neste quadro
     float padKeyAtX_ = 0, padKeyAtY_ = 0;  // onde o popup abre (embaixo do bloco PAD)
     bool groupCollapsed_[8] = {};  // grupos do mixer recolhidos (Ao vivo)

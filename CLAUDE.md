@@ -12,8 +12,8 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
   ```
   Alvos: `palco_tester` (o app), `palco_play`, `palco_import`, `palco_render`, `palco_tests`, `palco_import_tests`. Saída em `build\Release\`.
 - **Testes:** `build\Release\palco_tests.exe` e `build\Release\palco_import_tests.exe`; os dois terminam com "TODOS OS TESTES PASSARAM".
-  - `palco_tests` (motor): click, rotas, buses/grupos, fade, pulos/quantização, guia/redirect, loop, parar no fim, transpose alinhado, arranjos, click livre, música só de click (+ andamento ao vivo), estresse de rotas em outra thread, mapToDevice.
-  - `palco_import_tests` (importação): nomes de stems, tom/BPM pelo nome, click, pasta → .palco, arranjos (ida e volta), WAV mapeado, prefetcher, seções pela guia/marcadores, biblioteca (varredura só-leitura, prepareVs), setlist portátil `lib:`, nomes estragados (mojibake/NFD).
+  - `palco_tests` (motor): click, rotas, buses/grupos, fade, pulos/quantização, guia/redirect, loop, parar no fim, transpose alinhado, arranjos, click livre, música só de click (+ andamento ao vivo), contagem falada, estresse de rotas em outra thread, mapToDevice.
+  - `palco_import_tests` (importação): nomes de stems, tom/BPM pelo nome, click, pasta → .palco, arranjos (ida e volta), WAV mapeado, prefetcher, seções pela guia/marcadores, biblioteca (varredura só-leitura, prepareVs), setlist portátil `lib:`, nomes estragados (mojibake/NFD), vozes da contagem falada.
 - **Versões instaladas:** `%USERPROFILE%\Documents\Palco\Versões\vNN - AAAA-MM-DD\`.
   - Cada pasta tem os 4 exes, `palco_tester_config.txt` (config + setlist), `modelos\ggml-base-q5_1.bin` (modelo de voz do whisper) e `O QUE MUDOU.txt`.
   - `Versões\LEIA-ME.txt` lista as versões, mais nova em cima.
@@ -80,6 +80,7 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
 - **Duas interfaces (fix10):** principal dá o relógio; motor com ch1+ch2 saídas; canais da secundária vão por `DeviceLink` (FIFO + Catmull-Rom + PI, `src/DeviceLink.cpp`), principal atrasada pela linha de atraso (`updateAlignment`; ponte ≥ p1 + buffer inteiro da 2ª). Config: `device2`, `device2key`, `device2ch`, `adjust`, `routes_dual`, `aviso_exclusivo`. Pergunta ao conectar (`drawLinkAsk`, só interfaces com perfil/catálogo). `PALCO_LOG_PONTE=<arquivo>` registra FIFO/razão a cada 1 s. Teste real (C-Media + USB Audio CODEC, buffer 20 ms): 0 faltas em 160 s, ponte 85 ms, principal +95 ms.
 - **Bloco 1 (fix11):** setlists salvas em `<Palco>\Setlists\*.setlist` (config `setlist_nome`; a aberta é salva junto com o config; excluir = `.removido`); "Aprender" na aba MIDI (config `aprender <ação> <tecla N|nota N ch C|cc|pc>`; vínculo MIDI aprendido não dispara o mapa padrão); mix por música (linhas `mix <dB> <mudo> <solo> <stem>` no .palco); andamento `tempo_pct` (Song::setTempoPct escala bpm/offset/stems e corrige o tom no stretcher: pitchFix; a guia e o click do VS sobem de tom junto). Cópia `.palco.antes-fix11` na 1ª escrita.
 - **Medley (v34):** `include/palco/Medley.h` (.medley: `trecho <tom> <and%> <junção> <xfade> <pausa> <seção>\t<lib:VS>\t<rótulo>`), `buildMedleySong` monta uma Song com `Stem::pieces`, `tempoMap` (beatAt/barAt/isDownbeat/clickAt) e `pitchMap` (tom e pad por trecho; `appliedPitch_` no motor). Guia: os 2 compassos antes de cada trecho de outra música tocam o aviso do VS do trecho. `openMedleyFile` (SongLoader) abre por `lib:`. Medleys em `<biblioteca>\Medleys`, aparecem na Biblioteca (artist "Medley"); `Entry::isMedley` não grava .palco. `palco_render x.medley out.wav --outputs N --lib <pasta>`.
+- **Contagem falada:** opção na caixa do CLICK ("Falar 1, 2, 3, 4" + volume em dB; config `contagem_falada <0|1> <dB>`). O motor (`renderCount`, `Song::countAt`/`countNumber`) fala o número do tempo no bus Click em cada tempo da contagem: antes da 1ª seção, seções "Contagem…", posição negativa (contagem entre músicas) e trechos de medley com `TempoSeg::count` (compassos vazios com "Contagem falada", mesmo com a opção desligada). Vozes em `<dados>\contagem\1.wav..12.wav` (`loadCountVoice`, `include/palco/CountVoice.h`): gravadas na 1ª vez com a voz do computador (`platform::synthesizeCountVoice`: PowerShell + System.Speech no Windows, pt-BR se houver; `say` no Mac), nunca por cima de um 1.wav que já existe; a pessoa pode trocar pelas próprias gravações e clicar em Recarregar.
 - **Resto:** .palco gravado na 1ª importação; setlist portátil e "indisponível"; relatório de falhas; rascunho e proteção ao fechar.
 
 ## 4. Regras do Matheus (NÃO violar)
@@ -114,7 +115,6 @@ Resumo para o usuário (não técnico): `%USERPROFILE%\Documents\Palco\RESUMO-DO
 - Cópia duplicada do modelo em `Versões\v29 - 2026-11-26\modelos`: esperando o sim dele para apagar.
 - 3 VS fora da biblioteca, em `Downloads\Telegram Desktop`: mover só com o sim dele.
 - Ideia adiada: transformar áudio em VS (separação com Demucs, click e guia gerados). Só com o OK dele para instalar o modelo. Sem YouTube.
-- Contagem falada ("1, 2, 3, 4") não existe: não há amostras de voz; a contagem é só o click.
 
 ## 7. Distribuição (Windows e Mac, 08/12/2026)
 - **Plataforma:** `tools/tester/Platform.h/.cpp` (diálogos, pasta de dados, recursos, fontes, NFC, falhas). `main_win32.cpp` (DX11, padrão no Windows) e `main_glfw.cpp` (GLFW 3.4 + OpenGL 3; Mac sempre, Windows com `-DPALCO_UI_GLFW=ON`).

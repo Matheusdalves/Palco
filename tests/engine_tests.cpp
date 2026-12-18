@@ -815,6 +815,103 @@ static std::unique_ptr<Song> shortSong(float offset, int key = 0) {
 }
 constexpr float kSong2 = 10000000.0f;
 
+// Contagem falada: voz de teste com um valor constante por número (n * 0,01), sem click.
+static CountVoice testVoice() {
+    CountVoice v;
+    v.sampleRate = kSr;
+    for (int n = 1; n <= CountVoice::kMaxNumber; ++n) v.number[n - 1].assign(2000, float(n) * 0.01f);
+    return v;
+}
+
+static void test_spoken_count() {
+    auto make = [] {
+        auto song = rampSong(8);
+        for (auto& x : song->stems[0].samples) x = 0.0f;
+        song->generateClick = false;  // no bus do Click só a voz
+        song->sections = {{"Contagem", 1, 1}, {"Intro", 2, 3}, {"Contagem 2", 5, 1}, {"Verso", 6, 3}};
+        return song;
+    };
+    auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
+    {  // ligada: "1, 2, 3, 4" nos tempos da contagem; nada na Intro; de novo na 2ª contagem
+        Rig rig(4, 512, true);
+        rig.engine.setCountVoice(testVoice());
+        rig.engine.setSpokenCount(true, 1.0f);
+        rig.engine.setSong(make());
+        rig.engine.play();
+        rig.run(96000 * 6);
+        const auto& c = rig.out[2];
+        for (int b = 0; b < 4; ++b) CHECK(near(c[size_t(b) * 24000 + 100], float(b + 1) * 0.01f));
+        CHECK(near(c[23999], 0.0f));                       // a palavra acabou antes do tempo seguinte
+        for (int b = 4; b < 16; ++b) CHECK(near(c[size_t(b) * 24000 + 100], 0.0f));  // Intro: só música
+        for (int b = 16; b < 20; ++b) CHECK(near(c[size_t(b) * 24000 + 100], float(b - 16 + 1) * 0.01f));
+        CHECK(near(c[size_t(20) * 24000 + 100], 0.0f));    // Verso
+        CHECK(rig.engine.isSpokenCountOn());
+        CHECK(rig.out[0][100] == 0.0f && rig.out[1][100] == 0.0f);  // nunca no PA
+    }
+    {  // desligada: silêncio
+        Rig rig(4, 512, true);
+        rig.engine.setCountVoice(testVoice());
+        rig.engine.setSong(make());
+        rig.engine.play();
+        rig.run(96000);
+        double e = 0;
+        for (float x : rig.out[2]) e += double(x) * x;
+        CHECK(e == 0.0);
+    }
+    {  // volume da voz e palavra que passa do tempo: a anterior sai sem cortar seco
+        Rig rig(4, 512, true);
+        CountVoice v = testVoice();
+        v.number[0].assign(30000, 0.01f);  // "1" mais longo que um tempo
+        rig.engine.setCountVoice(v);
+        rig.engine.setSpokenCount(true, 0.5f);
+        rig.engine.setSong(make());
+        rig.engine.play();
+        rig.run(96000);
+        const auto& c = rig.out[2];
+        CHECK(near(c[100], 0.005f));
+        CHECK(near(c[24000 + 1000], 0.01f));  // depois dos 5 ms só o "2"
+        float jump = 0;
+        for (size_t i = 23990; i < 24300; ++i)
+            if (i != 24000) jump = std::max(jump, std::fabs(c[i] - c[i - 1]));  // em 24000 entra o "2"
+        CHECK(jump < 0.0002f);                 // o "1" sai em rampa, sem degrau
+    }
+}
+
+// Medley: compassos vazios com "Contagem falada" falam mesmo com a opção geral desligada;
+// meio compasso de anacruse fala os tempos finais ("3, 4").
+static void test_spoken_count_medley_and_pickup() {
+    auto song = std::make_unique<Song>();
+    song->sampleRate = kSr;
+    song->bpm = 120;
+    song->beatsPerBar = 4;
+    song->generateClick = false;
+    TempoSeg a{0, 0, 1, 120, 4, false};
+    a.count = true;
+    TempoSeg b{96000, 4, 2, 120, 4, false};
+    song->tempoMap = {a, b};
+    song->sections = {{"Pausa 1", 1, 1}, {"A", 2, 2}};
+    Stem st;
+    st.name = "silencio";
+    st.numChannels = 1;
+    st.samples.assign(size_t(96000 * 3), 0.0f);
+    song->stems.push_back(std::move(st));
+    Rig rig(4, 512, true);
+    rig.engine.setCountVoice(testVoice());
+    rig.engine.setSong(std::move(song));
+    rig.engine.play();
+    rig.run(96000 * 2);
+    const auto& c = rig.out[2];
+    for (int k = 0; k < 4; ++k) CHECK(std::fabs(c[size_t(k) * 24000 + 100] - float(k + 1) * 0.01f) < 1e-4f);
+    CHECK(std::fabs(c[96000 + 100]) < 1e-6f);
+
+    Song p;
+    p.sampleRate = kSr;
+    TempoSeg h{0, 0, 1, 120, 2, true};
+    h.noAccent = true;
+    p.tempoMap = {h, TempoSeg{48000, 2, 2, 120, 4, true}};
+    CHECK(p.countNumber(0) == 3 && p.countNumber(1) == 4 && p.countNumber(2) == 1 && p.countNumber(5) == 4);
+}
+
 static void setTwo(Engine& e, Transition t) {
     std::vector<std::unique_ptr<Song>> v;
     v.push_back(shortSong(0));
@@ -1649,6 +1746,8 @@ int main() {
         {"medley: 2 músicas, click, emenda, guia e pad", test_medley_two_songs},
         {"medley: tom, andamento e crossfade por trecho", test_medley_transpose_tempo_and_crossfade},
         {"medley: compassos vazios e meio compasso", test_medley_rest_and_pickup},
+        {"contagem falada: 1, 2, 3, 4 na contagem, volume, nunca no PA", test_spoken_count},
+        {"contagem falada: medley e meio compasso", test_spoken_count_medley_and_pickup},
         {"2ª interface: blocos iguais", test_device_link_same_blocks},
         {"2ª interface: deriva de relógio por 10 min", test_device_link_drift},
         {"duas interfaces: portas e rotas", test_two_devices_mapping},

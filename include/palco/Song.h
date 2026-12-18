@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -103,6 +104,7 @@ struct TempoSeg {
     int bpb = 4;
     bool click = true;   // gerar click neste trecho (o VS não tem click próprio)
     bool noAccent = false;  // meio compasso antes da seção (anacruse): os tempos finais, sem acento no 1º
+    bool count = false;     // contagem falada neste trecho (medley: compassos vazios com "Contagem falada")
 };
 // Medley: tom por trecho (semitons no stretcher da música, correção no de click/guia e tom do pad).
 struct PitchSeg {
@@ -237,6 +239,36 @@ struct Song {
     bool clickAt(int64_t f) const {  // o motor gera o click neste ponto?
         if (tempoMap.empty()) return generateClick || f < 0;
         return f < 0 || segForFrame(f).click;
+    }
+    // Contagem falada: o tempo que começa em f é da contagem? (antes da música, antes da 1ª seção
+    // ou numa seção "Contagem..."). Trechos de medley marcados (TempoSeg::count) contam à parte.
+    bool countAt(int64_t f) const {
+        if (f < 0) return true;
+        if (sections.empty()) return false;
+        if (f < sectionStart(0)) return true;
+        const int s = sectionAt(f);
+        if (s < 0) return false;
+        const std::string& n = sections[size_t(s)].name;
+        static const char kPre[] = "contagem";
+        if (n.size() < sizeof kPre - 1) return false;
+        for (size_t i = 0; i + 1 < sizeof kPre; ++i)
+            if (char(std::tolower(static_cast<unsigned char>(n[i]))) != kPre[i]) return false;
+        return true;
+    }
+    bool forcedCountAt(int64_t f) const { return !tempoMap.empty() && f >= 0 && segForFrame(f).count; }
+    // Número falado no tempo k (1 = tempo 1 do compasso). Meio compasso de anacruse fala os
+    // tempos finais do compasso seguinte ("3, 4" em 4/4).
+    int countNumber(int64_t k) const {
+        if (tempoMap.empty()) return int(((k % beatsPerBar) + beatsPerBar) % beatsPerBar) + 1;
+        size_t i = 0;
+        while (i + 1 < tempoMap.size() && tempoMap[i + 1].beat <= k) ++i;
+        const TempoSeg& s = tempoMap[i];
+        const int idx = int(((k - s.beat) % s.bpb + s.bpb) % s.bpb);
+        if (s.noAccent) {
+            const int full = i + 1 < tempoMap.size() ? tempoMap[i + 1].bpb : s.bpb * 2;
+            return std::max(1, full - s.bpb + idx + 1);
+        }
+        return idx + 1;
     }
     const PitchSeg* pitchAt(int64_t f) const {
         if (pitchMap.empty()) return nullptr;

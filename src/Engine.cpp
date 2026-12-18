@@ -62,9 +62,12 @@ Engine::Engine(const EngineConfig& config) : config_(config), pad_(config.sample
 
 Engine::~Engine() {
     Command c;
-    while (commands_.pop(c))
+    while (commands_.pop(c)) {
         if (c.type == CmdType::SetSetlist) delete c.setlist;
+        if (c.type == CmdType::SetCountVoice) delete c.voice;
+    }
     delete setlist_;
+    delete voice_;
     collectGarbage();
 }
 
@@ -150,6 +153,24 @@ bool Engine::setFreeClick(bool on, double bpm, int beatsPerBar, bool compound, b
     return send(c);
 }
 
+bool Engine::setSpokenCount(bool on, float gain) {
+    Command c;
+    c.type = CmdType::SpokenCount;
+    c.a = on;
+    c.value = std::clamp(gain, 0.0f, 4.0f);
+    return send(c);
+}
+
+bool Engine::setCountVoice(const CountVoice& voice) {
+    auto v = std::make_unique<CountVoice>(voice);
+    Command c;
+    c.type = CmdType::SetCountVoice;
+    c.voice = v.get();
+    if (!send(c)) return false;
+    v.release();
+    return true;
+}
+
 bool Engine::setPadKey(int key) { Command c; c.type = CmdType::PadKey; c.a = key < 0 ? -1 : key % 12; return send(c); }
 bool Engine::setSongTempo(double bpm) { Command c; c.type = CmdType::Tempo; c.value = float(bpm); return send(c); }
 bool Engine::setTranspose(int st) { Command c; c.type = CmdType::Transpose; c.a = std::clamp(st, -12, 12); return send(c); }
@@ -172,6 +193,8 @@ bool Engine::routeMono(int b, int out) {
 void Engine::collectGarbage() {
     Setlist* s = nullptr;
     while (retired_.pop(s)) delete s;
+    CountVoice* v = nullptr;
+    while (retiredVoices_.pop(v)) delete v;
 }
 
 // ---------------- Thread de áudio ----------------
@@ -419,6 +442,18 @@ void Engine::applyCommand(const Command& c) {
             if (!song) break;
             song->padKey = c.a;
             pad_.setKey(padKey());
+            break;
+        case CmdType::SpokenCount:
+            countOn_ = c.a != 0;
+            countGain_ = c.value;
+            countOnPub_.store(countOn_, std::memory_order_relaxed);
+            break;
+        case CmdType::SetCountVoice:
+            voicePlay_[0] = voicePlay_[1] = VoicePlay{};  // nada mais aponta para a voz antiga
+            if (voice_ && !retiredVoices_.push(voice_)) {
+                // fila de descarte cheia: melhor vazar do que liberar memória aqui
+            }
+            voice_ = c.voice;
             break;
         case CmdType::FreeClick: {
             const double bpm = std::clamp(double(c.value), 40.0, 240.0);
@@ -879,6 +914,68 @@ void Engine::renderClick(int offset, int n) {
     }
 }
 
+// Contagem falada: em cada tempo da contagem que começa neste trecho, a palavra do número
+// (a anterior sai em 5 ms). As palavras continuam soando de um bloco para o outro.
+void Engine::renderCount(int offset, int n) {
+    const Song* song = main_.song;
+    float* L = bus(BusClick, 0) + offset;
+    float* R = bus(BusClick, 1) + offset;
+    const bool any = countOn_ || !song->tempoMap.empty();
+    int done = 0;
+    if (voice_ && any) {
+        const int64_t f0 = main_.pos, f1 = std::min<int64_t>(main_.pos + n, song->lengthFrames);
+        int64_t k = song->beatAt(f0);
+        if (song->beatToFrame(k) < f0) ++k;
+        for (int guard = 0; guard < 64; ++k, ++guard) {
+            const int64_t bf = song->beatToFrame(k);
+            if (bf >= f1) break;
+            if (!(song->forcedCountAt(bf) || (countOn_ && song->countAt(bf)))) continue;
+            const int num = song->countNumber(k);
+            if (num < 1 || num > CountVoice::kMaxNumber || voice_->number[num - 1].empty()) continue;
+            const int at = int(bf - f0);
+            mixVoice(L + done, R + done, at - done);
+            done = at;
+            if (voicePlay_[0].word) {
+                voicePlay_[1] = voicePlay_[0];
+                voicePlay_[1].fadeStep = -1.0f / float(config_.sampleRate * 0.005);
+            }
+            voicePlay_[0] = VoicePlay{};
+            voicePlay_[0].word = &voice_->number[num - 1];
+            countNumPub_.store(num, std::memory_order_relaxed);
+        }
+    }
+    mixVoice(L + done, R + done, n - done);
+}
+
+void Engine::mixVoice(float* L, float* R, int n) {
+    if (n <= 0 || !voice_) return;
+    const double step = voice_->sampleRate / config_.sampleRate;
+    const float g = countGain_;
+    for (auto& vp : voicePlay_) {
+        if (!vp.word) continue;
+        const std::vector<float>& w = *vp.word;
+        for (int i = 0; i < n; ++i) {
+            const size_t j = size_t(vp.pos);
+            if (j >= w.size()) {
+                vp.word = nullptr;
+                break;
+            }
+            const float t = float(vp.pos - double(j));
+            const float v = (w[j] + (j + 1 < w.size() ? (w[j + 1] - w[j]) * t : -w[j] * t)) * g * vp.fade;
+            L[i] += v;
+            R[i] += v;
+            vp.pos += step;
+            if (vp.fadeStep != 0.0f) {
+                vp.fade += vp.fadeStep;
+                if (vp.fade <= 0.0f) {
+                    vp.word = nullptr;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 // Click livre: mesmo som do click do Palco (40 ms, 1600 Hz no acento, 1000 Hz nos outros).
 void Engine::renderFreeClick(int n) {
     if (!freeOn_ && freeAge_ >= (1 << 29)) return;
@@ -927,6 +1024,7 @@ void Engine::processBlock(float* const* outputs, int n) {
 
     std::fill(busBuffers_.begin(), busBuffers_.end(), 0.0f);
     if (playing_ && freeOn_) freeOn_ = false;  // a música começou: o click livre para (o da música assume)
+    if (!playing_) voicePlay_[0] = voicePlay_[1] = VoicePlay{};  // parou: a contagem falada cala junto
     updateDestinations();  // roteamento/volume podem ter mudado com os comandos acima
     if (main_.song && !main_.song->pitchMap.empty()) {  // medley: entrou em outro trecho -> tom dele
         const PitchSeg* ps = main_.song->pitchAt(std::max<int64_t>(0, main_.pos));
@@ -972,6 +1070,7 @@ void Engine::processBlock(float* const* outputs, int n) {
         renderDeck(main_, done, seg);
         if (out_.active) renderDeck(out_, done, seg);
         renderClick(done, seg);
+        renderCount(done, seg);
         advance(main_, seg);
         if (out_.active) advance(out_, seg);
         done += seg;
