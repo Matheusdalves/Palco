@@ -1,0 +1,18 @@
+# Nuvem do Palco (Cloudflare Workers). Nada aqui cria conta nem gera cobrança:
+# para publicar, o Matheus cria a conta na Cloudflare e segue o cloud/README.md.
+name = "palco-nuvem"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+ENVIRONMENT = "dev"
+# DEVICES_URL = "https://<site do Palco>/conta.html#dispositivos"   # página Meus dispositivos do site
+
+[[d1_databases]]
+binding = "DB"
+database_name = "palco"
+database_id = "00000000-0000-0000-0000-000000000000"   # trocar pelo id do banco criado na conta
+
+[[r2_buckets]]
+binding = "VS"
+bucket_name = "palco-vs"

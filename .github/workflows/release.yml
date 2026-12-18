@@ -30,13 +30,14 @@ jobs:
       # Sem -G: o CMake usa o Visual Studio mais novo da máquina (o windows-latest já não tem o 2022).
       - name: Compilar (MSVC)
         run: |
-          cmake -S . -B build -A x64 -DPALCO_DIST=ON -DPALCO_VERSION=${{ env.VERSION }}
-          cmake --build build --config Release --target palco_tester palco_tests palco_import_tests -- /m
+          cmake -S . -B build -A x64 -DPALCO_DIST=ON -DPALCO_VERSION=${{ env.VERSION }} "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
+          cmake --build build --config Release --target palco_tester palco_tests palco_import_tests palco_license_tests -- /m
 
       - name: Testes
         run: |
           build\Release\palco_tests.exe
           build\Release\palco_import_tests.exe
+          build\Release\palco_license_tests.exe
 
       - name: Modelo de voz (whisper)
         shell: bash
@@ -73,19 +74,22 @@ jobs:
       - name: Compilar arm64
         run: |
           cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
-          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests -j 4 -- -k
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin \
+            "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
+          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests palco_license_tests -j 4 -- -k
 
       - name: Testes
         run: |
           build-arm64/palco_tests
           build-arm64/palco_import_tests
+          build-arm64/palco_license_tests
 
       - name: Compilar x86_64
         run: |
           cmake -S . -B build-x86_64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
             -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-            -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
+            -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin \
+            "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
           cmake --build build-x86_64 --target palco_tester -j 4
 
       - name: Juntar (universal), assinar (ad-hoc) e criar o .dmg

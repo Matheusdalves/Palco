@@ -4,7 +4,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
 project(palco_engine LANGUAGES C CXX)
 
 # Versão do Palco (instalador do Windows, Info.plist do Mac). Ex.: -DPALCO_VERSION=38.0.1
-set(PALCO_VERSION "38.2.0" CACHE STRING "Versão do Palco (X.Y.Z)")
+set(PALCO_VERSION "38.3.0" CACHE STRING "Versão do Palco (X.Y.Z)")
 # Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
 option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
 # Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
@@ -113,6 +113,26 @@ else()
   endif()
 endif()
 
+# Licença do Palco: confere a licença assinada (Ed25519, Monocypher) sem internet.
+add_library(palco_license STATIC src/License.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+target_include_directories(palco_license PUBLIC include third_party/monocypher)
+# Nuvem do Palco (login e licença). Com os dois preenchidos, o app passa a EXIGIR a licença
+# (login na 1ª abertura). Vazios: o app abre livre e a conta é opcional (aba Ajuda).
+#   PALCO_NUVEM_URL     ex.: https://palco-nuvem.<conta>.workers.dev
+#   PALCO_LICENCA_CHAVE chave pública Ed25519 em hex (64 dígitos), impressa por cloud/scripts/gerar-chave.mjs
+set(PALCO_NUVEM_URL "" CACHE STRING "Endereço da Nuvem do Palco")
+set(PALCO_LICENCA_CHAVE "" CACHE STRING "Chave pública da licença (hex)")
+if(PALCO_NUVEM_URL AND PALCO_LICENCA_CHAVE)
+  set(PALCO_EXIGIR_LICENCA_PADRAO ON)
+else()
+  set(PALCO_EXIGIR_LICENCA_PADRAO OFF)
+endif()
+option(PALCO_EXIGIR_LICENCA "O app só abre com licença válida" ${PALCO_EXIGIR_LICENCA_PADRAO})
+if(PALCO_EXIGIR_LICENCA AND NOT (PALCO_NUVEM_URL AND PALCO_LICENCA_CHAVE))
+  message(FATAL_ERROR "PALCO_EXIGIR_LICENCA precisa de PALCO_NUVEM_URL e PALCO_LICENCA_CHAVE")
+endif()
+message(STATUS "Licença: ${PALCO_EXIGIR_LICENCA} (nuvem: '${PALCO_NUVEM_URL}')")
+
 add_executable(palco_play tools/play.cpp)
 target_link_libraries(palco_play PRIVATE palco_io rtmidi)
 
@@ -134,6 +154,7 @@ set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
 set(IMGUI_CORE ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp)
 # RemoteServer: controle pelo celular (página na rede local); qrcodegen desenha o código QR.
 set(TESTER_COMMON tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform.cpp tools/tester/RemoteServer.cpp
+    tools/tester/Account.cpp
     third_party/qrcodegen/qrcodegen.cpp)
 set(PALCO_RES ${CMAKE_CURRENT_SOURCE_DIR}/resources)
 
@@ -202,12 +223,22 @@ elseif(PALCO_UI_GLFW)
 endif()
 if(TARGET palco_tester)
   target_include_directories(palco_tester PRIVATE third_party/qrcodegen)
+  target_link_libraries(palco_tester PRIVATE palco_license)
+  if(WIN32)
+    target_link_libraries(palco_tester PRIVATE winhttp)
+  endif()
+  target_compile_definitions(palco_tester PRIVATE PALCO_NUVEM_URL="${PALCO_NUVEM_URL}" PALCO_LICENCA_CHAVE="${PALCO_LICENCA_CHAVE}"
+                             PALCO_EXIGIR_LICENCA=$<BOOL:${PALCO_EXIGIR_LICENCA}>)
 endif()
 
 enable_testing()
 add_executable(palco_tests tests/engine_tests.cpp)
 target_link_libraries(palco_tests PRIVATE palco_core Threads::Threads)
 add_test(NAME palco_tests COMMAND palco_tests)
+
+add_executable(palco_license_tests tests/license_tests.cpp)
+target_link_libraries(palco_license_tests PRIVATE palco_license)
+add_test(NAME palco_license_tests COMMAND palco_license_tests)
 
 add_executable(palco_import_tests tests/import_tests.cpp)
 target_link_libraries(palco_import_tests PRIVATE palco_io Threads::Threads)
