@@ -156,6 +156,11 @@ struct Song {
     // compasso a partir de onde muda (compasso, BPM), sem o ajuste de andamento. O
     // tempoMap é montado a partir disso, sempre no começo dos compassos.
     std::vector<std::pair<int, double>> barTempos;
+    // Conferir ao abrir (VS recém-preparado): tempoReviewBpm > 0 = o click muda de andamento e a
+    // pessoa ainda não escolheu entre seguir o click (barTempos) ou tempo fixo neste BPM;
+    // reviewSections = seções (índices) que a importação não teve certeza de onde começam.
+    double tempoReviewBpm = 0;
+    std::vector<int> reviewSections;
     void rebuildBarTempoMap() {
         if (barTempos.empty() || isMedley) return;
         tempoMap.clear();

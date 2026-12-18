@@ -3,6 +3,8 @@
 // áudio por instrumento, descobre o papel de cada stem pelo nome do arquivo,
 // o tom e o BPM pelo nome da pasta e o BPM e o início pelo próprio click.
 #include <cstdint>
+#include <functional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -37,12 +39,22 @@ double bpmFromText(const std::string& text);
 
 struct ClickAnalysis {
     double bpm = 0.0;        // 0 se não deu para estimar
-    int64_t firstBeat = 0;   // frame do primeiro click
+    int64_t firstBeat = 0;   // frame do tempo 1 do primeiro compasso (sem acento: o primeiro click)
     int beatsPerBar = 4;     // pelo acento (click mais forte), quando dá
+    bool accent = false;     // o click tem acento regular no tempo 1
+    std::vector<int64_t> barStarts;  // frame do tempo 1 de cada compasso (-1: sem click nesse tempo)
 };
 
 // Analisa um stem de click (mono ou estéreo intercalado) e estima o andamento.
 ClickAnalysis analyzeClick(const float* samples, int64_t frames, int channels, double sampleRate);
+// Mesmo, lendo direto de um stem (WAV mapeado), em frames do arquivo.
+ClickAnalysis analyzeClick(const struct StemAudio& audio);
+
+// Andamento por trechos a partir do começo medido de cada compasso: (compasso, BPM) onde
+// o andamento muda, com o primeiro em 1. Um trecho segue enquanto todos os compassos dele
+// caem a menos de `toleranceSec` da grade de andamento constante.
+std::vector<std::pair<int, double>> tempoFromBarStarts(const std::vector<int64_t>& barStarts, int beatsPerBar,
+                                                       double sampleRate, double toleranceSec = 0.012);
 
 // Falas da guia ("Refrão", "Ponte", "1, 2, 3, 4"...): trechos com voz entre
 // silêncios, em frames. Não reconhece as palavras, só onde elas estão.
@@ -56,9 +68,28 @@ std::vector<GuideCue> findGuideCues(const struct StemAudio& audio);
 struct CueGroup {
     int bar = 1;                   // compasso (começando em 1) onde a seção começa
     size_t firstCue = 0, endCue = 0;  // falas [firstCue, endCue) do aviso
+    double startPos = 0;           // onde a 1ª fala começa, em compassos a partir de 0 (2,5 = meio do compasso 3)
 };
 std::vector<CueGroup> groupGuideCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
                                      int totalBars);
+// Mesmo, com a posição em compassos dada por `barPos(frame)` (0 = começo do compasso 1),
+// para músicas com andamento que muda. `barLen` = tamanho aproximado de um compasso em frames.
+std::vector<CueGroup> groupGuideCues(const std::vector<GuideCue>& cues, const std::function<double(int64_t)>& barPos,
+                                     double barLen, int totalBars);
+
+// Onde a seção começa de verdade, a partir dos avisos da guia: a guia costuma falar o nome
+// alguns compassos antes. energy[s][b] = volume (dB) do stem s da banda no compasso b (0 =
+// compasso 1); cueBars[i] = compasso (1..) onde o aviso i começa. Procura, nos 4 compassos a
+// partir do aviso, onde a banda muda (média de 2 compassos depois x 2 antes); a distância
+// mais votada vale para todos. Devolve o compasso de cada seção; `unsure[i]` = esse aviso
+// apontou outra distância (ou não deu para decidir) e vale a pena conferir. Lead < 0: a banda
+// não ajudou a decidir (fica como estava).
+struct GuideLead {
+    int lead = -1;
+    std::vector<int> bars;
+    std::vector<bool> unsure;
+};
+GuideLead guideLeadFromEnergy(const std::vector<std::vector<float>>& energy, const std::vector<int>& cueBars);
 // Só os compassos.
 std::vector<int> sectionBarsFromCues(const std::vector<GuideCue>& cues, int64_t gridOffset, double framesPerBar,
                                      int totalBars);
