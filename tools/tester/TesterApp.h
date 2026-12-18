@@ -138,6 +138,7 @@ private:
     void collectLoads();
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
+    void shiftSectionStart(Entry& e, int i, bool all, int d);
     bool saveTranspose(Entry& e, std::string& err);
     // Troca linhas do .palco (com cópia .antes-fix11): andamento ("tempo_pct") e mix ("mix").
     bool rewritePalcoLines(Entry& e, const std::vector<std::string>& prefixes, const std::vector<std::string>& lines, std::string& err);

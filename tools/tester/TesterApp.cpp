@@ -4328,24 +4328,7 @@ void TesterApp::drawTimeline(Entry& e) {
             }
             // Deslocar o começo: todas as seções (caixinha marcada) ou só esta, em 1, 2... compassos.
             if (!playing && s.sections.size() > 1) {
-                auto shift = [&](int d) {
-                    auto secs = s.sections;
-                    if (secAllShift_) {
-                        const int end = secs.back().startBar + secs.back().lengthBars;
-                        for (size_t k = 1; k < secs.size(); ++k) secs[k].startBar += d;
-                        for (size_t k = 0; k + 1 < secs.size(); ++k) secs[k].lengthBars = secs[k + 1].startBar - secs[k].startBar;
-                        secs.back().lengthBars = end - secs.back().startBar;
-                    } else {
-                        if (i == 0) return;
-                        const int end = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars;
-                        secs[size_t(i)].startBar += d;
-                        secs[size_t(i)].lengthBars = end - secs[size_t(i)].startBar;
-                        secs[size_t(i - 1)].lengthBars = secs[size_t(i)].startBar - secs[size_t(i - 1)].startBar;
-                    }
-                    for (const auto& x : secs)
-                        if (x.lengthBars < 1 || x.startBar < 1) return;  // não cabe: não mexe
-                    setSections(e, secs);
-                };
+                auto shift = [&](int d) { shiftSectionStart(e, i, secAllShift_, d); };
                 ImGui::Separator();
                 ImGui::Checkbox("Todas as seções", &secAllShift_);
                 ImGui::AlignTextToFramePadding();
@@ -4487,6 +4470,27 @@ void TesterApp::applyGrid(Entry& e, double bpm, int beats, double offsetSec) {
     e.report.bpmSource = "acertado à mão";
     setSections(e, secs);
     if (message_.empty()) message_ = "Grade acertada e gravada no .palco.";
+}
+
+// Desloca o começo de uma seção (ou de todas, menos a primeira) em d compassos; não mexe se não couber.
+void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
+    auto secs = e.master->sections;
+    if (secs.size() < 2 || i < 0 || i >= int(secs.size())) return;
+    if (all) {
+        const int end = secs.back().startBar + secs.back().lengthBars;
+        for (size_t k = 1; k < secs.size(); ++k) secs[k].startBar += d;
+        for (size_t k = 0; k + 1 < secs.size(); ++k) secs[k].lengthBars = secs[k + 1].startBar - secs[k].startBar;
+        secs.back().lengthBars = end - secs.back().startBar;
+    } else {
+        if (i == 0) return;
+        const int end = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars;
+        secs[size_t(i)].startBar += d;
+        secs[size_t(i)].lengthBars = end - secs[size_t(i)].startBar;
+        secs[size_t(i - 1)].lengthBars = secs[size_t(i)].startBar - secs[size_t(i - 1)].startBar;
+    }
+    for (const auto& x : secs)
+        if (x.lengthBars < 1 || x.startBar < 1) return;
+    setSections(e, secs);
 }
 
 // Aplica as seções editadas: na música da interface, no arquivo .palco e (parado) no motor.
@@ -6966,6 +6970,28 @@ void TesterApp::drawArrangementEditor(Entry& e) {
         beginEdit(e);
         std::swap(editItems_[size_t(editSel_)], editItems_[size_t(editSel_ + 1)]);
         ++editSel_;
+    }
+    ImGui::SameLine(0, 6 * S);
+    if (button("Começo (compassos)", BtnSecondary, ImVec2(0, 32 * S), "Mover o começo da seção selecionada (ou de todas) 1 ou 2 compassos") && hasSel) ImGui::OpenPopup("arrshift");
+    if (ImGui::BeginPopup("arrshift")) {
+        const int si = hasSel ? editItems_[size_t(editSel_)].section : -1;
+        const bool one = si >= 0 && si < int(e.master->sections.size());
+        ImGui::Checkbox("Todas as seções", &secAllShift_);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(secAllShift_ || !one ? "Deslocar o começo de todas" : ("Deslocar o começo de " + e.master->sections[size_t(si)].name).c_str());
+        ImGui::SameLine(0, 8 * S);
+        if (button("-##ash", BtnSecondary, ImVec2(30 * S, 0)) && secShiftBars_ > 1) --secShiftBars_;
+        ImGui::SameLine(0, 4 * S);
+        ImGui::Text("%d", secShiftBars_);
+        ImGui::SameLine(0, 4 * S);
+        if (button("+##ash", BtnSecondary, ImVec2(30 * S, 0)) && secShiftBars_ < 8) ++secShiftBars_;
+        ImGui::SameLine(0, 4 * S);
+        ImGui::TextUnformatted(secShiftBars_ == 1 ? "compasso" : "compassos");
+        if (button("Começar depois", BtnPrimary, ImVec2(150 * S, 0))) shiftSectionStart(e, si, secAllShift_, +secShiftBars_);
+        ImGui::SameLine(0, 6 * S);
+        if (button("Começar antes", BtnSecondary, ImVec2(150 * S, 0))) shiftSectionStart(e, si, secAllShift_, -secShiftBars_);
+        ImGui::TextColored(kMuted, "Vale para o áudio da música (todos os arranjos). A primeira seção fica onde está.");
+        ImGui::EndPopup();
     }
     ImGui::SameLine(0, 18 * S);
     const bool addSec = button("+ Seção", BtnSecondary, ImVec2(0, 32 * S), "Escolha uma seção do original para inserir depois do item selecionado");
