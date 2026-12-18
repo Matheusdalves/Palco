@@ -12,6 +12,8 @@ if(PALCO_VERSION_CI)
 else()
   set(PALCO_VERSION "${PALCO_VERSION_ARQUIVO}")
 endif()
+# A versão entra no programa por um cabeçalho gerado (não por -D com aspas, que o MSVC pode perder).
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/tools/tester/PalcoVersion.h.in ${CMAKE_BINARY_DIR}/generated/PalcoVersion.h @ONLY)
 # Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
 option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
 # Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
@@ -229,20 +231,19 @@ elseif(PALCO_UI_GLFW)
   endif()
 endif()
 if(TARGET palco_tester)
-  target_include_directories(palco_tester PRIVATE third_party/qrcodegen)
+  target_include_directories(palco_tester PRIVATE third_party/qrcodegen ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(palco_tester PRIVATE palco_license)
   if(WIN32)
     target_link_libraries(palco_tester PRIVATE winhttp)
   endif()
   target_compile_definitions(palco_tester PRIVATE PALCO_NUVEM_URL="${PALCO_NUVEM_URL}" PALCO_LICENCA_CHAVE="${PALCO_LICENCA_CHAVE}"
                              PALCO_EXIGIR_LICENCA=$<BOOL:${PALCO_EXIGIR_LICENCA}>)
-  target_compile_definitions(palco_tester PRIVATE PALCO_VERSION_STR="${PALCO_VERSION}")  # aviso de atualização
 endif()
 
 # Teste do aviso de atualização (comparar versões e ler a Release do GitHub; sem rede).
 add_executable(palco_update_tests tests/update_tests.cpp tools/tester/Updater.cpp)
 target_include_directories(palco_update_tests PRIVATE tools/tester)
-target_compile_definitions(palco_update_tests PRIVATE PALCO_VERSION_STR="${PALCO_VERSION}")
+target_include_directories(palco_update_tests PRIVATE ${CMAKE_BINARY_DIR}/generated)
 if(WIN32)
   target_link_libraries(palco_update_tests PRIVATE winhttp shell32)
 endif()
