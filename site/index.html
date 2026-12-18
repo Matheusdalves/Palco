@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Palco: playback ao vivo</title>
+<link rel="icon" href="img/orb-64.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/palco.css">
+</head>
+<body>
+<header class="top"><div class="w"><div class="bar" style="position:relative">
+  <a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a>
+  <nav class="nav" aria-label="Principal"><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html">Baixar</a></nav>
+  <a class="enter" href="conta.html">Entrar</a>
+  <details class="mm"><summary aria-label="Abrir menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary><nav class="drop" aria-label="Menu"><a href="index.html">Início</a><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html">Baixar</a><a href="conta.html">Entrar</a></nav></details>
+  <div class="prog" aria-hidden="true"><i id="prog"></i></div>
+</div></div></header>
+<main>
+<section class="hero"><div class="w g">
+  <div class="t">
+    <span class="chip intro">Intro</span>
+    <h1>Playback ao vivo que você <span class="grad">lê de longe</span>.</h1>
+    <p class="lead">O Palco Pro toca os seus VS com click e guia no fone e a banda no PA. A parte da música que está tocando aparece grande na tela: você olha uma vez e volta para o instrumento.</p>
+    <div class="acts"><a class="play" href="palco-pro.html">Conhecer o Palco Pro</a><a class="lnk" href="precos.html">Preços</a></div>
+    <span class="st"><i></i>Disponível para Windows e Mac</span>
+  </div>
+  <div class="panel stage" aria-label="Exemplo da tela de palco do Palco Pro" role="img">
+  <div class="row">
+    <div class="now"><small>Agora</small><div class="big" id="sNow">Refrão 1</div>
+      <div class="bars" id="sBars"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i></div>
+      <small id="sBar">compasso 5 de 8</small>
+      <div class="next"><span><small>a seguir, no fim da seção</small><br><b id="sNext">Ponte</b></span></div></div>
+    <div class="clock"><small>Tempo da música</small><div class="big num" id="sClock">1:24</div><small>de 5:54</small>
+      <div class="tiles num"><div><b>76</b><span>BPM</span></div><div><b>C</b><span>Tom</span></div><div><b>4/4</b><span>Compasso</span></div></div></div>
+  </div>
+  <div class="lane"><span style="background:var(--intro)">Intro</span><span style="background:var(--verso);--f:1.6">Verso 1</span><span style="background:var(--pr)">Pré</span><span class="cur" style="background:var(--refrao);--f:1.6">Refrão 1</span><span style="background:var(--ponte);--f:1.2">Ponte</span><span style="background:var(--refrao);--f:1.6">Refrão 2</span><span style="background:var(--final)">Final</span></div>
+  <div class="wave" id="sWave" style="--p:41%"></div>
+</div>
+</div></section>
+
+<section class="sec" style="padding-top:0"><div class="w">
+  <div class="read num">
+    <div><b>0</b><span>internet para tocar</span></div>
+    <div><b>64</b><span>saídas por placa de som</span></div>
+    <div><b>2</b><span>placas de som juntas</span></div>
+    <div><b>−½ +½</b><span>tom na hora, sem mudar o andamento</span></div>
+  </div>
+</div></section>
+
+<section class="sec"><div class="w">
+  <div class="hd"><span class="chip verso">Verso</span><h2>Os apps do Palco</h2><p class="lead">Um no computador, já pronto. Outro no celular, a caminho. E a Nuvem para levar as suas músicas entre os dois.</p></div>
+  <div class="set">
+    <a class="song now" href="palco-pro.html" style="--c:var(--a2)"><span class="ic"><img src="img/orb-128.png" alt="" width="44" height="44"></span><span><span class="st"><i></i>No palco</span><h3>Palco Pro</h3><p>Windows e Mac. Setlist, arranjos, medley, tom, click e guia, até 64 saídas.</p></span><span class="go">Ver o app</span></a>
+    <a class="song" href="palco-live.html" style="--c:var(--wip)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg></span><span><span class="st wip"><i></i>Em ensaio</span><h3>Palco Live</h3><p>iPhone, iPad e Android. O mesmo motor de áudio, com a tela feita para o toque.</p></span><span class="go">Acompanhar</span></a>
+    <a class="song" href="palco-live.html#nuvem" style="--c:var(--wip)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19h10a5 5 0 0 0 0-10 7 7 0 0 0-13 2 4 4 0 0 0 3 8z"/><path d="M12 16v-5M9.5 13.5 12 11l2.5 2.5"/></svg></span><span><span class="st wip"><i></i>Em ensaio</span><h3>Nuvem</h3><p>Você sobe os seus VS pelo computador e baixa a setlist no celular.</p></span><span class="go">Como vai funcionar</span></a>
+  </div>
+</div></section>
+
+<section class="sec"><div class="w feat">
+  <div class="txt"><span class="chip refrao">Refrão</span><h2>O pastor pediu mais um refrão. Tudo bem.</h2><p class="lead">Toque na parte que você quer e o Palco Pro pula no fim da seção atual, sem cortar a banda no meio do compasso. A guia avisa a parte que vem.</p><a class="lnk" href="palco-pro.html">Ver tudo o que ele faz</a></div>
+  <div class="shot"><img src="img2/aovivo-completo-1366.webp" srcset="img2/aovivo-completo-1366.webp 1366w, img2/aovivo-completo.png 2732w" sizes="(min-width:980px) 55vw, 100vw" data-full="img2/aovivo-completo.png" alt="Tela Ao vivo do Palco Pro no modo Completo, com a setlist, as seções coloridas e o mixer" width="2732" height="1394" loading="lazy"></div>
+</div></section>
+
+<section class="sec"><div class="w">
+  <div class="panel cta"><div class="hd" style="margin:0"><span class="chip ponte">Ponte</span><h2>A partir de <span class="num">R$ 19,90</span> por mês.</h2><p class="mute">Preço de fundador para quem assinar primeiro. Garantia de 7 dias.</p></div><a class="play plain" href="precos.html">Ver preços</a></div>
+</div></section>
+
+</main>
+<footer><div class="w ft">
+  <div><a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a><p>Playback ao vivo para quem toca na igreja, na banda e no palco.</p><div class="wv" aria-hidden="true"></div></div>
+  <div><h4>Apps</h4><ul><li><a href="palco-pro.html">Palco Pro</a></li><li><a href="palco-live.html">Palco Live</a></li><li><a href="palco-live.html#nuvem">Nuvem</a></li></ul></div>
+  <div><h4>Ajuda</h4><ul><li><a href="baixar.html">Baixar</a></li><li><a href="palco-pro.html#perguntas">Perguntas</a></li><li><a href="precos.html">Preços</a></li></ul></div>
+  <div><h4>Conta</h4><ul><li><a href="conta.html">Entrar</a></li><li><a href="conta.html#dispositivos">Meus dispositivos</a></li></ul></div>
+</div></footer>
+<dialog id="zoom" aria-label="Imagem ampliada"><button type="button" id="zc" aria-label="Fechar">×</button><div class="pan"><img id="zi" alt=""></div><p>Arraste para ver a tela inteira</p></dialog>
+<script>
+(()=>{const p=document.getElementById('prog');const u=()=>{const h=document.documentElement;const m=h.scrollHeight-innerHeight;p.style.width=(m>0?h.scrollTop/m*100:0)+'%'};addEventListener('scroll',u,{passive:true});u();
+document.addEventListener('click',e=>{document.querySelectorAll('details.mm[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')})});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('details.mm[open]').forEach(d=>d.removeAttribute('open'))});
+const dz=document.getElementById('zoom');if(dz){const zi=document.getElementById('zi');
+document.querySelectorAll('.shot').forEach(el=>{el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label','Ampliar imagem');const o=()=>{const im=el.querySelector('img');zi.src=im.dataset.full||im.currentSrc;zi.alt=im.alt;dz.showModal();const pn=dz.querySelector('.pan');pn.scrollLeft=0;pn.scrollTop=0};el.addEventListener('click',o);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();o()}})});
+document.getElementById('zc').addEventListener('click',()=>dz.close());dz.addEventListener('click',e=>{if(e.target===dz)dz.close()})}})();
+</script>
+<script>
+(()=>{if(matchMedia('(prefers-reduced-motion:reduce)').matches)return;let t=84,b=4;const c=document.getElementById('sClock'),bars=[...document.querySelectorAll('#sBars i')],lb=document.getElementById('sBar'),w=document.getElementById('sWave');
+setInterval(()=>{t++;c.textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0');if(t%3===0){b=(b+1)%8;bars.forEach((x,i)=>x.classList.toggle('on',i<=b));lb.textContent='compasso '+(b+1)+' de 8'}w.style.setProperty('--p',Math.min(98,(t/354*100)).toFixed(1)+'%')},1000)})();
+</script>
+</body>
+</html>

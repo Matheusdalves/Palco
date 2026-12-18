@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Baixar o Palco</title>
+<link rel="icon" href="img/orb-64.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/palco.css">
+</head>
+<body>
+<header class="top"><div class="w"><div class="bar" style="position:relative">
+  <a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a>
+  <nav class="nav" aria-label="Principal"><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html" aria-current="page">Baixar</a></nav>
+  <a class="enter" href="conta.html">Entrar</a>
+  <details class="mm"><summary aria-label="Abrir menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary><nav class="drop" aria-label="Menu"><a href="index.html">Início</a><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html">Baixar</a><a href="conta.html">Entrar</a></nav></details>
+  <div class="prog" aria-hidden="true"><i id="prog"></i></div>
+</div></div></header>
+<main>
+<section class="hero" style="padding-bottom:24px"><div class="w"><div class="hd"><span class="chip intro">Baixar</span><h1>Baixar o Palco</h1><p class="lead">Os instaladores do Palco Pro ficam aqui para quem assina. O Palco Live aparece quando chegar às lojas.</p></div></div></section>
+<section class="sec" style="padding-top:8px"><div class="w" style="display:grid;gap:16px">
+  <div class="two">
+    <div class="panel box"><div class="os"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l8-1v8H3zM13 4l8-1v9h-8zM3 13h8v8l-8-1zM13 13h8v8l-8-1z"/></svg><div><h3>Palco Pro para Windows</h3><span class="st"><i></i>Versão 38</span></div></div>
+      <dl class="spec"><dt>Sistema</dt><dd>Windows 10 ou 11, 64 bits</dd><dt>Tamanho</dt><dd>cerca de 59 MB</dd><dt>Inclui</dt><dd>o modelo de voz que reconhece as seções</dd></dl>
+      <ol class="how"><li>Abra o instalador e siga os passos.</li><li>Abra o Palco Pro pelo menu Iniciar.</li><li>Escolha o seu visual e pronto.</li></ol>
+      <span class="off" aria-disabled="true">Liberado para assinantes em breve</span></div>
+    <div class="panel box"><div class="os"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><div><h3>Palco Pro para Mac</h3><span class="st"><i></i>Versão 38</span></div></div>
+      <dl class="spec"><dt>Sistema</dt><dd>macOS 11 ou mais novo</dd><dt>Processador</dt><dd>Intel ou Apple Silicon</dd><dt>Tamanho</dt><dd>cerca de 66 MB</dd></dl>
+      <ol class="how"><li>Abra o arquivo baixado.</li><li>Arraste o Palco Pro para Aplicativos.</li><li>Abra o Palco Pro e escolha o seu visual.</li></ol>
+      <span class="off" aria-disabled="true">Liberado para assinantes em breve</span></div>
+  </div>
+  <div class="two">
+    <div class="panel box"><div class="os"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2.5"/><path d="M11 18h2"/></svg><div><h3>Palco Live para iPhone e iPad</h3><span class="st wip"><i></i>Em ensaio</span></div></div><p>Grátis na App Store. Toca as músicas da sua Nuvem.</p><span class="off" aria-disabled="true">App Store em breve</span></div>
+    <div class="panel box"><div class="os"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 5h4"/></svg><div><h3>Palco Live para Android</h3><span class="st wip"><i></i>Em ensaio</span></div></div><p>Grátis no Google Play. Toca as músicas da sua Nuvem.</p><span class="off" aria-disabled="true">Google Play em breve</span></div>
+  </div>
+</div></section>
+
+</main>
+<footer><div class="w ft">
+  <div><a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a><p>Playback ao vivo para quem toca na igreja, na banda e no palco.</p><div class="wv" aria-hidden="true"></div></div>
+  <div><h4>Apps</h4><ul><li><a href="palco-pro.html">Palco Pro</a></li><li><a href="palco-live.html">Palco Live</a></li><li><a href="palco-live.html#nuvem">Nuvem</a></li></ul></div>
+  <div><h4>Ajuda</h4><ul><li><a href="baixar.html">Baixar</a></li><li><a href="palco-pro.html#perguntas">Perguntas</a></li><li><a href="precos.html">Preços</a></li></ul></div>
+  <div><h4>Conta</h4><ul><li><a href="conta.html">Entrar</a></li><li><a href="conta.html#dispositivos">Meus dispositivos</a></li></ul></div>
+</div></footer>
+
+<script>
+(()=>{const p=document.getElementById('prog');const u=()=>{const h=document.documentElement;const m=h.scrollHeight-innerHeight;p.style.width=(m>0?h.scrollTop/m*100:0)+'%'};addEventListener('scroll',u,{passive:true});u();
+document.addEventListener('click',e=>{document.querySelectorAll('details.mm[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')})});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('details.mm[open]').forEach(d=>d.removeAttribute('open'))});
+const dz=document.getElementById('zoom');if(dz){const zi=document.getElementById('zi');
+document.querySelectorAll('.shot').forEach(el=>{el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label','Ampliar imagem');const o=()=>{const im=el.querySelector('img');zi.src=im.dataset.full||im.currentSrc;zi.alt=im.alt;dz.showModal();const pn=dz.querySelector('.pan');pn.scrollLeft=0;pn.scrollTop=0};el.addEventListener('click',o);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();o()}})});
+document.getElementById('zc').addEventListener('click',()=>dz.close());dz.addEventListener('click',e=>{if(e.target===dz)dz.close()})}})();
+</script>
+
+</body>
+</html>
