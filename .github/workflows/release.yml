@@ -24,13 +24,13 @@ jobs:
       - name: Versão
         shell: bash
         run: |
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION_ARQUIVO "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
           echo "VERSION=$V" >> "$GITHUB_ENV"
 
       # Sem -G: o CMake usa o Visual Studio mais novo da máquina (o windows-latest já não tem o 2022).
       - name: Compilar (MSVC)
         run: |
-          cmake -S . -B build -A x64 -DPALCO_DIST=ON -DPALCO_VERSION=${{ env.VERSION }} "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
+          cmake -S . -B build -A x64 -DPALCO_DIST=ON -DPALCO_VERSION_CI=${{ env.VERSION }} "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
           cmake --build build --config Release --target palco_tester palco_tests palco_import_tests palco_license_tests -- /m
 
       - name: Testes
@@ -62,7 +62,7 @@ jobs:
 
       - name: Versão
         run: |
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION_ARQUIVO "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
           echo "VERSION=$V" >> "$GITHUB_ENV"
 
       - name: Modelo de voz (whisper)
@@ -74,7 +74,7 @@ jobs:
       - name: Compilar arm64
         run: |
           cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_VERSION_CI=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin \
             "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
           cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests palco_license_tests -j 4 -- -k
 
@@ -88,7 +88,7 @@ jobs:
         run: |
           cmake -S . -B build-x86_64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
             -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-            -DPALCO_VERSION=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin \
+            -DPALCO_VERSION_CI=$VERSION -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin \
             "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
           cmake --build build-x86_64 --target palco_tester -j 4
 
@@ -113,7 +113,7 @@ jobs:
 
   # Publica uma Release quando:
   #  - chega uma tag v* (ex. v38.0.1), ou
-  #  - chega um push na main com uma versão nova em PALCO_VERSION (CMakeLists.txt) que ainda não tem Release.
+  #  - chega um push na main com uma versão nova em PALCO_VERSION_ARQUIVO (CMakeLists.txt) que ainda não tem Release.
   #    Ou seja: para lançar uma versão, basta subir o número em CMakeLists.txt e dar push.
   release:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
@@ -125,7 +125,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then V="${GITHUB_REF_NAME#v}"; else V=$(sed -n 's/^set(PALCO_VERSION_ARQUIVO "\([0-9.]*\)".*/\1/p' CMakeLists.txt); fi
           echo "VERSION=$V" >> "$GITHUB_ENV"
           if [ "$GITHUB_REF_TYPE" != "tag" ] && gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "A v$V já tem Release: nada a publicar."; echo "PUBLICAR=0" >> "$GITHUB_ENV"

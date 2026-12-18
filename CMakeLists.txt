@@ -3,8 +3,15 @@ cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
 project(palco_engine LANGUAGES C CXX)
 
-# Versão do Palco (instalador do Windows, Info.plist do Mac). Ex.: -DPALCO_VERSION=38.0.1
-set(PALCO_VERSION "38.3.0" CACHE STRING "Versão do Palco (X.Y.Z)")
+# Versão do Palco (instalador do Windows, Info.plist do Mac, aviso de atualização). É a linha abaixo, sempre.
+# Não é mais variável de cache: uma pasta build antiga guardava a versão velha e o app novo se achava
+# desatualizado ("Versão X disponível" para a própria X). Só o CI de tag troca: -DPALCO_VERSION_CI=38.0.1
+set(PALCO_VERSION_ARQUIVO "38.3.0")
+if(PALCO_VERSION_CI)
+  set(PALCO_VERSION "${PALCO_VERSION_CI}")
+else()
+  set(PALCO_VERSION "${PALCO_VERSION_ARQUIVO}")
+endif()
 # Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
 option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
 # Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
