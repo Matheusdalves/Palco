@@ -32,6 +32,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>O Palco lista as interfaces de áudio conectadas.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>O Palco abre o controle pelo celular na sua rede Wi-Fi.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>O Palco lê as suas músicas (VS) e setlists na pasta Documentos.</string>
 	<key>NSDesktopFolderUsageDescription</key>

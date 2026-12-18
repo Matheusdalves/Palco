@@ -24,6 +24,7 @@ struct ImVec2;
 #include "palco/MidiControl.h"
 #include "palco/Prefetcher.h"
 #include "palco/SongLoader.h"
+#include "RemoteServer.h"
 
 class RtMidiIn;
 
@@ -476,6 +477,26 @@ private:
     std::set<std::string> learnedMidi_;  // gatilhos MIDI aprendidos (midiMutex_)
     void syncLearnedMidi();
     void runLearned(const std::string& action);
+
+    // Controle pelo celular (aba MIDI): página na rede local para Play, seções, setlist e fade.
+    // Config: "celular <0|1>", "celular_porta <n>", "celular_codigo <4 dígitos>".
+    RemoteServer remote_;
+    bool remoteOn_ = false;
+    int remotePort_ = 8080;
+    std::string remoteCode_;
+    std::string remoteErr_;
+    double remoteStateAt_ = -10;
+    std::vector<std::string> remoteAddrs_;
+    double remoteAddrsAt_ = -10;
+    int remoteAddrSel_ = 0;
+    std::string remoteQrText_;       // texto do QR em cache
+    std::vector<unsigned char> remoteQr_;  // módulos (1 = escuro), remoteQrSize_ x remoteQrSize_
+    int remoteQrSize_ = 0;
+    void startRemote();
+    void pollRemote();
+    void runRemote(const std::string& action, int arg);
+    std::string remoteState() const;
+    void drawRemote();
     void pollLearned();
     bool keyIsLearned(int key) const;
     void drawLearn();

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <random>
 #include <sstream>
 #include <thread>
 
@@ -29,6 +30,7 @@
 #include "Platform.h"
 #include "Theme.h"
 #include "UiFonts.h"
+#include "qrcodegen.hpp"
 
 namespace fs = std::filesystem;
 using palco::Quantize;
@@ -162,6 +164,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
         }
     }
     syncLearnedMidi();
+    if (remoteOn_ && !libraryOverride_) startRemote();  // controle pelo celular ligado na última vez
     std::snprintf(libPathBuf_, sizeof libPathBuf_, "%s", libraryRoot().c_str());
     {  // a última execução caiu? (o main grava Documentos\Palco\falhas\ultima-falha.txt)
         std::error_code ec;
@@ -190,6 +193,7 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
 }
 
 TesterApp::~TesterApp() {
+    remote_.stop();  // celulares: para de receber ações antes de desmontar o resto
     if (pickThread_.joinable()) pickThread_.join();  // janela de escolher pasta ainda aberta
     // Fechando: cancela importações em andamento (a guia com o modelo de voz é o que demora) e não
     // espera; as que não terminaram ficam no config e são abertas de novo na próxima vez.
@@ -1165,6 +1169,8 @@ void TesterApp::saveSettings() {
     if (!setlistName_.empty()) f << "setlist_nome " << setlistName_ << "\n";
     f << "tema " << palco_theme::theme().key << "\nlayout_ao_vivo " << (liveLayout_ ? "completo" : "palco") << "\n";  // v38: Aparência
     if (learnMap_.size()) for (const auto& lb : learnMap_) f << "aprender " << lb << "\n";
+    f << "celular " << (remoteOn_ ? 1 : 0) << "\ncelular_porta " << remotePort_ << "\n";
+    if (!remoteCode_.empty()) f << "celular_codigo " << remoteCode_ << "\n";
     for (const auto& l : setlistLines()) f << l << "\n";
     if (!setlistName_.empty() && !libraryOverride_) writeSetlistFile(setlistPath(setlistName_), setlistName_);  // a setlist aberta fica salva
 }
@@ -1247,6 +1253,13 @@ void TesterApp::loadSettings() {
             std::string t;
             ss >> t;
             liveLayout_ = t == "completo" ? 1 : 0;
+        }
+        else if (key == "celular") { int v = 0; ss >> v; remoteOn_ = v != 0; }
+        else if (key == "celular_porta") { ss >> remotePort_; remotePort_ = std::clamp(remotePort_, 1024, 65000); }
+        else if (key == "celular_codigo") {
+            std::string c;
+            ss >> c;
+            if (c.size() == 4 && std::all_of(c.begin(), c.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) remoteCode_ = c;
         }
         else if (key == "aprender") {
             std::string b;
@@ -2737,6 +2750,7 @@ void TesterApp::draw() {
     }
     pollDevices();
     pollLearned();
+    pollRemote();
     if (device2Open_ && (maxPull2_.load(std::memory_order_relaxed) > period2_ || maxPush1_.load(std::memory_order_relaxed) != seenPush1_)) {  // blocos reais maiores que os informados: ponte maior
         seenPush1_ = maxPush1_.load(std::memory_order_relaxed);
         period2_ = std::max(period2_, maxPull2_.load(std::memory_order_relaxed));
@@ -10064,6 +10078,288 @@ void TesterApp::pollLearned() {
         }
 }
 
+// ---------- Controle pelo celular ----------
+
+namespace {
+std::string jsonStr(const std::string& s) {
+    std::string o = "\"";
+    for (const unsigned char c : s) {
+        if (c == '"' || c == '\\') o += '\\', o += char(c);
+        else if (c < 0x20) {
+            char b[8];
+            std::snprintf(b, sizeof b, "\\u%04x", c);
+            o += b;
+        } else o += char(c);
+    }
+    return o + "\"";
+}
+std::string hexColor(const ImVec4& c) {
+    char b[8];
+    std::snprintf(b, sizeof b, "#%02x%02x%02x", int(std::clamp(c.x, 0.0f, 1.0f) * 255 + 0.5f), int(std::clamp(c.y, 0.0f, 1.0f) * 255 + 0.5f),
+                  int(std::clamp(c.z, 0.0f, 1.0f) * 255 + 0.5f));
+    return b;
+}
+std::string newRemoteCode() {
+    std::random_device rd;
+    char b[8];
+    std::snprintf(b, sizeof b, "%04u", unsigned(rd() % 10000u));
+    return b;
+}
+}  // namespace
+
+void TesterApp::startRemote() {
+    remoteErr_.clear();
+    if (remoteCode_.size() != 4) remoteCode_ = newRemoteCode();
+    std::string err;
+    for (int k = 0; k < 10; ++k)  // porta ocupada por outro programa: tenta as seguintes
+        if (remote_.start(remotePort_ + k, remoteCode_, err)) {
+            remoteStateAt_ = -10;
+            remoteAddrsAt_ = -10;
+            return;
+        }
+    remoteErr_ = err;
+}
+
+// Ações que chegam do celular: as mesmas dos botões da tela (rodam aqui, na thread da interface).
+void TesterApp::runRemote(const std::string& action, int arg) {
+    if (!engine_) return;
+    if (action == "tocar" || action == "fade" || action == "repetir" || action == "clicklivre") {
+        runLearned(action);
+    } else if (action == "proxima" || action == "anterior") {
+        cue_ = -1;
+        runLearned(action);
+    } else if (action == "pad") {
+        engine_->setPadEnabled(!engine_->isPadEnabled());
+    } else if (action == "musica") {
+        selectSong(arg);  // parado: vira a atual; tocando outra: fica pronta até o Play
+    } else if (action == "secao") {
+        // Sempre a música que está no motor (a que toca). Tocando: agenda o pulo (de novo = cancela);
+        // parado: vai para o início da seção.
+        const int cur = engine_->currentSong();
+        if (cur < 0 || cur >= int(songs_.size())) return;
+        const palco::Song& s = *songs_[size_t(cur)].master;
+        const bool arr = !s.order.empty();
+        const int n = arr ? int(s.order.size()) : int(s.sections.size());
+        if (arg < 0 || arg >= n) return;
+        if (engine_->isPlaying()) {
+            const int pend = arr ? engine_->pendingItem() : engine_->pendingSection();
+            if (!arr && arg == engine_->currentSection() && engine_->isLoopEnabled()) {
+                engine_->setLoopSection(false);  // repetir ligado: tocar na atual desliga
+            } else if (arg == pend) {
+                engine_->cancelJump();
+                pendingSec_ = -1;
+            } else {
+                engine_->jumpToSection(arg, Quantize(quantize_));
+                if (!arr && quantize_ != 0) {
+                    pendingSec_ = arg;
+                    pendingSong_ = cur;
+                    pendingAt_ = ImGui::GetTime();
+                }
+            }
+        } else if (arr) {
+            engine_->seekItem(arg, s.sectionStart(s.order[size_t(arg)]));
+        } else {
+            engine_->seek(s.sectionStart(arg));
+        }
+    }
+}
+
+// Estado para a página do celular (JSON pequeno; o celular pede ~3 vezes por segundo).
+std::string TesterApp::remoteState() const {
+    std::ostringstream o;
+    o.imbue(std::locale::classic());
+    const auto& th = palco_theme::theme();
+    o << "{\"tema\":{\"bg\":\"" << hexColor(th.bg) << "\",\"surf\":\"" << hexColor(th.surf) << "\",\"surf2\":\"" << hexColor(th.surf2)
+      << "\",\"text\":\"" << hexColor(th.text) << "\",\"muted\":\"" << hexColor(th.muted) << "\",\"accent\":\"" << hexColor(th.accent)
+      << "\",\"secEscuro\":" << (th.secDarkText ? "true" : "false") << "}";
+    if (!engine_) return o.str() + ",\"musica\":-1,\"setlist\":[]}";
+    const int cur = engine_->currentSong();
+    const palco::Song* s = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master.get() : nullptr;
+    const bool playing = engine_->isPlaying();
+    const int cq = cue_.load();
+    o << ",\"tocando\":" << (playing ? "true" : "false") << ",\"musica\":" << (s ? cur : -1)
+      << ",\"pronta\":" << (cq >= 0 && cq < int(songs_.size()) && cq != cur ? cq : -1);
+    o << std::fixed << std::setprecision(2);
+    if (s) {
+        const bool arr = !s->order.empty();
+        o << ",\"titulo\":" << jsonStr(s->title) << ",\"bpm\":" << s->bpm << ",\"transpose\":" << engine_->transpose();
+        if (s->key >= 0) o << ",\"tom\":\"" << kKeys[((s->key + engine_->transpose()) % 12 + 12) % 12] << "\"";
+        // tempo: sem arranjo, a posição no áudio; com arranjo, a soma dos itens já tocados
+        const double sr = s->sampleRate > 0 ? s->sampleRate : 48000.0;
+        const int64_t pos = std::max<int64_t>(0, engine_->positionFrames());
+        double p = 0, d = 0;
+        if (!arr) {
+            p = double(pos) / sr;
+            d = double(s->lengthFrames) / sr;
+        } else {
+            const int item = engine_->currentItem();
+            for (int i = 0; i < int(s->order.size()); ++i) {
+                const int sec = s->order[size_t(i)];
+                if (sec < 0 || sec >= int(s->sections.size())) continue;
+                const double len = double(s->sectionEnd(sec) - s->sectionStart(sec)) / sr;
+                if (i < item) p += len;
+                else if (i == item) p += std::clamp(double(pos - s->sectionStart(sec)) / sr, 0.0, len);
+                d += len;
+            }
+        }
+        o << ",\"pos\":" << std::min(p, d) << ",\"dur\":" << d;
+        o << ",\"secao\":" << (arr ? engine_->currentItem() : engine_->currentSection())
+          << ",\"pendente\":" << (arr ? engine_->pendingItem() : engine_->pendingSection()) << ",\"secoes\":[";
+        const palco::Arrangement* a = arr ? s->findArrangement(s->activeArrangement) : nullptr;
+        const int n = arr ? int(s->order.size()) : int(s->sections.size());
+        for (int i = 0; i < n; ++i) {
+            const int sec = arr ? s->order[size_t(i)] : i;
+            if (sec < 0 || sec >= int(s->sections.size())) {
+                o << (i ? "," : "") << "{\"n\":\"?\",\"cor\":\"#808080\",\"c\":0}";
+                continue;
+            }
+            const auto& se = s->sections[size_t(sec)];
+            std::string name = se.name;
+            if (a && i < int(a->items.size()) && !a->items[size_t(i)].label.empty()) name = a->items[size_t(i)].label;
+            o << (i ? "," : "") << "{\"n\":" << jsonStr(name) << ",\"cor\":\"" << hexColor(sectionColor(se.name)) << "\",\"c\":" << se.lengthBars << "}";
+        }
+        o << "]";
+    } else {
+        o << ",\"secoes\":[]";
+    }
+    o << ",\"repetir\":" << (engine_->isLoopEnabled() ? "true" : "false") << ",\"fade\":" << engine_->fadeState()
+      << ",\"fadeNivel\":" << engine_->fadeLevel() << ",\"pad\":" << (engine_->isPadEnabled() ? "true" : "false") << ",\"padTom\":\""
+      << kKeys[((engine_->padKeyNow() % 12) + 12) % 12] << "\",\"clickLivre\":" << (engine_->isFreeClickOn() ? "true" : "false")
+      << ",\"clickBpm\":" << freeBpm_ << ",\"quantizacao\":" << jsonStr(kQuantNames[std::clamp(quantize_, 0, 3)]) << ",\"setlist\":[";
+    for (size_t i = 0; i < songs_.size(); ++i) {
+        const auto& e = songs_[i];
+        const int k = e.master->key;
+        o << (i ? "," : "") << "{\"t\":" << jsonStr(e.master->title) << ",\"tom\":\""
+          << (k >= 0 ? kKeys[((k + e.master->transpose) % 12 + 12) % 12] : "") << "\"" << (e.temp ? ",\"fora\":true" : "") << "}";
+    }
+    o << "]}";
+    return o.str();
+}
+
+void TesterApp::pollRemote() {
+    if (!remote_.running()) return;
+    const auto acts = remote_.takeActions();
+    for (const auto& a : acts) runRemote(a.name, a.arg);
+    const double now = ImGui::GetTime();
+    // Depois de uma ação, o motor leva um bloco de áudio para aplicar: o próximo estado já mostra.
+    if (!acts.empty() || now - remoteStateAt_ >= 0.1) {
+        remoteStateAt_ = now;
+        remote_.setState(remoteState());
+    }
+}
+
+void TesterApp::drawRemote() {
+    const float S = ui();
+    sectionTitle("Controle pelo celular  ·  Play, seções e setlist na mão");
+    ImGui::PushFont(F(uiFonts().label));
+    ImGui::TextColored(kMuted, "O celular precisa estar no mesmo Wi-Fi que este computador. Não instala nada: é só apontar a câmera para o código.");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    bool on = remote_.running();
+    if (toggleSwitch("remote", "Ligar o controle pelo celular", &on, "Abre uma página do Palco na rede local para o celular controlar o show")) {
+        if (on) startRemote();
+        else remote_.stop();
+        remoteOn_ = remote_.running();
+        saveSettings();
+    }
+    if (!remoteErr_.empty()) {
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        ImGui::TextColored(kRed, "%s", remoteErr_.c_str());
+    }
+    if (!remote_.running()) {
+        ImGui::Dummy(ImVec2(0, 12 * S));
+        return;
+    }
+    const double now = ImGui::GetTime();
+    if (now - remoteAddrsAt_ > 5.0) {  // Wi-Fi trocou, cabo conectado...
+        remoteAddrsAt_ = now;
+        remoteAddrs_ = RemoteServer::localAddresses();
+    }
+    if (remoteAddrSel_ >= int(remoteAddrs_.size())) remoteAddrSel_ = 0;
+    ImGui::Dummy(ImVec2(0, 8 * S));
+    if (remoteAddrs_.empty()) {
+        ImGui::TextColored(kAmber, "Este computador não está em nenhuma rede. Conecte no Wi-Fi (ou no roteador do palco) para usar o celular.");
+        ImGui::Dummy(ImVec2(0, 12 * S));
+        return;
+    }
+    const std::string base = "http://" + remoteAddrs_[size_t(remoteAddrSel_)] + ":" + std::to_string(remote_.port());
+    const std::string url = base + "/?c=" + remoteCode_;
+    if (url != remoteQrText_) {
+        remoteQrText_ = url;
+        const auto qr = qrcodegen::QrCode::encodeText(url.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+        remoteQrSize_ = qr.getSize();
+        remoteQr_.assign(size_t(remoteQrSize_) * size_t(remoteQrSize_), 0);
+        for (int y = 0; y < remoteQrSize_; ++y)
+            for (int x = 0; x < remoteQrSize_; ++x) remoteQr_[size_t(y) * size_t(remoteQrSize_) + size_t(x)] = qr.getModule(x, y) ? 1 : 0;
+    }
+    // QR em fundo branco (com a margem que os leitores pedem)
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float box = 184 * S;
+    const int quiet = 3;
+    const float mod = std::floor(box / float(remoteQrSize_ + 2 * quiet));
+    const float side = mod * float(remoteQrSize_ + 2 * quiet);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, p + ImVec2(side, side), col(1, 1, 1, 1), 10 * S);
+    for (int y = 0; y < remoteQrSize_; ++y)
+        for (int x = 0; x < remoteQrSize_; ++x)
+            if (remoteQr_[size_t(y) * size_t(remoteQrSize_) + size_t(x)]) {
+                const ImVec2 a = p + ImVec2(mod * float(x + quiet), mod * float(y + quiet));
+                dl->AddRectFilled(a, a + ImVec2(mod, mod), col(0, 0, 0, 1));
+            }
+    // ao lado: endereço, código e quem está conectado
+    const float tx = p.x + side + 24 * S;
+    ImGui::SetCursorScreenPos(ImVec2(tx, p.y));
+    ImGui::BeginGroup();
+    ImGui::TextColored(kMuted, "Aponte a câmera do celular para o código ou abra no navegador:");
+    ImGui::PushFont(F(uiFonts().section));
+    ImGui::TextUnformatted(base.c_str());
+    ImGui::PopFont();
+    if (remoteAddrs_.size() > 1) {  // Wi-Fi e cabo: escolher a rede em que o celular está
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "Outra rede deste computador:");
+        ImGui::PopFont();
+        ImGui::SameLine(0, 8 * S);
+        for (int i = 0; i < int(remoteAddrs_.size()); ++i) {
+            if (i == remoteAddrSel_) continue;
+            ImGui::PushID(i);
+            if (button(remoteAddrs_[size_t(i)].c_str(), BtnSecondary, ImVec2(0, 26 * S), "Usar este endereço no código QR")) remoteAddrSel_ = i;
+            ImGui::PopID();
+            ImGui::SameLine(0, 6 * S);
+        }
+        ImGui::NewLine();
+    }
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    ImGui::TextColored(kMuted, "Código:");
+    ImGui::SameLine(0, 8 * S);
+    ImGui::PushFont(F(uiFonts().num28));
+    ImGui::TextUnformatted(remoteCode_.c_str());
+    ImGui::PopFont();
+    ImGui::SameLine(0, 16 * S);
+    if (button("Novo código", BtnSecondary, ImVec2(0, 30 * S), "Troca o código: quem já estava conectado precisa ler o QR de novo")) {
+        remoteCode_ = newRemoteCode();
+        remote_.setCode(remoteCode_);
+        saveSettings();
+    }
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    const int n = remote_.clients();
+    if (n > 0) ImGui::TextColored(kAccent, n == 1 ? "1 celular conectado agora" : "%d celulares conectados agora", n);
+    else ImGui::TextColored(kMuted, "Nenhum celular conectado agora");
+    ImGui::PushFont(F(uiFonts().label));
+    ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - 8 * S);
+    ImGui::TextColored(kMuted,
+                       "No celular: Tocar é um toque; para parar, segure o botão. Tocar numa seção agenda o pulo (%s); de novo, cancela. "
+                       "Tocar numa música com outra tocando deixa ela pronta para o próximo Tocar.",
+                       kQuantNames[std::clamp(quantize_, 0, 3)]);
+#ifdef _WIN32
+    ImGui::TextColored(kMuted, "Se o celular não abrir a página: na primeira vez o Windows pergunta se o Palco pode usar a rede; escolha Permitir (rede privada).");
+#endif
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    ImGui::EndGroup();
+    ImGui::SetCursorScreenPos(ImVec2(p.x, std::max(p.y + side, ImGui::GetItemRectMax().y) + 16 * S));
+    ImGui::Dummy(ImVec2(0, 0));
+}
+
 // Teclas com vínculo aprendido não fazem a ação padrão do Palco (ex.: espaço).
 void TesterApp::syncLearnedMidi() {
     std::lock_guard<std::mutex> lock(midiMutex_);
@@ -10185,6 +10481,8 @@ void TesterApp::drawMidi() {
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8 * S);
         ImGui::TextColored(mapStatus_.rfind("Erro", 0) == 0 ? kRed : kAccent, "%s", mapStatus_.c_str());
     }
+    ImGui::Dummy(ImVec2(0, 20 * S));
+    drawRemote();
 }
 
 void TesterApp::drawHelp() {

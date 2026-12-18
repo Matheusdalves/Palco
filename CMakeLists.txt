@@ -132,7 +132,9 @@ endif()
 # O app (palco_tester): Dear ImGui com Win32 + DirectX 11 (Windows) ou GLFW + OpenGL 3 (Mac; Windows com PALCO_UI_GLFW).
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
 set(IMGUI_CORE ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp)
-set(TESTER_COMMON tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform.cpp)
+# RemoteServer: controle pelo celular (página na rede local); qrcodegen desenha o código QR.
+set(TESTER_COMMON tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform.cpp tools/tester/RemoteServer.cpp
+    third_party/qrcodegen/qrcodegen.cpp)
 set(PALCO_RES ${CMAKE_CURRENT_SOURCE_DIR}/resources)
 
 if(WIN32 AND NOT PALCO_UI_GLFW)
@@ -140,7 +142,7 @@ if(WIN32 AND NOT PALCO_UI_GLFW)
   target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
   target_link_libraries(imgui PUBLIC d3d11 d3dcompiler dxgi dwmapi)
   add_executable(palco_tester WIN32 tools/tester/main_win32.cpp ${TESTER_COMMON} tools/tester/res/palco.rc)
-  target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui ole32 shell32 uuid)
+  target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui ole32 shell32 uuid ws2_32)
   if(MINGW)
     target_link_options(palco_tester PRIVATE -static -municode)
   elseif(MSVC)
@@ -180,7 +182,7 @@ elseif(PALCO_UI_GLFW)
   target_include_directories(palco_tester PRIVATE third_party/stb)
   target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui)
   if(WIN32)
-    target_link_libraries(palco_tester PRIVATE ole32 shell32 uuid)
+    target_link_libraries(palco_tester PRIVATE ole32 shell32 uuid ws2_32)
     # fontes livres e logo ao lado do .exe (o build GLFW não tem o recurso .rc)
     add_custom_command(TARGET palco_tester POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${PALCO_RES}/fonts $<TARGET_FILE_DIR:palco_tester>/fonts
@@ -197,6 +199,9 @@ elseif(PALCO_UI_GLFW)
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${PALCO_VERSION}"
       MACOSX_BUNDLE_ICON_FILE "Palco.icns")
   endif()
+endif()
+if(TARGET palco_tester)
+  target_include_directories(palco_tester PRIVATE third_party/qrcodegen)
 endif()
 
 enable_testing()
