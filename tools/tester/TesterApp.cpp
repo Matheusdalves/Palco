@@ -4490,9 +4490,18 @@ void TesterApp::applyGrid(Entry& e, double bpm, int beats, double offsetSec) {
 }
 
 // Painel "Começo da seção": escolhe entre todas as seções ou só a escolhida e quantos compassos mover.
-void TesterApp::drawShiftPanel(Entry& e, int si) {
+void TesterApp::drawShiftPanel(Entry& e, int si0) {
     const float S = ui();
-    const bool one = si >= 0 && si < int(e.master->sections.size());
+    const int nsec = int(e.master->sections.size());
+    // A seção vem do item selecionado (ou da seção clicada na onda), mas dá para trocar aqui mesmo,
+    // sem fechar o painel (um clique fora fecharia o painel sem selecionar nada).
+    if (ImGui::IsWindowAppearing() || shiftSecFor_ != si0) {
+        shiftSec_ = si0;
+        shiftSecFor_ = si0;
+    }
+    int si = shiftSec_;
+    if (si >= nsec) si = shiftSec_ = nsec - 1;
+    const bool one = si >= 0 && si < nsec;
     if (!one) secAllShift_ = true;
     ImGui::PushFont(F(uiFonts().title));
     ImGui::TextUnformatted("Começo da seção");
@@ -4500,11 +4509,24 @@ void TesterApp::drawShiftPanel(Entry& e, int si) {
     ImGui::TextColored(kMuted, "Mova quando a guia avisa antes de a banda entrar.");
     ImGui::Dummy(ImVec2(0, 6 * S));
     const float w = 300 * S;
-    std::string only = "Só esta";
-    if (one) only = "Só " + e.master->sections[size_t(si)].name;
-    const char* items[2] = {"Todas as seções", only.c_str()};
+    const char* items[2] = {"Todas as seções", "Só uma seção"};
     int cur = secAllShift_ ? 0 : 1;
     if (segmented("shiftscope", items, 2, &cur, w)) secAllShift_ = cur == 0 || !one;
+    if (!secAllShift_ && one) {
+        ImGui::Dummy(ImVec2(0, 8 * S));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Seção");
+        ImGui::SameLine(0, 12 * S);
+        pushFieldStyle(36);
+        ImGui::SetNextItemWidth(w - 64 * S);
+        if (ImGui::BeginCombo("##shiftsec", e.master->sections[size_t(si)].name.c_str())) {
+            for (int k = 0; k < nsec; ++k)
+                if (ImGui::Selectable((e.master->sections[size_t(k)].name + "##s" + std::to_string(k)).c_str(), k == si)) shiftSec_ = k;
+            ImGui::EndCombo();
+        }
+        popFieldStyle();
+        si = shiftSec_;
+    }
     ImGui::Dummy(ImVec2(0, 8 * S));
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Mover");

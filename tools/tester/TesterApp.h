@@ -634,6 +634,7 @@ private:
     std::string reimportPalco_;
     bool reviewOpen_ = false;
     bool secAllShift_ = true;  // menu da seção: deslocar todas (caixinha) ou só a escolhida
+    int shiftSec_ = -1, shiftSecFor_ = -2;  // seção escolhida no painel do começo da seção
     int secShiftBars_ = 1;     // quantos compassos
     std::set<std::string> reviewSkip_;  // "Depois": não pergunta de novo nesta execução
     void addDevice(int idx);
