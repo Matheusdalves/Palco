@@ -4,7 +4,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
 project(palco_engine LANGUAGES C CXX)
 
 # Versão do Palco (instalador do Windows, Info.plist do Mac). Ex.: -DPALCO_VERSION=38.0.1
-set(PALCO_VERSION "38.1.0" CACHE STRING "Versão do Palco (X.Y.Z)")
+set(PALCO_VERSION "38.2.0" CACHE STRING "Versão do Palco (X.Y.Z)")
 # Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
 option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
 # Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
