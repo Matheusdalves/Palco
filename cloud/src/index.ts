@@ -4,12 +4,13 @@
 // Os VS ficam no R2: <usuário>/<música>/<caminho do arquivo>.
 import { AwsClient } from "aws4fetch";
 import { DEVICES_PAGE } from "./site";
+import type { Db, ObjectStore } from "./db";
 import { EXTRA_DEVICE, findPlan, GRACE_DAYS, INCLUDED_DEVICES, MAX_DEVICES, MAX_FILES_PER_SONG, MAX_SONG_BYTES, PLANS, priceCents } from "./plans";
 
 export interface Env {
-  DB: D1Database;
-  VS: R2Bucket;
-  ENVIRONMENT?: string;            // "dev" devolve o código de login na resposta (sem e-mail)
+  DB: Db;
+  VS: ObjectStore;
+  ENVIRONMENT?: string;            // "dev" devolve o código de login na resposta (sem e-mail); em produção NUNCA "dev"
   APP_SECRET: string;              // assina os links de envio/download no modo sem credenciais do R2
   PUBLIC_URL?: string;             // ex.: https://nuvem.palco.app
   DEVICES_URL?: string;            // página "Meus dispositivos" do site (ex.: https://palco.app/conta.html#dispositivos)
@@ -230,7 +231,7 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
     const known = await env.DB.prepare("SELECT 1 FROM devices WHERE user_id = ? AND id = ?").bind(user.id, deviceId).first();
     if (!known) {
       const ent = await entitlement(env, user.id);
-      const used = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND platform <> 'web'").bind(user.id).first<{ n: number }>();
+      const used = await env.DB.prepare("SELECT COUNT(*)::int AS n FROM devices WHERE user_id = ? AND platform <> 'web'").bind(user.id).first<{ n: number }>();
       if ((used?.n ?? 0) >= ent.deviceLimit) {
         const url = devicesUrl(env, req);
         throw new HttpError(
@@ -257,7 +258,7 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
 
 // Aparelhos liberados: os mais antigos, até o limite do plano (se o plano diminuir, os mais novos ficam bloqueados).
 async function liveDevices(env: Env, userId: string, limit: number) {
-  const { results } = await env.DB.prepare("SELECT id, name, platform, created_at, last_seen FROM devices WHERE user_id = ? ORDER BY created_at, rowid")
+  const { results } = await env.DB.prepare("SELECT id, name, platform, created_at, last_seen FROM devices WHERE user_id = ? ORDER BY created_at, id")
     .bind(userId)
     .all<{ id: string; name: string; platform: string; created_at: number; last_seen: number }>();
   let used = 0;
@@ -273,7 +274,7 @@ async function accountInfo(env: Env, userId: string, deviceId: string) {
   const ent = await entitlement(env, userId);
   const user = await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(userId).first<{ email: string }>();
   const devices = await liveDevices(env, userId, ent.deviceLimit);
-  const songs = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total_bytes), 0) AS b FROM songs WHERE user_id = ?")
+  const songs = await env.DB.prepare("SELECT COUNT(*)::int AS n, COALESCE(SUM(total_bytes), 0) AS b FROM songs WHERE user_id = ?")
     .bind(userId)
     .first<{ n: number; b: number }>();
   const me = devices.find((d) => d.id === deviceId);
@@ -404,7 +405,7 @@ async function createSong(req: Request, env: Env, s: Session): Promise<Response>
         .bind(title, String(b.artist ?? ""), String(b.key ?? ""), Number(b.bpm) || 0, total, now(), songId),
     ]);
   } else {
-    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM songs WHERE user_id = ?").bind(s.userId).first<{ n: number }>();
+    const n = await env.DB.prepare("SELECT COUNT(*)::int AS n FROM songs WHERE user_id = ?").bind(s.userId).first<{ n: number }>();
     if ((n?.n ?? 0) >= ent.songLimit)
       throw new HttpError(409, "limite_musicas", `Seu plano guarda ${ent.songLimit} músicas. Remova uma ou mude de plano.`);
     songId = crypto.randomUUID();
@@ -605,7 +606,7 @@ async function asaasWebhook(req: Request, env: Env): Promise<Response> {
   if (ev.event === "PAYMENT_CONFIRMED" || ev.event === "PAYMENT_RECEIVED") {
     const due = Date.parse(ev.payment?.dueDate ?? "") / 1000 || now();
     const until = due + (row.period === "anual" ? 366 : 31) * DAY;
-    await env.DB.prepare("UPDATE subscriptions SET status = 'ativa', paid_until = MAX(paid_until, ?), updated_at = ? WHERE asaas_subscription_id = ?")
+    await env.DB.prepare("UPDATE subscriptions SET status = 'ativa', paid_until = GREATEST(paid_until, ?), updated_at = ? WHERE asaas_subscription_id = ?")
       .bind(until, now(), subId)
       .run();
   } else if (ev.event === "PAYMENT_OVERDUE") {

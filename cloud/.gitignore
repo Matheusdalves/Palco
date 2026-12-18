@@ -1,3 +1,5 @@
 node_modules/
-.wrangler/
+.netlify/
+.env
 .dev.vars
+.wrangler/

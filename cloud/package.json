@@ -3,17 +3,18 @@
   "private": true,
   "version": "0.1.0",
   "scripts": {
-    "dev": "wrangler dev",
-    "db:local": "wrangler d1 execute palco --local --file=schema.sql",
     "typecheck": "tsc --noEmit",
-    "test": "node test/e2e.mjs"
+    "test": "tsx test/e2e.mjs"
   },
   "dependencies": {
-    "aws4fetch": "^1.0.20"
+    "aws4fetch": "^1.0.20",
+    "@neondatabase/serverless": "^1.0.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20251201.0",
+    "@netlify/functions": "^4.0.0",
+    "@electric-sql/pglite": "^0.3.0",
     "typescript": "^5.6.0",
-    "wrangler": "^4.0.0"
+    "tsx": "^4.19.0",
+    "@types/node": "^22.0.0"
   }
 }

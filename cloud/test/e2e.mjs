@@ -1,9 +1,38 @@
-// Teste de ponta a ponta da Nuvem do Palco contra o servidor local (npx wrangler dev).
-// Uso: npm run db:local && (npx wrangler dev --port 8787 &) && npm test
-import { createHash } from "node:crypto";
-import { execSync } from "node:child_process";
+// Teste de ponta a ponta da Nuvem do Palco: o mesmo código da Netlify Function, com Postgres em memória (PGlite).
+// Uso: npm test      (opcional: PALCO_LICENCA_PUB=<hex> confere a assinatura com a chave pública)
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import { ensureSchema, makeDb } from "../src/db.ts";
+import * as mod from "../src/index.ts";
+const handler = mod.default?.fetch ? mod.default : mod.default.default;
 
-const BASE = process.env.PALCO_NUVEM ?? "http://127.0.0.1:8787";
+const BASE = "http://palco.test";
+const pg = new PGlite();
+const query = async (text, params) => (await pg.query(text, params)).rows;
+await ensureSchema(query);
+
+// armazenamento de arquivos em memória (só nos testes; em produção os links vão para um S3)
+const mem = new Map();
+const VS = {
+  async put(k, body) { mem.set(k, Buffer.from(await new Response(body).arrayBuffer())); },
+  async get(k) { const b = mem.get(k); return b ? { body: new Response(b).body, size: b.length } : null; },
+  async head(k) { const b = mem.get(k); return b ? { size: b.length } : null; },
+  async list({ prefix }) { return { objects: [...mem.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })) }; },
+  async delete(keys) { for (const k of [].concat(keys)) mem.delete(k); },
+};
+const { publicKey: lp, privateKey: lk } = generateKeyPairSync("ed25519");
+if (!process.env.PALCO_LICENCA_PUB) process.env.PALCO_LICENCA_PUB = Buffer.from(lp.export({ format: "jwk" }).x, "base64url").toString("hex");
+const env = {
+  DB: makeDb(query), VS, ENVIRONMENT: "dev", APP_SECRET: "teste", ASAAS_WEBHOOK_TOKEN: "webhook-teste",
+  LICENSE_PRIVATE_JWK: JSON.stringify(lk.export({ format: "jwk" })),
+};
+// fetch do teste: tudo que é do servidor vai direto para o handler
+const realFetch = globalThis.fetch;
+globalThis.fetch = (url, init) => {
+  const u = String(url);
+  return u.startsWith(BASE) ? handler.fetch(new Request(u, init), env) : realFetch(url, init);
+};
+
 let ok = 0;
 const check = (cond, msg) => {
   if (!cond) {
@@ -50,13 +79,10 @@ check(noPlan.status === 402, "sem plano não envia");
 
 // simula a assinatura criada pelo checkout (Asaas não configurado no teste) e o aviso de pagamento
 const uid = (await call("GET", "/v1/me", { token: T })).data;
-const userId = execSync(
-  `npx wrangler d1 execute palco --local --json --command "SELECT id FROM users WHERE email = '${email}'"`,
-  { encoding: "utf8" },
-).match(/"id":\s*"([^"]+)"/)[1];
-execSync(
-  `npx wrangler d1 execute palco --local --command "INSERT INTO subscriptions (user_id, plan, period, extra_devices, status, paid_until, asaas_subscription_id, updated_at) VALUES ('${userId}', 'nuvem20', 'mensal', 0, 'pendente', 0, 'sub_${userId}', 0)"`,
-  { stdio: "ignore" },
+const userId = (await query("SELECT id FROM users WHERE email = $1", [email]))[0].id;
+await query(
+  "INSERT INTO subscriptions (user_id, plan, period, extra_devices, status, paid_until, asaas_subscription_id, updated_at) VALUES ($1, 'nuvem20', 'mensal', 0, 'pendente', 0, $2, 0)",
+  [userId, `sub_${userId}`],
 );
 const wrongHook = await fetch(BASE + "/v1/webhooks/asaas", { method: "POST", body: "{}", headers: { "asaas-access-token": "x" } });
 check(wrongHook.status === 401, "webhook com token errado é recusado");
@@ -131,6 +157,11 @@ check((await fetch(tampered)).status === 403, "link adulterado é recusado");
     check(verify(null, Buffer.from(payload), pub, sig), "assinatura confere com a chave pública");
   }
   check((await call("POST", "/v1/license", {})).status === 401, "licença exige login");
+  env.CORTESIA_EMAILS = `outro@x.com, ${email.toUpperCase()}`;
+  const C = await call("POST", "/v1/license", { token: T });
+  const cp = Buffer.from(C.data.license.split(".")[0], "base64url").toString();
+  check(C.data.pro === true && cp.includes("pro=1") && cp.includes("plano=cortesia"), "testador (CORTESIA_EMAILS) recebe o Palco Pro");
+  delete env.CORTESIA_EMAILS;
 }
 
 check((await call("DELETE", `/v1/songs/${created.data.id}`, { token: T })).status === 200, "música removida");

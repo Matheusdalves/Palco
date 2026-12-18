@@ -1,0 +1,8 @@
+# Nuvem do Palco no Netlify, com deploy automático a cada push no GitHub.
+[build]
+  command = "npm run typecheck"
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
