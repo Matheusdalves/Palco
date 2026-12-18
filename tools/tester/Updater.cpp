@@ -18,9 +18,7 @@
 #include <unistd.h>
 #endif
 
-#ifndef PALCO_VERSION_STR
-#define PALCO_VERSION_STR "0.0.0"
-#endif
+#include "PalcoVersion.h"  // gerado pelo CMake: PALCO_VERSION_STR
 
 namespace fs = std::filesystem;
 
