@@ -1,0 +1,8 @@
+{
+  "name": "palco-site",
+  "private": true,
+  "description": "Site do Palco e nuvem (login, licença, acesso) no Netlify. O app em C++ não usa este package.json.",
+  "dependencies": {
+    "@netlify/database": "^2.0.5"
+  }
+}

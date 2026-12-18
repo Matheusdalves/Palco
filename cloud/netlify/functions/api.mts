@@ -1,18 +1,16 @@
 // Nuvem do Palco no Netlify: uma Function que atende /v1/* e /dispositivos.
-// Banco: Netlify DB (Neon Postgres), variável NETLIFY_DATABASE_URL criada pelo próprio Netlify.
-import { neon } from "@neondatabase/serverless";
+import { getDatabase } from "@netlify/database";
 import type { Config, Context } from "@netlify/functions";
 import { ensureSchema, makeDb, noStore, type Query } from "../../src/db";
 import handler, { type Env } from "../../src/index";
 
 let query: Query | null = null;
 
+// Banco: Netlify Database (Postgres). O Netlify cria o banco no deploy e entrega a conexão sozinho.
 function getQuery(): Query {
   if (query) return query;
-  const url = process.env.NETLIFY_DATABASE_URL ?? process.env.DATABASE_URL;
-  if (!url) throw new Error("Banco de dados não configurado (NETLIFY_DATABASE_URL).");
-  const sql = neon(url);
-  query = (text, params) => sql.query(text, params as unknown[]) as Promise<Record<string, unknown>[]>;
+  const db = getDatabase();
+  query = async (text, params) => (await db.pool.query(text, params as unknown[])).rows as Record<string, unknown>[];
   return query;
 }
 
