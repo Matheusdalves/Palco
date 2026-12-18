@@ -18,10 +18,24 @@
   <div class="prog" aria-hidden="true"><i id="prog"></i></div>
 </div></div></header>
 <main>
-<section class="hero" style="padding-bottom:24px"><div class="w"><div class="hd"><span class="st wip"><i></i>Em ensaio</span><h1>Minha conta</h1><p class="lead">Entre com o seu e-mail para ver a sua assinatura e cuidar dos aparelhos ligados à sua conta.</p></div></div></section>
+<section class="hero" style="padding-bottom:24px"><div class="w"><div class="hd"><span class="st wip"><i></i>Em ensaio</span><h1>Minha conta</h1><p class="lead">Crie a sua conta ou entre. O download do Palco é liberado por nós, conta por conta, durante o ensaio.</p></div></div></section>
 <section class="sec" style="padding-top:8px"><div class="w two">
-  <div class="panel box"><h3>Entrar</h3><p>Sem senha: você recebe um código no seu e-mail.</p>
-    <div class="form"><label for="em">E-mail</label><input id="em" type="email" placeholder="voce@exemplo.com" disabled><span class="off" aria-disabled="true">Receber código (em breve)</span></div></div>
+  <div class="panel box" id="cx">
+    <div id="vOut">
+      <div class="seg" role="group" aria-label="Entrar ou criar conta" style="justify-self:start"><button type="button" id="tIn" aria-pressed="true">Entrar</button><button type="button" id="tNew" aria-pressed="false">Criar conta</button></div>
+      <form class="form" id="f" style="margin-top:14px" autocomplete="on">
+        <label for="em">E-mail</label><input id="em" type="email" placeholder="voce@exemplo.com" autocomplete="email" required>
+        <label for="pw">Senha</label><input id="pw" type="password" placeholder="pelo menos 8 caracteres" autocomplete="current-password" minlength="8" required>
+        <button class="pbtn" id="go" type="submit">Entrar</button>
+        <div class="msg" id="msg" role="status" aria-live="polite"></div>
+      </form>
+    </div>
+    <div id="vIn" hidden>
+      <h3 id="hi">Olá</h3>
+      <div id="stt" style="margin:10px 0"></div>
+      <div class="row"><a class="pbtn" id="dl" href="baixar.html" hidden>Ir para o download</a><a class="pbtn ghost" id="adm" href="admin.html" hidden>Painel do administrador</a><button class="pbtn ghost" id="out" type="button">Sair</button></div>
+    </div>
+  </div>
   <div class="panel box" id="dispositivos"><h3>Meus dispositivos</h3><p>Cada plano inclui 3 aparelhos. Se você entrar num aparelho novo com o limite atingido, o app avisa e traz você para cá. Aqui dá para remover um aparelho ou adicionar um extra por R$ 4,90 por mês.</p>
     <div class="empty">Depois de entrar, os seus aparelhos aparecem aqui.</div></div>
 </div></section>
@@ -34,6 +48,20 @@
   <div><h4>Conta</h4><ul><li><a href="conta.html">Entrar</a></li><li><a href="conta.html#dispositivos">Meus dispositivos</a></li></ul></div>
 </div></footer>
 
+<script src="js/conta.js"></script>
+<script>
+(()=>{const $=id=>document.getElementById(id);let mode='in';
+const setMode=m=>{mode=m;$('tIn').setAttribute('aria-pressed',m==='in');$('tNew').setAttribute('aria-pressed',m==='new');$('go').textContent=m==='in'?'Entrar':'Criar conta';$('pw').autocomplete=m==='in'?'current-password':'new-password';$('msg').textContent='';$('msg').className='msg'};
+$('tIn').onclick=()=>setMode('in');$('tNew').onclick=()=>setMode('new');
+async function show(){const a=await PalcoConta.me();$('vOut').hidden=!!a;$('vIn').hidden=!a;if(!a)return;
+$('hi').textContent='Olá, '+a.email;
+$('stt').innerHTML=a.access?'<span class="tag ok">Acesso liberado</span><p style="margin-top:8px">Você já pode baixar o Palco.</p>':'<span class="tag wait">Aguardando liberação</span><p style="margin-top:8px">Sua conta foi criada. Assim que o acesso for liberado, o botão de download aparece aqui. Volte e entre de novo para conferir.</p>';
+$('dl').hidden=!a.access;$('adm').hidden=!a.admin}
+$('f').addEventListener('submit',async e=>{e.preventDefault();const m=$('msg');m.className='msg';m.textContent='Um momento…';$('go').disabled=true;
+const r=await PalcoConta.enter(mode==='new'?'register':'login',$('em').value.trim(),$('pw').value);$('go').disabled=false;
+if(r.status===200){$('pw').value='';show()}else{m.className='msg bad';m.textContent=r.data.message||'Não deu certo. Tente de novo.'}});
+$('out').onclick=async()=>{await PalcoConta.logout();show()};show()})();
+</script>
 <script>
 (()=>{const p=document.getElementById('prog');const u=()=>{const h=document.documentElement;const m=h.scrollHeight-innerHeight;p.style.width=(m>0?h.scrollTop/m*100:0)+'%'};addEventListener('scroll',u,{passive:true});u();
 document.addEventListener('click',e=>{document.querySelectorAll('details.mm[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')})});

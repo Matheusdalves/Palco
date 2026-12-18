@@ -236,3 +236,16 @@ footer{margin-top:clamp(40px,6vw,80px);border-top:1px solid var(--line);padding-
 .wv{height:28px;margin-top:14px;width:160px;background:var(--aurora);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 28'%3E%3Cpath d='M0 14h30c8 0 10-12 18-12s10 24 18 24 10-20 18-20 10 16 18 16 8-8 14-8h44' fill='none' stroke='black' stroke-width='2.5'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 28'%3E%3Cpath d='M0 14h30c8 0 10-12 18-12s10 24 18 24 10-20 18-20 10 16 18 16 8-8 14-8h44' fill='none' stroke='black' stroke-width='2.5'/%3E%3C/svg%3E") center/contain no-repeat}
 @media(max-width:760px){.ft{grid-template-columns:repeat(2,minmax(0,1fr))}.ft>div:first-child{grid-column:1/-1}}
 [hidden]{display:none!important}
+
+/* Conta, administrador e download liberado */
+.pbtn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 22px;border-radius:14px;border:0;background:linear-gradient(135deg,var(--a1),var(--a2));color:#0b0b10;font:inherit;font-weight:700;font-size:15px;text-decoration:none;cursor:pointer}
+.pbtn:hover{filter:brightness(1.08)}.pbtn[disabled]{opacity:.55;cursor:default}
+.pbtn.ghost{background:transparent;color:var(--ink);border:1px solid var(--edge)}
+.pbtn.small{min-height:38px;padding:0 14px;font-size:14px;border-radius:11px}
+.msg{min-height:22px;font-size:15px;color:var(--mute)}.msg.bad{color:#ff9f6e}.msg.good{color:var(--ok)}
+.utable{width:100%;border-collapse:collapse;font-size:15px}
+.utable th,.utable td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.utable th{color:var(--mute);font-weight:600;font-size:13px}
+.tag{display:inline-block;padding:3px 10px;border-radius:7px;font-size:13px;font-weight:700;background:var(--panel2);color:var(--mute)}
+.tag.ok{background:rgba(52,199,89,.16);color:var(--ok)}.tag.wait{background:rgba(255,159,10,.16);color:#ffb340}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}

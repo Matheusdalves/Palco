@@ -31,6 +31,10 @@ export interface Env {
   LICENSE_DAYS?: string;           // padrão 30
   // testadores: e-mails (separados por vírgula) que recebem o Palco Pro sem pagar. Só para a fase de testes.
   CORTESIA_EMAILS?: string;
+  ADMIN_EMAILS?: string;           // e-mails dos administradores (separados por vírgula); a senha deles é ADMIN_KEY
+  DOWNLOAD_URL_WINDOWS?: string;   // endereço do instalador (só entregue a quem foi liberado)
+  DOWNLOAD_URL_MAC?: string;
+  ADMIN_KEY?: string;              // chave para ler o registro de avisos da Kiwify (GET /v1/admin/webhook-log?chave=...)
 }
 
 const DAY = 86400;
@@ -221,11 +225,22 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
   }
   await env.DB.prepare("DELETE FROM codes WHERE email = ?").bind(email).run();
 
+  const user = await getOrCreateUser(env, email);
+  return openSession(env, req, user.id, deviceId, String(b.device_name ?? platform), platform);
+}
+
+async function getOrCreateUser(env: Env, email: string): Promise<{ id: string }> {
   let user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
   if (!user) {
     user = { id: crypto.randomUUID() };
     await env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)").bind(user.id, email, now()).run();
   }
+  return user;
+}
+
+// Abre a sessão: confere o limite de aparelhos, registra o aparelho e devolve o token.
+async function openSession(env: Env, req: Request, userId: string, deviceId: string, deviceName: string, platform: string): Promise<Response> {
+  const user = { id: userId };
   // Limite de aparelhos: um aparelho novo além do limite não entra; o cliente remove um no site.
   if (!UNCOUNTED_PLATFORMS.has(platform)) {
     const known = await env.DB.prepare("SELECT 1 FROM devices WHERE user_id = ? AND id = ?").bind(user.id, deviceId).first();
@@ -243,7 +258,7 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
       }
     }
   }
-  const name = String(b.device_name ?? platform).slice(0, 80);
+  const name = deviceName.slice(0, 80);
   await env.DB.prepare(
     "INSERT INTO devices (user_id, id, name, platform, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen",
   )
@@ -290,6 +305,8 @@ async function accountInfo(env: Env, userId: string, deviceId: string) {
     bytes_used: songs?.b ?? 0,
     device_limit: ent.deviceLimit,
     devices,
+    access: await hasAccess(env, user?.email ?? ""),   // liberado pelo administrador (ou testador/admin)
+    admin: isAdminEmail(env, user?.email ?? ""),
     // este aparelho pode usar o Palco Live?
     this_device_allowed: !!me && me.allowed,
     devices_page: "/dispositivos",
@@ -477,6 +494,134 @@ async function downloadSong(req: Request, env: Env, s: Session, songId: string):
   return json({ id: songId, files });
 }
 
+// ---------------------------------------------------------------- senha, administrador e liberação de acesso
+
+const listEnv = (v?: string) => (v ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+const isAdminEmail = (env: Env, email: string) => listEnv(env.ADMIN_EMAILS).includes(email.toLowerCase());
+
+async function pbkdf2(password: string, saltHex: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const salt = new Uint8Array(saltHex.match(/../g)!.map((h) => parseInt(h, 16)));
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 100000 }, key, 256));
+}
+
+const sameText = async (a: string, b: string) => (await sha256(a)) === (await sha256(b));
+
+// Quem pode baixar e usar o Palco: administradores, testadores (CORTESIA_EMAILS) e quem o admin liberou.
+async function hasAccess(env: Env, email: string): Promise<boolean> {
+  if (isAdminEmail(env, email) || isCortesia(env, email)) return true;
+  return !!(await env.DB.prepare("SELECT 1 FROM access WHERE email = ?").bind(email.toLowerCase()).first());
+}
+
+// Trava de tentativas erradas: 5 erros seguidos bloqueiam o e-mail por 15 minutos.
+async function checkLocked(env: Env, email: string) {
+  const f = await env.DB.prepare("SELECT n, until FROM login_fail WHERE email = ?").bind(email).first<{ n: number; until: number }>();
+  if (f && f.until > now()) throw new HttpError(429, "bloqueado", "Muitas tentativas erradas. Espere 15 minutos e tente de novo.");
+}
+async function registerFail(env: Env, email: string) {
+  const f = await env.DB.prepare("SELECT n, until FROM login_fail WHERE email = ?").bind(email).first<{ n: number; until: number }>();
+  const n = (f && !(f.until > 0 && f.until <= now()) ? f.n : 0) + 1;
+  const until = n >= 5 ? now() + 15 * 60 : 0;
+  await env.DB.prepare("INSERT INTO login_fail (email, n, until) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET n = excluded.n, until = excluded.until")
+    .bind(email, n, until)
+    .run();
+}
+
+function webDevice(b: { device_id?: string; device_name?: string; platform?: string }) {
+  const platform = String(b.platform ?? "web");
+  if (!["windows", "mac", "linux", "ios", "android", "web"].includes(platform)) throw new HttpError(400, "plataforma_invalida", "Plataforma inválida.");
+  const deviceId = String(b.device_id ?? "").trim() || `web-${randomHex(12)}`;
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) throw new HttpError(400, "aparelho_invalido", "Identificação do aparelho inválida.");
+  return { platform, deviceId, name: String(b.device_name ?? (platform === "web" ? "Navegador" : platform)) };
+}
+
+async function authRegister(req: Request, env: Env): Promise<Response> {
+  const b = await body<{ email: string; password: string; device_id?: string; device_name?: string; platform?: string }>(req);
+  const email = normEmail(b.email);
+  const password = String(b.password ?? "");
+  if (password.length < 8 || password.length > 200) throw new HttpError(400, "senha_curta", "A senha precisa ter pelo menos 8 caracteres.");
+  if (isAdminEmail(env, email)) throw new HttpError(403, "email_reservado", "Este e-mail é do administrador: entre com a senha de administrador.");
+  const dev = webDevice(b);
+  const existing = await env.DB.prepare("SELECT id, pw_hash FROM users WHERE email = ?").bind(email).first<{ id: string; pw_hash: string | null }>();
+  if (existing?.pw_hash) throw new HttpError(409, "conta_existe", "Já existe uma conta com este e-mail. Entre com a sua senha.");
+  const user = existing ?? (await getOrCreateUser(env, email));
+  const salt = randomHex(16);
+  await env.DB.prepare("UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?").bind(await pbkdf2(password, salt), salt, user.id).run();
+  return openSession(env, req, user.id, dev.deviceId, dev.name, dev.platform);
+}
+
+async function authLogin(req: Request, env: Env): Promise<Response> {
+  const b = await body<{ email: string; password: string; device_id?: string; device_name?: string; platform?: string }>(req);
+  const email = normEmail(b.email);
+  const password = String(b.password ?? "");
+  const dev = webDevice(b);
+  await checkLocked(env, email);
+  let ok = false;
+  let userId = "";
+  if (isAdminEmail(env, email)) {
+    // o administrador entra com o e-mail dele e a senha ADMIN_KEY (nada guardado no banco)
+    ok = !!env.ADMIN_KEY && (await sameText(password, env.ADMIN_KEY));
+    if (ok) userId = (await getOrCreateUser(env, email)).id;
+  } else {
+    const u = await env.DB.prepare("SELECT id, pw_hash, pw_salt FROM users WHERE email = ?").bind(email).first<{ id: string; pw_hash: string | null; pw_salt: string | null }>();
+    if (u?.pw_hash && u.pw_salt) {
+      ok = (await pbkdf2(password, u.pw_salt)) === u.pw_hash;
+      userId = u.id;
+    } else {
+      await pbkdf2(password, "00".repeat(16)); // gasta o mesmo tempo, para não revelar quais e-mails existem
+    }
+  }
+  if (!ok) {
+    await registerFail(env, email);
+    throw new HttpError(401, "senha_errada", "E-mail ou senha incorretos.");
+  }
+  await env.DB.prepare("DELETE FROM login_fail WHERE email = ?").bind(email).run();
+  return openSession(env, req, userId, dev.deviceId, dev.name, dev.platform);
+}
+
+async function requireAdmin(env: Env, s: Session) {
+  if (!isAdminEmail(env, s.email)) throw new HttpError(403, "sem_permissao", "Só o administrador pode fazer isso.");
+}
+
+// Lista de pessoas: quem criou conta e quem foi liberado antes de criar.
+async function adminUsers(env: Env, s: Session): Promise<Response> {
+  await requireAdmin(env, s);
+  const { results } = await env.DB.prepare(
+    "SELECT u.email AS email, u.created_at AS created_at, (SELECT MAX(last_seen) FROM sessions WHERE user_id = u.id) AS last_seen, (a.email IS NOT NULL) AS granted, a.granted_at AS granted_at FROM users u LEFT JOIN access a ON a.email = u.email UNION ALL SELECT a.email, 0, NULL, TRUE, a.granted_at FROM access a WHERE a.email NOT IN (SELECT email FROM users) ORDER BY 2 DESC",
+  ).all<{ email: string; created_at: number; last_seen: number | null; granted: boolean; granted_at: number | null }>();
+  return json({
+    users: results.map((r) => ({
+      email: r.email,
+      created_at: r.created_at,
+      last_seen: r.last_seen,
+      granted: !!r.granted || isAdminEmail(env, r.email) || isCortesia(env, r.email),
+      admin: isAdminEmail(env, r.email),
+      sem_conta: Number(r.created_at) === 0,
+    })),
+  });
+}
+
+async function adminAccess(req: Request, env: Env, s: Session): Promise<Response> {
+  await requireAdmin(env, s);
+  const b = await body<{ email: string; grant: boolean }>(req);
+  const email = normEmail(b.email);
+  if (b.grant) {
+    await env.DB.prepare("INSERT INTO access (email, granted_at, granted_by) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING").bind(email, now(), s.email).run();
+  } else {
+    await env.DB.prepare("DELETE FROM access WHERE email = ?").bind(email).run();
+  }
+  return json({ ok: true, email, granted: !!b.grant });
+}
+
+// O site pede o endereço do instalador; só quem foi liberado recebe.
+async function downloadLink(env: Env, s: Session, os: string): Promise<Response> {
+  if (!(await hasAccess(env, s.email))) throw new HttpError(403, "sem_acesso", "Seu acesso ainda não foi liberado. Assim que o administrador liberar, o download aparece aqui.");
+  const url = os === "windows" ? env.DOWNLOAD_URL_WINDOWS : os === "mac" ? env.DOWNLOAD_URL_MAC : undefined;
+  if (os !== "windows" && os !== "mac") throw new HttpError(404, "sistema", "Sistema desconhecido.");
+  if (!url) throw new HttpError(503, "download_nao_configurado", "O instalador ainda não foi publicado.");
+  return json({ url });
+}
+
 // ---------------------------------------------------------------- licença do computador
 
 function b64url(bytes: ArrayBuffer | Uint8Array | string): string {
@@ -506,19 +651,42 @@ async function issueLicense(env: Env, req: Request, s: Session): Promise<Respons
       url: devicesUrl(env, req),
     });
   const cortesia = isCortesia(env, s.email);
-  const pro = cortesia || info.pro;
+  const pro = cortesia || info.pro || info.access;
   const days = Math.max(1, Math.min(90, parseInt(env.LICENSE_DAYS ?? "30", 10) || 30));
   const t = now();
   const license = await signLicense(env, {
     v: 1,
     email: s.email,
-    plano: cortesia ? "cortesia" : info.plan?.id ?? "sem_plano",
+    plano: cortesia || (info.access && !info.pro) ? "cortesia" : info.plan?.id ?? "sem_plano",
     pro: pro ? 1 : 0,
     aparelho: s.deviceId,
     emitida: t,
     vence: t + days * DAY,
   });
-  return json({ license, pro, plan: cortesia ? "cortesia" : info.plan?.id ?? null, message: pro ? "" : "Esta conta ainda não tem o Palco Pro. Assine no site." });
+  return json({ license, pro, plan: cortesia || (info.access && !info.pro) ? "cortesia" : info.plan?.id ?? null, message: pro ? "" : "Esta conta ainda não tem o Palco Pro. Assine no site." });
+}
+
+// ---------------------------------------------------------------- avisos da Kiwify (só registro, por enquanto)
+
+// Guarda o aviso cru (cabeçalhos, endereço e corpo) para conferirmos o formato real antes de liberar planos por ele.
+async function kiwifyLog(req: Request, env: Env): Promise<Response> {
+  const raw = (await req.text()).slice(0, 20000);
+  const headers: Record<string, string> = {};
+  for (const [k, v] of req.headers) if (/^(x-kiwify|content-type|user-agent|x-signature|signature)/i.test(k)) headers[k] = v.slice(0, 500);
+  const u = new URL(req.url);
+  await env.DB.prepare("INSERT INTO webhook_log (id, received_at, source, headers, query, body) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(crypto.randomUUID(), now(), "kiwify", JSON.stringify(headers), u.search.slice(0, 500), raw)
+    .run();
+  await env.DB.prepare("DELETE FROM webhook_log WHERE id NOT IN (SELECT id FROM webhook_log ORDER BY received_at DESC LIMIT 100)").run();
+  return json({ ok: true });
+}
+
+async function webhookLog(req: Request, env: Env): Promise<Response> {
+  const given = new URL(req.url).searchParams.get("chave") ?? "";
+  if (!env.ADMIN_KEY || given.length !== env.ADMIN_KEY.length || (await sha256(given)) !== (await sha256(env.ADMIN_KEY)))
+    throw new HttpError(403, "sem_permissao", "Chave inválida.");
+  const { results } = await env.DB.prepare("SELECT id, received_at, source, headers, query, body FROM webhook_log ORDER BY received_at DESC LIMIT 20").all();
+  return json({ count: results.length, events: results });
 }
 
 async function removeDevice(env: Env, s: Session, deviceId: string): Promise<Response> {
@@ -637,7 +805,11 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/v1/plans" && m === "GET") return json({ plans: PLANS, extra_device: EXTRA_DEVICE, max_devices: MAX_DEVICES });
   if (p === "/v1/auth/code" && m === "POST") return authCode(req, env);
   if (p === "/v1/auth/verify" && m === "POST") return authVerify(req, env);
+  if (p === "/v1/auth/register" && m === "POST") return authRegister(req, env);
+  if (p === "/v1/auth/login" && m === "POST") return authLogin(req, env);
   if (p === "/v1/webhooks/asaas" && m === "POST") return asaasWebhook(req, env);
+  if (p === "/v1/webhooks/kiwify" && m === "POST") return kiwifyLog(req, env);
+  if (p === "/v1/admin/webhook-log" && m === "GET") return webhookLog(req, env);
   if (p.startsWith("/v1/blob/") && (m === "GET" || m === "PUT"))
     return blob(req, env, p.slice("/v1/blob/".length).split("/").map(decodeURIComponent).join("/"));
 
@@ -649,6 +821,10 @@ async function route(req: Request, env: Env): Promise<Response> {
     return json({ ok: true });
   }
   if (p === "/v1/license" && m === "POST") return issueLicense(env, req, s);
+  if (p === "/v1/admin/users" && m === "GET") return adminUsers(env, s);
+  if (p === "/v1/admin/access" && m === "POST") return adminAccess(req, env, s);
+  let dl: RegExpMatchArray | null;
+  if ((dl = p.match(/^\/v1\/download\/([a-z]+)$/)) && m === "GET") return downloadLink(env, s, dl[1]);
   if (p === "/v1/checkout" && m === "POST") return checkout(req, env, s);
   if (p === "/v1/songs" && m === "GET") return listSongs(env, s);
   if (p === "/v1/songs" && m === "POST") return createSong(req, env, s);
