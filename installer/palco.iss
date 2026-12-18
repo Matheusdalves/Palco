@@ -57,4 +57,4 @@ Name: "{group}\Palco"; Filename: "{app}\palco_tester.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\Palco"; Filename: "{app}\palco_tester.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\palco_tester.exe"; Description: "Abrir o Palco"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\palco_tester.exe"; Description: "Abrir o Palco"; Flags: nowait postinstall

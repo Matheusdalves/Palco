@@ -152,6 +152,9 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     }
     if (const char* v = std::getenv("PALCO_LAYOUT")) liveLayout_ = std::string(v) == "completo" ? 1 : 0;
     if (const char* v = std::getenv("PALCO_ABRIR"); v && std::string(v) == "aparencia") openAppearance_ = true;
+    // Aviso de atualização: uma consulta ao abrir (em segundo plano). Não consulta em capturas/testes
+    // (PALCO_CAPTURA, PALCO_BIBLIOTECA) nem com PALCO_SEM_ATUALIZACAO=1.
+    if (!std::getenv("PALCO_CAPTURA") && !std::getenv("PALCO_BIBLIOTECA") && !std::getenv("PALCO_SEM_ATUALIZACAO")) startUpdateCheck(false);
     {  // primeira abertura (o config ainda não tem tema): mostra "Escolha o seu visual". Nunca em testes/capturas.
         bool testing = libraryOverride_;
         for (const char* k : {"PALCO_CAPTURA", "PALCO_TEMA", "PALCO_LAYOUT", "PALCO_ABRIR", "PALCO_TELA", "PALCO_TESTE_EDICAO", "PALCO_TESTE_RESPOSTA",
@@ -2865,6 +2868,7 @@ void TesterApp::draw() {
         ImGui::OpenPopup("aparencia");
     }
     drawAppearance();
+    drawUpdate();
     ImGui::End();
     drawPickVeil();
 
@@ -3582,6 +3586,17 @@ void TesterApp::drawFooter() {
     if (!loads_.empty()) {
         ImGui::SameLine(0, 24 * S);
         ImGui::TextColored(kBlue, "carregando %d música(s)…", int(loads_.size()));
+    }
+    if (updateAvailable()) {
+        ImGui::SameLine(0, 24 * S);
+        std::string v;
+        { std::lock_guard<std::mutex> lk(upd_->m); v = upd_->info.version; }
+        ImGui::TextColored(kBlue, "Versão %s disponível: Atualizar", v.c_str());
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Há uma versão nova do Palco. Clique para ver e atualizar (suas músicas e setlists não mudam).");
+        }
+        if (ImGui::IsItemClicked()) openUpdate_ = true;
     }
     if (!message_.empty()) {
         ImGui::SameLine(0, 24 * S);
@@ -5774,6 +5789,164 @@ void TesterApp::drawStageFooter(ImVec2 a, ImVec2 b) {
         if (hv) ImGui::SetTooltip("%s: %s\nArraste para ajustar  ·  rodinha: ±1 dB  ·  clique duplo: 0 dB", g.name, val);
         ImGui::PopID();
     }
+}
+
+// ---- Aviso de atualização ----
+bool TesterApp::updateAvailable() const {
+    std::lock_guard<std::mutex> lk(upd_->m);
+    return (upd_->phase == 2 || upd_->phase == 3 || upd_->phase == 5) && upd_->info.ok && upd_->info.newer;
+}
+
+void TesterApp::startUpdateCheck(bool manual) {
+    {
+        std::lock_guard<std::mutex> lk(upd_->m);
+        if (upd_->phase == 1 || upd_->phase == 3) return;
+        upd_->phase = 1;
+        upd_->manual = manual;
+        upd_->error.clear();
+    }
+    auto sh = upd_;
+    std::thread([sh]() {
+        updater::Info r = updater::check();
+        std::lock_guard<std::mutex> lk(sh->m);
+        sh->info = r;
+        sh->phase = 2;
+        if (!r.ok) sh->error = r.error;
+    }).detach();
+}
+
+void TesterApp::startUpdateDownload() {
+    updater::Info info;
+    {
+        std::lock_guard<std::mutex> lk(upd_->m);
+        if (upd_->phase == 3) return;
+        info = upd_->info;
+        upd_->phase = 3;
+        upd_->progress = 0;
+        upd_->error.clear();
+        upd_->cancel = false;
+    }
+    auto sh = upd_;
+    std::thread([sh, info]() {
+        std::string file, err;
+        bool ok = updater::download(info, file, [sh](double p) {
+            std::lock_guard<std::mutex> lk(sh->m);
+            sh->progress = p;
+            return !sh->cancel.load();
+        }, err);
+        if (ok) ok = updater::launchInstaller(file, err);
+        std::lock_guard<std::mutex> lk(sh->m);
+        sh->phase = ok ? 4 : 5;
+        if (!ok) sh->error = sh->cancel.load() ? "" : err;
+    }).detach();
+}
+
+// Popup "Nova versão": o que muda e o botão Atualizar agora. Nunca abre sozinho (o show não é interrompido).
+void TesterApp::drawUpdate() {
+    const float S = ui();
+    int phase;
+    bool manual;
+    {
+        std::lock_guard<std::mutex> lk(upd_->m);
+        phase = upd_->phase;
+        manual = upd_->manual;
+        if (phase == 2 && manual) {  // consulta pedida no botão: mostra o resultado
+            upd_->manual = false;
+            openUpdate_ = true;
+        }
+    }
+    if (openUpdate_) {
+        openUpdate_ = false;
+        ImGui::OpenPopup("atualizacao");
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos + vp->WorkSize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(520 * S, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * S, 20 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (!ImGui::BeginPopup("atualizacao")) {
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        return;
+    }
+    updater::Info info;
+    double progress;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lk(upd_->m);
+        info = upd_->info;
+        phase = upd_->phase;
+        progress = upd_->progress;
+        error = upd_->error;
+    }
+    const bool playing = engine_ && engine_->isPlaying();
+    std::error_code ec;
+    const bool unsaved = fs::exists(fs::u8path(flagPath()), ec);
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted(info.ok && info.newer ? "Nova versão do Palco" : "Atualizações");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    if (phase == 1) {
+        ImGui::TextColored(kMuted, "Procurando…");
+    } else if (!info.ok) {
+        ImGui::TextColored(kAmber, "Não consegui consultar agora (%s). Confira a internet e tente de novo.", error.c_str());
+    } else if (!info.newer) {
+        ImGui::TextColored(kGreen, "Você já está na versão mais nova (%s).", updater::currentVersion().c_str());
+    } else {
+        ImGui::Text("Versão %s disponível (você usa a %s).", info.version.c_str(), updater::currentVersion().c_str());
+        if (!info.notes.empty()) {
+            ImGui::Dummy(ImVec2(0, 4 * S));
+            ImGui::BeginChild("updnotes", ImVec2(0, 110 * S), ImGuiChildFlags_Borders);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextColored(kMuted, "%s", info.notes.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndChild();
+        }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImGui::PushTextWrapPos(0);
+#ifdef _WIN32
+        ImGui::TextColored(kMuted, "O Palco baixa o instalador, fecha, atualiza e abre de novo. Suas músicas, setlists e configurações ficam como estão.");
+#else
+        ImGui::TextColored(kMuted, "O Palco baixa o instalador e o abre: arraste o Palco para Aplicativos (substituir). Suas músicas, setlists e configurações ficam como estão.");
+#endif
+        ImGui::PopTextWrapPos();
+        if (phase == 3) {
+            ImGui::Dummy(ImVec2(0, 6 * S));
+            ImGui::ProgressBar(float(progress), ImVec2(-1, 0), "Baixando…");
+        } else if (phase == 4) {
+            ImGui::Dummy(ImVec2(0, 6 * S));
+            ImGui::TextColored(kGreen, "Instalador aberto. O Palco vai fechar e abrir de novo na versão nova.");
+        } else if (!error.empty()) {
+            ImGui::Dummy(ImVec2(0, 6 * S));
+            ImGui::TextColored(kAmber, "Não deu certo: %s", error.c_str());
+        }
+        if (playing) {
+            ImGui::Dummy(ImVec2(0, 4 * S));
+            ImGui::TextColored(kAmber, "Pare a música antes de atualizar.");
+        } else if (unsaved) {
+            ImGui::Dummy(ImVec2(0, 4 * S));
+            ImGui::TextColored(kAmber, "Há um arranjo não salvo: salve ou descarte antes de atualizar.");
+        }
+    }
+    ImGui::Dummy(ImVec2(0, 10 * S));
+    if (info.ok && info.newer && phase != 4) {
+        const bool canGo = phase != 3 && !playing && !unsaved;
+        ImGui::BeginDisabled(!canGo);
+        const char* label = info.assetUrl.empty() ? "Abrir página da versão" : "Atualizar agora";
+        if (button(label, BtnPrimary, ImVec2(180 * S, 0), "Baixa e instala a versão nova")) {
+            if (info.assetUrl.empty()) platform::openPath(info.pageUrl);
+            else startUpdateDownload();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 10 * S);
+    }
+    if (button(phase == 3 ? "Cancelar" : "Fechar", BtnSecondary, ImVec2(120 * S, 0), nullptr)) {
+        if (phase == 3) upd_->cancel = true;
+        else ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
 }
 
 // Aparência: tema (cores e acabamento) e layout da tela Ao vivo. Aplica na hora e salva no config.
@@ -10492,6 +10665,17 @@ void TesterApp::drawHelp() {
         ImGui::SameLine(0, 12 * S);
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(kMuted, "Tema: %s  ·  Ao vivo: %s", palco_theme::theme().name, liveLayout_ ? "Completo" : "Palco");
+        ImGui::Dummy(ImVec2(0, 4 * S));
+    }
+    {  // Atualizações: procura versão nova no GitHub
+        bool busy;
+        { std::lock_guard<std::mutex> lk(upd_->m); busy = upd_->phase == 1 || upd_->phase == 3; }
+        ImGui::BeginDisabled(busy);
+        if (button("Procurar atualizações", BtnPrimary, ImVec2(200 * S, 0), "Vê se há uma versão nova do Palco e atualiza com um clique")) startUpdateCheck(true);
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 12 * S);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(kMuted, "Versão %s", updater::currentVersion().c_str());
         ImGui::Dummy(ImVec2(0, 4 * S));
     }
     struct Topic { const char* title; const char* body; };
