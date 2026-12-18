@@ -33,3 +33,7 @@ Para desinstalar: Configurações do Windows > Aplicativos > Palco > Desinstalar
   ```
 - **Mac e Windows no GitHub:** `.github/workflows/release.yml` gera os dois em cada push na `main` (como artifacts). Uma tag `v*` (ex. `v38.0.1`) cria também a Release com os arquivos.
 - **Testar a interface do Mac no Windows:** `-DPALCO_UI_GLFW=ON` compila a versão GLFW + OpenGL; `PALCO_FONTES_EMBUTIDAS=1` usa as fontes do Mac (Inter e Material Icons) e `PALCO_DADOS=<pasta>` usa outra pasta de dados.
+
+## Atualizar
+
+O Palco avisa sozinho quando sai versão nova (aviso azul no rodapé; também em Ajuda > "Procurar atualizações"). **Atualizar agora** baixa o instalador da Release, fecha o Palco, atualiza e abre de novo (Windows) ou abre o .dmg (Mac). Músicas, setlists e configurações não mudam. Não consulta durante capturas/testes; `PALCO_SEM_ATUALIZACAO=1` desliga a consulta.

@@ -26,6 +26,7 @@ struct ImVec2;
 #include "palco/SongLoader.h"
 #include "RemoteServer.h"
 #include "Account.h"
+#include "Updater.h"
 
 class RtMidiIn;
 
@@ -251,6 +252,22 @@ private:
     void drawRail();
     void drawHeader();
     void drawFooter();
+    // Aviso de atualização (GitHub Releases): consulta ao abrir, chip no rodapé, popup com "Atualizar agora".
+    struct UpdShared {
+        std::mutex m;
+        updater::Info info;
+        int phase = 0;          // 0 nada, 1 consultando, 2 resultado pronto, 3 baixando, 4 instalador aberto, 5 erro
+        bool manual = false;    // consulta pedida pelo botão (mostra "já está na mais nova")
+        double progress = 0;
+        std::string error;
+        std::atomic<bool> cancel{false};
+    };
+    std::shared_ptr<UpdShared> upd_ = std::make_shared<UpdShared>();
+    bool openUpdate_ = false;
+    void startUpdateCheck(bool manual);
+    void startUpdateDownload();
+    void drawUpdate();
+    bool updateAvailable() const;
     // v38: modo Palco (tela Ao vivo grande, para ler de longe) x Completo (Preparar) e Aparência
     void drawSongBlocks(ImDrawList* dl, float rx, float by, float bw, float bh, float bgap);
     void drawStage();

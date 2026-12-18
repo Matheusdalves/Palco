@@ -153,7 +153,7 @@ endif()
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
 set(IMGUI_CORE ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp)
 # RemoteServer: controle pelo celular (página na rede local); qrcodegen desenha o código QR.
-set(TESTER_COMMON tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform.cpp tools/tester/RemoteServer.cpp
+set(TESTER_COMMON tools/tester/TesterApp.cpp tools/tester/Theme.cpp tools/tester/Platform.cpp tools/tester/RemoteServer.cpp tools/tester/Updater.cpp
     tools/tester/Account.cpp
     third_party/qrcodegen/qrcodegen.cpp)
 set(PALCO_RES ${CMAKE_CURRENT_SOURCE_DIR}/resources)
@@ -163,7 +163,7 @@ if(WIN32 AND NOT PALCO_UI_GLFW)
   target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
   target_link_libraries(imgui PUBLIC d3d11 d3dcompiler dxgi dwmapi)
   add_executable(palco_tester WIN32 tools/tester/main_win32.cpp ${TESTER_COMMON} tools/tester/res/palco.rc)
-  target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui ole32 shell32 uuid ws2_32)
+  target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui ole32 shell32 uuid ws2_32 winhttp)
   if(MINGW)
     target_link_options(palco_tester PRIVATE -static -municode)
   elseif(MSVC)
@@ -203,7 +203,7 @@ elseif(PALCO_UI_GLFW)
   target_include_directories(palco_tester PRIVATE third_party/stb)
   target_link_libraries(palco_tester PRIVATE palco_io rtmidi imgui)
   if(WIN32)
-    target_link_libraries(palco_tester PRIVATE ole32 shell32 uuid ws2_32)
+    target_link_libraries(palco_tester PRIVATE ole32 shell32 uuid ws2_32 winhttp)
     # fontes livres e logo ao lado do .exe (o build GLFW não tem o recurso .rc)
     add_custom_command(TARGET palco_tester POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${PALCO_RES}/fonts $<TARGET_FILE_DIR:palco_tester>/fonts
@@ -229,7 +229,17 @@ if(TARGET palco_tester)
   endif()
   target_compile_definitions(palco_tester PRIVATE PALCO_NUVEM_URL="${PALCO_NUVEM_URL}" PALCO_LICENCA_CHAVE="${PALCO_LICENCA_CHAVE}"
                              PALCO_EXIGIR_LICENCA=$<BOOL:${PALCO_EXIGIR_LICENCA}>)
+  target_compile_definitions(palco_tester PRIVATE PALCO_VERSION_STR="${PALCO_VERSION}")  # aviso de atualização
 endif()
+
+# Teste do aviso de atualização (comparar versões e ler a Release do GitHub; sem rede).
+add_executable(palco_update_tests tests/update_tests.cpp tools/tester/Updater.cpp)
+target_include_directories(palco_update_tests PRIVATE tools/tester)
+target_compile_definitions(palco_update_tests PRIVATE PALCO_VERSION_STR="${PALCO_VERSION}")
+if(WIN32)
+  target_link_libraries(palco_update_tests PRIVATE winhttp shell32)
+endif()
+add_test(NAME palco_update_tests COMMAND palco_update_tests)
 
 enable_testing()
 add_executable(palco_tests tests/engine_tests.cpp)

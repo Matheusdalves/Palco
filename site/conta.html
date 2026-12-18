@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minha conta</title>
+<link rel="icon" href="img/orb-64.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/palco.css">
+</head>
+<body>
+<header class="top"><div class="w"><div class="bar" style="position:relative">
+  <a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a>
+  <nav class="nav" aria-label="Principal"><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html">Baixar</a></nav>
+  <a class="enter" href="conta.html">Entrar</a>
+  <details class="mm"><summary aria-label="Abrir menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary><nav class="drop" aria-label="Menu"><a href="index.html">Início</a><a href="palco-pro.html">Palco Pro</a><a href="palco-live.html">Palco Live</a><a href="precos.html">Preços</a><a href="baixar.html">Baixar</a><a href="conta.html">Entrar</a></nav></details>
+  <div class="prog" aria-hidden="true"><i id="prog"></i></div>
+</div></div></header>
+<main>
+<section class="hero" style="padding-bottom:24px"><div class="w"><div class="hd"><span class="st wip"><i></i>Em ensaio</span><h1>Minha conta</h1><p class="lead">Entre com o seu e-mail para ver a sua assinatura e cuidar dos aparelhos ligados à sua conta.</p></div></div></section>
+<section class="sec" style="padding-top:8px"><div class="w two">
+  <div class="panel box"><h3>Entrar</h3><p>Sem senha: você recebe um código no seu e-mail.</p>
+    <div class="form"><label for="em">E-mail</label><input id="em" type="email" placeholder="voce@exemplo.com" disabled><span class="off" aria-disabled="true">Receber código (em breve)</span></div></div>
+  <div class="panel box" id="dispositivos"><h3>Meus dispositivos</h3><p>Cada plano inclui 3 aparelhos. Se você entrar num aparelho novo com o limite atingido, o app avisa e traz você para cá. Aqui dá para remover um aparelho ou adicionar um extra por R$ 4,90 por mês.</p>
+    <div class="empty">Depois de entrar, os seus aparelhos aparecem aqui.</div></div>
+</div></section>
+
+</main>
+<footer><div class="w ft">
+  <div><a class="brand" href="index.html"><img src="img/orb-128.png" alt="" width="36" height="36">Palco</a><p>Playback ao vivo para quem toca na igreja, na banda e no palco.</p><div class="wv" aria-hidden="true"></div></div>
+  <div><h4>Apps</h4><ul><li><a href="palco-pro.html">Palco Pro</a></li><li><a href="palco-live.html">Palco Live</a></li><li><a href="palco-live.html#nuvem">Nuvem</a></li></ul></div>
+  <div><h4>Ajuda</h4><ul><li><a href="baixar.html">Baixar</a></li><li><a href="palco-pro.html#perguntas">Perguntas</a></li><li><a href="precos.html">Preços</a></li></ul></div>
+  <div><h4>Conta</h4><ul><li><a href="conta.html">Entrar</a></li><li><a href="conta.html#dispositivos">Meus dispositivos</a></li></ul></div>
+</div></footer>
+
+<script>
+(()=>{const p=document.getElementById('prog');const u=()=>{const h=document.documentElement;const m=h.scrollHeight-innerHeight;p.style.width=(m>0?h.scrollTop/m*100:0)+'%'};addEventListener('scroll',u,{passive:true});u();
+document.addEventListener('click',e=>{document.querySelectorAll('details.mm[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')})});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('details.mm[open]').forEach(d=>d.removeAttribute('open'))});
+const dz=document.getElementById('zoom');if(dz){const zi=document.getElementById('zi');
+document.querySelectorAll('.shot').forEach(el=>{el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label','Ampliar imagem');const o=()=>{const im=el.querySelector('img');zi.src=im.dataset.full||im.currentSrc;zi.alt=im.alt;dz.showModal();const pn=dz.querySelector('.pan');pn.scrollLeft=0;pn.scrollTop=0};el.addEventListener('click',o);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();o()}})});
+document.getElementById('zc').addEventListener('click',()=>dz.close());dz.addEventListener('click',e=>{if(e.target===dz)dz.close()})}})();
+</script>
+
+</body>
+</html>
