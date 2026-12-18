@@ -626,6 +626,12 @@ private:
     void useAsPrimary(int devIdx);
     void stopSecondary();
     void drawLinkAsk();
+    void drawReviewAsk();    // 38.3.1: conferir andamento do click e seções incertas de um VS recém-preparado
+    void drawReimportAsk();  // 38.3.1: "Reimportar do zero"
+    std::string reimportFolder_;       // pasta do VS a reimportar (pergunta aberta)
+    std::string reimportPalco_;
+    bool reviewOpen_ = false;
+    std::set<std::string> reviewSkip_;  // "Depois": não pergunta de novo nesta execução
     void addDevice(int idx);
     void removeProfile(int pi);
     void setProfileImage(int pi, const std::string& file);

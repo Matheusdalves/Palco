@@ -6626,6 +6626,8 @@ void TesterApp::drawGuards() {
     drawRouteWizard();
     drawMakeProfile();
     drawLinkAsk();
+    drawReviewAsk();
+    drawReimportAsk();
     drawCatalog();
     drawOutputsBox();
     ImGui::PopStyleColor(2);
@@ -8127,6 +8129,13 @@ bool TesterApp::drawVsList(bool picker) {
                         ImGui::SetCursorScreenPos(ImVec2(bx, cyMid - bh / 2));
                         if (button("Preparar", BtnSecondary, ImVec2(92 * S, bh), "Importa agora (seções, guia…) e grava o .palco na pasta, em segundo plano"))
                             startPrepare(v.folder);
+                    }
+                    if (st == "Pronto" && !v.palcoFile.empty()) {
+                        ImGui::SetCursorScreenPos(ImVec2(bx, cyMid - bh / 2));
+                        if (button("Reimportar", BtnSecondary, ImVec2(92 * S, bh), "Reimportar do zero: guarda o .palco atual como cópia e importa de novo (os áudios não mudam)")) {
+                            reimportFolder_ = v.folder;
+                            reimportPalco_ = v.palcoFile;
+                        }
                     }
                     bx += 98 * S;
                 }
@@ -11307,6 +11316,176 @@ void TesterApp::drawLinkAsk() {
         askedKeys_.insert(askKey_);  // não pergunta de novo até desconectar
         askKey_.clear();
         newDevBadge_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// ---------------- 38.3.1: conferência depois de preparar um VS ----------------
+// Se o click muda de andamento: seguir o click (mapa de tempo) ou tempo fixo. Se alguma seção ficou
+// em dúvida (a fala da guia é só pista; a banda muda uns compassos depois): ajustar ±1 compasso.
+void TesterApp::drawReviewAsk() {
+    const bool playing = engine_ && engine_->isPlaying();
+    if (!reviewOpen_) {
+        if (playing || !reimportFolder_.empty()) return;
+        bool any = false;
+        for (const auto& e : songs_)
+            if (!e.isMedley && e.master && (e.master->tempoReviewBpm > 0 || !e.master->reviewSections.empty()) && !reviewSkip_.count(e.source)) any = true;
+        if (!any) return;
+        reviewOpen_ = true;
+    }
+    int idx = -1;
+    for (size_t i = 0; i < songs_.size(); ++i) {
+        const auto& e = songs_[i];
+        if (!e.isMedley && e.master && (e.master->tempoReviewBpm > 0 || !e.master->reviewSections.empty()) && !reviewSkip_.count(e.source)) {
+            idx = int(i);
+            break;
+        }
+    }
+    if (idx < 0) {
+        reviewOpen_ = false;
+        return;
+    }
+    const float S = ui();
+    Entry& e = songs_[size_t(idx)];
+    palco::Song& s = *e.master;
+    if (!ImGui::IsPopupOpen("##conferir")) ImGui::OpenPopup("##conferir");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!beginModal("##conferir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::Text("Conferir \"%s\"", s.title.c_str());
+    ImGui::PopFont();
+    std::string err;
+    // reaplica no motor (parado) mantendo a música atual
+    auto reapply = [&] {
+        if (!engine_ || engine_->isPlaying()) return;
+        const int cur = engine_->currentSong();
+        pushSetlist();
+        if (cur >= 0) engine_->goToSong(cur);
+    };
+    if (s.tempoReviewBpm > 0) {
+        ImGui::TextUnformatted("O click deste VS muda de andamento no meio da música.");
+        ImGui::TextColored(kMuted, "Seguir o click acompanha as mudanças; tempo fixo usa um BPM só.");
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (button("Seguir o click", BtnPrimary, ImVec2(180 * S, 36 * S), "A grade (compassos, seções, click gerado) acompanha o andamento real do click")) {
+            s.tempoReviewBpm = 0;
+            if (!rewritePalcoLines(e, {"#@revisar_andamento"}, {}, err)) message_ = "Não consegui gravar o .palco: " + err;
+        }
+        ImGui::SameLine(0, 8 * S);
+        char lb[64];
+        std::snprintf(lb, sizeof lb, "Tempo fixo (%.1f BPM)", s.tempoReviewBpm);
+        if (button(lb, BtnSecondary, ImVec2(0, 36 * S), "Um andamento só para a música inteira")) {
+            const double fixed = s.tempoReviewBpm;
+            s.barTempos.clear();
+            s.tempoMap.clear();
+            s.bpm = fixed;
+            s.tempoReviewBpm = 0;
+            s.finalize();
+            char bl[64];
+            std::snprintf(bl, sizeof bl, "bpm %.6g        # tempo fixo (escolhido ao conferir)", fixed);
+            if (!rewritePalcoLines(e, {"bpm ", "tempo_bar ", "#@revisar_andamento"}, {bl}, err)) message_ = "Não consegui gravar o .palco: " + err;
+            reapply();
+        } 
+        ImGui::SameLine(0, 8 * S);
+        if (button("Depois", BtnSecondary, ImVec2(0, 36 * S))) {
+            reviewSkip_.insert(e.source);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        return;
+    }
+    // seções em dúvida
+    ImGui::TextUnformatted("A guia avisa antes da mudança; confira onde a banda entra de verdade.");
+    ImGui::TextColored(kMuted, "Use − e + para mover o começo da seção 1 compasso. \"Ouvir\" toca a partir de 1 compasso antes.");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    auto shiftSection = [&](int si, int d) {
+        auto secs = s.sections;
+        if (si < 0 || si >= int(secs.size())) return;
+        auto& cur = secs[size_t(si)];
+        const int prevLen = si > 0 ? secs[size_t(si - 1)].lengthBars + d : 1;
+        if (cur.startBar + d < 1 || cur.lengthBars - d < 1 || prevLen < 1) return;
+        cur.startBar += d;
+        cur.lengthBars -= d;
+        if (si > 0) secs[size_t(si - 1)].lengthBars = prevLen;
+        setSections(e, secs);
+    };
+    for (int si : std::vector<int>(s.reviewSections)) {
+        if (si < 0 || si >= int(s.sections.size())) continue;
+        ImGui::PushID(si);
+        const auto& sec = s.sections[size_t(si)];
+        ImGui::Text("%s", sec.name.c_str());
+        ImGui::SameLine(190 * S);
+        ImGui::Text("compasso %d", sec.startBar);
+        ImGui::SameLine(320 * S);
+        if (button("−", BtnSecondary, ImVec2(34 * S, 30 * S), "Começa 1 compasso antes")) shiftSection(si, -1);
+        ImGui::SameLine(0, 4 * S);
+        if (button("+", BtnSecondary, ImVec2(34 * S, 30 * S), "Começa 1 compasso depois")) shiftSection(si, +1);
+        ImGui::SameLine(0, 8 * S);
+        if (button("Ouvir", BtnSecondary, ImVec2(70 * S, 30 * S), "Toca a partir de 1 compasso antes do começo")) {
+            if (engine_ && !engine_->isPlaying()) {
+                if (engine_->currentSong() != idx) engine_->goToSong(idx);
+                engine_->seek(std::max<int64_t>(0, s.sectionStart(si) - int64_t(s.framesPerBar())));
+                engine_->play();
+            }
+        }
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    if (playing) {
+        if (button("Parar", BtnSecondary, ImVec2(90 * S, 34 * S))) engine_->pause();
+        ImGui::SameLine(0, 8 * S);
+    }
+    if (button("Está certo", BtnPrimary, ImVec2(150 * S, 34 * S))) {
+        if (playing) engine_->pause();
+        s.reviewSections.clear();
+        if (!rewritePalcoLines(e, {"#@revisar_secoes"}, {}, err)) message_ = "Não consegui gravar o .palco: " + err;
+    }
+    ImGui::SameLine(0, 8 * S);
+    if (button("Depois", BtnSecondary, ImVec2(0, 34 * S))) {
+        if (playing) engine_->pause();
+        reviewSkip_.insert(e.source);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// "Reimportar do zero": o .palco atual vira cópia (.palco.anterior-AAAAMMDD-HHMMSS, nada é apagado) e o VS
+// volta a "Novo" na Biblioteca; os áudios não são tocados. Em seguida o Palco prepara de novo.
+void TesterApp::drawReimportAsk() {
+    if (reimportFolder_.empty()) return;
+    const float S = ui();
+    if (!ImGui::IsPopupOpen("##reimportar")) ImGui::OpenPopup("##reimportar");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!beginModal("##reimportar", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted("Reimportar do zero?");
+    ImGui::PopFont();
+    ImGui::TextUnformatted("O Palco guarda o .palco atual como cópia e analisa o VS de novo");
+    ImGui::TextUnformatted("(grade, andamento, seções). Seus áudios não mudam.");
+    ImGui::TextColored(kMuted, "Seções, arranjos e mixagem editados à mão voltam ao que o Palco detectar.");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    if (button("Reimportar", BtnDanger, ImVec2(150 * S, 36 * S))) {
+        std::error_code ec;
+        const fs::path pf = fs::u8path(reimportPalco_);
+        if (fs::exists(pf, ec)) {
+            const std::time_t t = std::time(nullptr);
+            char stamp[32];
+            std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&t));
+            fs::path bak = fs::path(pf).concat(std::string(".anterior-") + stamp);
+            fs::rename(pf, bak, ec);
+            if (ec) libMessage_ = "Não consegui guardar o .palco antigo: " + ec.message();
+            else {
+                startPrepare(reimportFolder_);
+                libScanAt_ = -100;
+                libMessage_ = "Reimportando… Se esta música está na setlist, tire e coloque de novo quando terminar.";
+            }
+        }
+        reimportFolder_.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, 8 * S);
+    if (button("Cancelar", BtnSecondary, ImVec2(0, 36 * S))) {
+        reimportFolder_.clear();
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
