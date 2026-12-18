@@ -1,7 +1,13 @@
 # Publicação do site do Palco no Netlify, direto desta pasta.
+# Um projeto só: o site (pasta site/) e a nuvem do Palco (login, licença, avisos de pagamento) na mesma URL.
+# A nuvem é a Function em cloud/netlify/functions e atende /v1/* e /dispositivos; o banco é o Netlify DB.
 [build]
   publish = "site"
-  command = "echo 'Site estático: nada para compilar'"
+  command = "npm --prefix cloud install --no-audit --no-fund"
+
+[functions]
+  directory = "cloud/netlify/functions"
+  node_bundler = "esbuild"
 
 [[redirects]]
   from = "/downloads"

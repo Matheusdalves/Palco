@@ -164,6 +164,15 @@ check((await fetch(tampered)).status === 403, "link adulterado é recusado");
   delete env.CORTESIA_EMAILS;
 }
 
+{
+  env.ADMIN_KEY = "chave-de-teste";
+  const hk = await fetch(BASE + "/v1/webhooks/kiwify?x=1", { method: "POST", headers: { "content-type": "application/json", "x-kiwify-algo": "z" }, body: JSON.stringify({ webhook_event_type: "compra_aprovada" }) });
+  check(hk.status === 200, "aviso da Kiwify é registrado");
+  const logBad = await call("GET", "/v1/admin/webhook-log?chave=errada");
+  check(logBad.status === 403, "registro de avisos exige a chave");
+  const logOk = await call("GET", "/v1/admin/webhook-log?chave=chave-de-teste");
+  check(logOk.status === 200 && logOk.data.count === 1 && logOk.data.events[0].body.includes("compra_aprovada") && logOk.data.events[0].headers.includes("x-kiwify-algo"), "registro mostra o aviso cru");
+}
 check((await call("DELETE", `/v1/songs/${created.data.id}`, { token: T })).status === 200, "música removida");
 check((await call("DELETE", "/v1/me", { token: T })).status === 200, "conta excluída");
 check((await call("GET", "/v1/me", { token: T })).status === 401, "sessão some com a conta");

@@ -31,6 +31,7 @@ export interface Env {
   LICENSE_DAYS?: string;           // padrão 30
   // testadores: e-mails (separados por vírgula) que recebem o Palco Pro sem pagar. Só para a fase de testes.
   CORTESIA_EMAILS?: string;
+  ADMIN_KEY?: string;              // chave para ler o registro de avisos da Kiwify (GET /v1/admin/webhook-log?chave=...)
 }
 
 const DAY = 86400;
@@ -521,6 +522,29 @@ async function issueLicense(env: Env, req: Request, s: Session): Promise<Respons
   return json({ license, pro, plan: cortesia ? "cortesia" : info.plan?.id ?? null, message: pro ? "" : "Esta conta ainda não tem o Palco Pro. Assine no site." });
 }
 
+// ---------------------------------------------------------------- avisos da Kiwify (só registro, por enquanto)
+
+// Guarda o aviso cru (cabeçalhos, endereço e corpo) para conferirmos o formato real antes de liberar planos por ele.
+async function kiwifyLog(req: Request, env: Env): Promise<Response> {
+  const raw = (await req.text()).slice(0, 20000);
+  const headers: Record<string, string> = {};
+  for (const [k, v] of req.headers) if (/^(x-kiwify|content-type|user-agent|x-signature|signature)/i.test(k)) headers[k] = v.slice(0, 500);
+  const u = new URL(req.url);
+  await env.DB.prepare("INSERT INTO webhook_log (id, received_at, source, headers, query, body) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(crypto.randomUUID(), now(), "kiwify", JSON.stringify(headers), u.search.slice(0, 500), raw)
+    .run();
+  await env.DB.prepare("DELETE FROM webhook_log WHERE id NOT IN (SELECT id FROM webhook_log ORDER BY received_at DESC LIMIT 100)").run();
+  return json({ ok: true });
+}
+
+async function webhookLog(req: Request, env: Env): Promise<Response> {
+  const given = new URL(req.url).searchParams.get("chave") ?? "";
+  if (!env.ADMIN_KEY || given.length !== env.ADMIN_KEY.length || (await sha256(given)) !== (await sha256(env.ADMIN_KEY)))
+    throw new HttpError(403, "sem_permissao", "Chave inválida.");
+  const { results } = await env.DB.prepare("SELECT id, received_at, source, headers, query, body FROM webhook_log ORDER BY received_at DESC LIMIT 20").all();
+  return json({ count: results.length, events: results });
+}
+
 async function removeDevice(env: Env, s: Session, deviceId: string): Promise<Response> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM devices WHERE user_id = ? AND id = ?").bind(s.userId, deviceId),
@@ -638,6 +662,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/v1/auth/code" && m === "POST") return authCode(req, env);
   if (p === "/v1/auth/verify" && m === "POST") return authVerify(req, env);
   if (p === "/v1/webhooks/asaas" && m === "POST") return asaasWebhook(req, env);
+  if (p === "/v1/webhooks/kiwify" && m === "POST") return kiwifyLog(req, env);
+  if (p === "/v1/admin/webhook-log" && m === "GET") return webhookLog(req, env);
   if (p.startsWith("/v1/blob/") && (m === "GET" || m === "PUT"))
     return blob(req, env, p.slice("/v1/blob/".length).split("/").map(decodeURIComponent).join("/"));
 

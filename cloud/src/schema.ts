@@ -72,4 +72,14 @@ CREATE TABLE IF NOT EXISTS files (
   sha256 TEXT NOT NULL,
   PRIMARY KEY (song_id, path)
 );
+
+-- Avisos recebidos da Kiwify (guardados crus; só os últimos 100). Servem para conferir o formato real.
+CREATE TABLE IF NOT EXISTS webhook_log (
+  id TEXT PRIMARY KEY,
+  received_at DOUBLE PRECISION NOT NULL,
+  source TEXT NOT NULL,
+  headers TEXT NOT NULL,
+  query TEXT NOT NULL,
+  body TEXT NOT NULL
+);
 `;
