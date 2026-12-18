@@ -92,6 +92,10 @@ void audioCallback(ma_device* d, void* out, const void*, ma_uint32 frames) {
     if (app) app->renderAudio(static_cast<float*>(out), int(frames));
 }
 
+void asioRender(void* user, float* out, int frames, int) {  // thread do driver ASIO (canais = devChannels_)
+    if (auto* app = static_cast<TesterApp*>(user)) app->renderAudio(out, frames);
+}
+
 void audioCallback2(ma_device* d, void* out, const void*, ma_uint32 frames) {  // 2ª interface
     auto* app = static_cast<TesterApp*>(d->pUserData);
     if (app) app->renderAudio2(static_cast<float*>(out), int(frames));
@@ -273,6 +277,15 @@ void TesterApp::refreshDevices() {
         if (!selKey.empty() && devices_.back().key == selKey) keep = int(i);
         if (deviceIdx_ < 0 && selKey.empty() && infos[i].isDefault) deviceIdx_ = int(i);
     }
+    // Drivers ASIO (Windows): entram depois das saídas do Windows; os canais aparecem depois de abrir uma vez.
+    for (const auto& a : palco::asio::listDrivers()) {
+        Device d{a.name + " (ASIO)", ma_device_id{}, 0u, false, "", "asio:" + a.clsid};
+        d.asio = true;
+        d.clsid = a.clsid;
+        if (auto it = asioChannels_.find(d.key); it != asioChannels_.end()) d.maxChannels = it->second;
+        devices_.push_back(d);
+        if (!selKey.empty() && d.key == selKey) keep = int(devices_.size()) - 1;
+    }
     if (!selKey.empty()) deviceIdx_ = keep;  // sumiu: volta para "Padrão do Windows" só na tela (a placa aberta não muda)
     if (deviceIdx_ >= int(devices_.size())) deviceIdx_ = devices_.empty() ? -1 : 0;
 }
@@ -325,6 +338,11 @@ void TesterApp::openProfileDevice(int idx) {
 
 // Observa a lista de placas (a cada 3 s): desconexão da placa aberta e interface com perfil conectada.
 void TesterApp::pollDevices(bool force) {
+    if (asioActive_ && asio_.takeResetRequest()) asioResetPending_ = true;  // o driver ASIO pediu para reabrir
+    if (asioResetPending_ && asioActive_ && !(engine_ && engine_->isPlaying())) {  // só parado (reabrir interrompe o som)
+        asioResetPending_ = false;
+        openAudio();
+    }
     if (!ctxOk_ || (!force && ImGui::GetTime() - devPollAt_ < 3.0)) return;
     devPollAt_ = ImGui::GetTime();
     ma_device_info* infos = nullptr;
@@ -332,6 +350,7 @@ void TesterApp::pollDevices(bool force) {
     if (ma_context_get_devices(&ctx_, &infos, &count, nullptr, nullptr) != MA_SUCCESS) return;
     std::vector<std::string> keys;
     for (ma_uint32 i = 0; i < count; ++i) keys.push_back(deviceKey(infos[i].id, infos[i].name));
+    for (const auto& a : palco::asio::listDrivers()) keys.push_back("asio:" + a.clsid);  // driver desinstalado = "desconectada"
     std::sort(keys.begin(), keys.end());
     const bool playing = engine_ && engine_->isPlaying();
     if (keys != devPollKeys_) {
@@ -402,9 +421,11 @@ void TesterApp::beep(int channel) {
 void TesterApp::closeAudio() {
     closeSecondary();
     if (deviceOpen_) {
-        ma_device_uninit(&device_);
+        if (asioActive_) asio_.close();
+        else ma_device_uninit(&device_);
         deviceOpen_ = false;
     }
+    asioActive_ = false;
 }
 
 void TesterApp::openAudio() {
@@ -524,6 +545,57 @@ void TesterApp::openAudio() {
         return true;
     };
     exclusiveActive_ = false;
+    asioActive_ = false;
+    asioResetPending_ = false;
+    if (devIdx >= 0 && devices_[size_t(devIdx)].asio) {
+        // ASIO: o driver da interface recebe o áudio direto (sem WASAPI). Taxa de 48 kHz; buffer o mais
+        // perto do escolhido que o driver aceitar; todas as saídas do driver (até 64).
+        const Device& d = devices_[size_t(devIdx)];
+        std::string err;
+        if (!asio_.open(d.clsid, 48000.0, kBuffers[bufferIdx_], 64, asioRender, this, nullptr, err)) {
+            audioStatus_ = "ASIO (" + d.name + "): " + err;
+            footerStatus_ = d.name + "  ·  não abriu";
+            audioNote_ = "O driver ASIO não abriu: " + err;
+            return;
+        }
+        asioActive_ = true;
+        asioChannels_[d.key] = unsigned(asio_.driverOutputs());
+        devices_[size_t(devIdx)].maxChannels = unsigned(asio_.driverOutputs());
+        devChannels_ = asio_.outputs();
+        const int period = std::max(1, asio_.bufferFrames());
+        devScratch_.assign(size_t(std::max(4096, period * 4)) * size_t(cbOutputs_), 0.0f);
+        primTmp_.assign(dual() ? (devScratch_.size() / size_t(std::max(1, cbOutputs_))) * size_t(ch1_) : 0, 0.0f);
+        periodNs_ = 1e9 * double(period) / std::max(1.0, asio_.sampleRate());
+        lastCbNs_ = 0;
+        lateCallbacks_ = 0;
+        maxGapNs_ = 0;
+        deviceOpen_ = true;
+        openKey_ = d.key;
+        openName_ = d.name;
+        deviceLost_ = false;
+        if (needWizard) startRouteWizard();
+        if (dual()) {
+            openSecondary();
+            rebuildCombo();
+        }
+        const double sr = std::max(1.0, asio_.sampleRate());
+        const double ms = 1000.0 * double(period) / sr;
+        char b[320];
+        std::snprintf(b, sizeof b, "ASIO · %s · %d de %d saídas · %.0f Hz %s · buffer %d (%.1f ms)", asio_.driverName().c_str(), asio_.outputs(),
+                      asio_.driverOutputs(), sr, palco::asio::sampleTypeName(asio_.sampleType()), period, ms);
+        audioStatus_ = b;
+        char khz[16], bms[16];
+        if (std::fmod(sr, 1000.0) == 0) std::snprintf(khz, sizeof khz, "%.0f kHz", sr / 1000.0);
+        else std::snprintf(khz, sizeof khz, "%.1f kHz", sr / 1000.0);
+        if (std::fabs(ms - std::round(ms)) < 0.05) std::snprintf(bms, sizeof bms, "%.0f ms", ms);
+        else std::snprintf(bms, sizeof bms, "%.1f ms", ms);
+        for (char* c : {khz, bms})
+            for (char* q = c; *q; ++q)
+                if (*q == '.') *q = ',';
+        footerStatus_ = asio_.driverName() + "  ·  ASIO  ·  " + khz + "  ·  buffer " + bms;
+        audioNote_.clear();
+        return;
+    }
     std::string fallbackNote = exclusiveStalled_ && exclusive_ ? "Modo exclusivo travou nesta placa; usando o compartilhado. " : "";
     if (exclusive_ && !exclusiveStalled_ && ctx_.backend == ma_backend_wasapi) {
         exclusiveActive_ = tryOpen(true);
@@ -3485,7 +3557,7 @@ void TesterApp::drawFooter() {
         ImGui::TextColored(kAmber, "%s desconectada: reconecte o cabo (o Palco não troca de saída sozinho)",
                            activeProfile_ >= 0 ? profiles_[size_t(activeProfile_)].name.c_str() : "Placa");
     }
-    if (monoWindows_ && split_ && !exclusiveActive_) {
+    if (monoWindows_ && split_ && !exclusiveActive_ && !asioActive_) {
         ImGui::SameLine(0, 24 * S);
         ImGui::TextColored(kRed, "\"Áudio mono\" do Windows ligado: o estéreo dividido não funciona (veja Saídas)");
     }
@@ -9004,8 +9076,8 @@ void TesterApp::drawOutputsBox() {
     ImGui::PopFont();
     ImGui::TextColored(kMuted, "Marque as saídas que você vai usar e escolha o que vai em cada uma. Confira depois com os bips (Teste).");
     for (int k = 0; k < int(devices_.size()); ++k)
-        if (palco::profileMatches(p, devices_[size_t(k)].hwId, devices_[size_t(k)].name) && int(devices_[size_t(k)].maxChannels) < p.channels)
-            ImGui::TextColored(kAmber, "O Windows só mostra %u canais; para usar todos pode ser necessário ASIO.", devices_[size_t(k)].maxChannels);
+        if (!devices_[size_t(k)].asio && palco::profileMatches(p, devices_[size_t(k)].hwId, devices_[size_t(k)].name) && int(devices_[size_t(k)].maxChannels) < p.channels)
+            ImGui::TextColored(kAmber, "O Windows só mostra %u canais; para usar todos, escolha o driver ASIO dela (Interfaces > Avançado).", devices_[size_t(k)].maxChannels);
     ImGui::Dummy(ImVec2(0, 4 * S));
     static const char* kShort[] = {"Banda", "Click", "Guia", "Pad", "Bateria", "Percussão", "Baixo", "Guitarras", "Teclas", "Vozes"};
     const float rowH = 40 * S;
@@ -9165,7 +9237,7 @@ void TesterApp::drawDevicesBanner() {
         msgs.push_back({name2_ + " (secundária) desconectada: as saídas dela estão mudas. Reconecte o cabo; ela volta sozinha.", kAmber});
     if (newDevBadge_ && !askKey_.empty()) msgs.push_back({"Nova interface conectada: pergunto se quer usar quando a música parar.", kBlue});
     if (!audioNote_.empty()) msgs.push_back({audioNote_, kAmber});
-    if (monoWindows_ && !exclusiveActive_)
+    if (monoWindows_ && !exclusiveActive_ && !asioActive_)
         msgs.push_back({"O \"Áudio mono\" do Windows está ligado: ligue o Modo exclusivo (Interfaces > Avançado) para o click e a guia saírem separados.", kRed});
     {  // informativo (cor neutra): o som do Windows fica mudo nesta interface enquanto o Palco a usa sozinho
         const int di = openDeviceIndex();
@@ -9375,12 +9447,12 @@ void TesterApp::drawInterfaces() {
                           col(active ? kAccent : connected ? kMuted : kIdle), connected ? 1.0f : 0.5f);
         }
         // o Windows mostra menos canais do que a interface tem: aviso no canto
-        if (pr && connected && int(devices_[size_t(cd.dev)].maxChannels) < pr->channels) {
+        if (pr && connected && !devices_[size_t(cd.dev)].asio && int(devices_[size_t(cd.dev)].maxChannels) < pr->channels) {
             const ImVec2 wc(p0.x + 20 * S, p0.y + 20 * S);
             dl->AddCircleFilled(wc, 9 * S, col(kAmber, 0.9f));
             textCentered(dl, uiFonts().label, wc, kDarkText, "!");
             if (hov && ImGui::IsMouseHoveringRect(wc - ImVec2(10 * S, 10 * S), wc + ImVec2(10 * S, 10 * S)))
-                ImGui::SetTooltip("O Windows só mostra %u canais; para usar todos pode ser necessário ASIO.", devices_[size_t(cd.dev)].maxChannels);
+                ImGui::SetTooltip("O Windows só mostra %u canais; para usar todos, escolha o driver ASIO dela (Interfaces > Avançado).", devices_[size_t(cd.dev)].maxChannels);
         }
         // nome, estado e canais
         ImGui::PushFont(F(uiFonts().mid));
@@ -9575,7 +9647,8 @@ void TesterApp::drawInterfaces() {
         names.push_back("Padrão do Windows");
         for (const auto& d : devices_) {
             char label[320];
-            std::snprintf(label, sizeof label, "%s  (até %u canais)%s", d.name.c_str(), d.maxChannels, d.isDefault ? "  · padrão" : "");
+            if (d.asio && d.maxChannels == 0) std::snprintf(label, sizeof label, "%s", d.name.c_str());  // canais: só depois de abrir
+            else std::snprintf(label, sizeof label, "%s  (até %u canais)%s", d.name.c_str(), d.maxChannels, d.isDefault ? "  · padrão" : "");
             names.push_back(label);
         }
         int sel = deviceIdx_ + 1;
@@ -9606,6 +9679,18 @@ void TesterApp::drawInterfaces() {
     ImGui::Dummy(ImVec2(0, 6 * S));
     toggleSwitch("split", "Estéreo dividido (com 2 saídas: click e guia no esquerdo, banda no direito)", &split_);
     ImGui::Dummy(ImVec2(0, 2 * S));
+    if (deviceIdx_ >= 0 && deviceIdx_ < int(devices_.size()) && devices_[size_t(deviceIdx_)].asio) {
+        // ASIO: o driver do fabricante recebe o áudio direto; o modo exclusivo e o mixer do Windows não se aplicam
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "ASIO: o Palco fala direto com o driver da interface (menor atraso, todas as saídas). O Windows e outros apps não tocam nela.");
+        ImGui::TextColored(kMuted, "O buffer fica o mais perto do escolhido que o driver aceitar; a taxa precisa ser 48 kHz.");
+        ImGui::PopFont();
+        if (asioActive_ && openKey_ == devices_[size_t(deviceIdx_)].key) {
+            if (button("Painel do driver ASIO", BtnSecondary, ImVec2(0, 34 * S))) asio_.controlPanel();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Abre o painel do fabricante (buffer, taxa). Se mudar algo lá, o Palco reabre a placa quando a música parar.");
+        }
+        ImGui::Dummy(ImVec2(0, 2 * S));
+    }
     toggleSwitch("excl", "Modo exclusivo (recomendado): o Palco usa a placa sozinho, sem o mixer do Windows", &exclusive_,
                  "Assim o \"Áudio mono\" e os efeitos do Windows não juntam os lados nem mudam o som.\n"
                  "Enquanto o Palco estiver aberto, outros programas não tocam nessa saída.");
@@ -10467,6 +10552,11 @@ void TesterApp::openSecondary() {
         return;
     }
     dev2Key_ = devices_[size_t(idx)].key;
+    if (devices_[size_t(idx)].asio) {  // um driver ASIO por vez, e ele só serve de principal
+        dev2Lost_ = true;
+        message_ += "A 2ª interface não pode ser ASIO: use a versão do Windows dela (" + dev2Name_ + ").\n";
+        return;
+    }
     auto tryOpen = [&](bool exclusive) {
         ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
         cfg.playback.format = ma_format_f32;
@@ -10511,8 +10601,9 @@ void TesterApp::openSecondary() {
 // Atrasos para as duas saírem juntas: ponte (FIFO) da secundária e linha de atraso da principal.
 void TesterApp::updateAlignment() {
     if (!deviceOpen_) return;
-    const int p1 = std::max(int(std::max<ma_uint32>(1, device_.playback.internalPeriodSizeInFrames)), maxPush1_.load(std::memory_order_relaxed));
-    const int n1 = int(std::max<ma_uint32>(1, device_.playback.internalPeriods));
+    const int period1 = asioActive_ ? std::max(1, asio_.bufferFrames()) : int(std::max<ma_uint32>(1, device_.playback.internalPeriodSizeInFrames));
+    const int p1 = std::max(period1, maxPush1_.load(std::memory_order_relaxed));
+    const int n1 = asioActive_ ? 2 : int(std::max<ma_uint32>(1, device_.playback.internalPeriods));  // ASIO: buffer duplo
     const int lat1 = p1 * n1;
     const int lat2 = device2Open_ ? period2_ * periods2_ : 0;
     const int bridgeMin = p1 + (device2Open_ ? period2_ * periods2_ : 512) + 256;  // folga: a 2ª placa pode pedir o buffer inteiro de uma vez

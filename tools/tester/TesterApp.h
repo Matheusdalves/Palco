@@ -16,6 +16,7 @@
 struct ImDrawList;
 struct ImVec2;
 #include "miniaudio.h"
+#include "palco/AsioHost.h"
 #include "palco/DeviceLink.h"
 #include "palco/Engine.h"
 #include "palco/InterfaceProfile.h"
@@ -67,6 +68,10 @@ private:
     bool onlyCue_ = false;   // ouvir só click e guia (banda e pad zerados)
     bool exclusive_ = true;          // preferir WASAPI exclusivo (salvo no config)
     bool exclusiveActive_ = false;   // o que de fato abriu
+    palco::asio::Host asio_;         // saída ASIO (quando a placa escolhida é um driver ASIO)
+    bool asioActive_ = false;        // a principal está aberta pelo ASIO (device_ fica sem uso)
+    bool asioResetPending_ = false;  // o driver pediu para reabrir (mudou buffer/taxa no painel dele)
+    std::map<std::string, unsigned> asioChannels_;  // saídas de cada driver ASIO já aberto (para a lista)
     double periodNs_ = 1e7;          // período do buffer (escrito antes de iniciar a placa)
     int64_t lastCbNs_ = 0;           // só a thread de áudio
     std::atomic<int> lateCallbacks_{0};
@@ -101,7 +106,11 @@ private:
         bool isMedley = false;        // medley (Edit VS): não grava nada em .palco
     };
     // hwId: identificação do aparelho no Windows (ex.: "…usb#vid_0d8c&pid_0102…"), usada pelos perfis.
-    struct Device { std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; std::string hwId; std::string key; };
+    struct Device {
+        std::string name; ma_device_id id; unsigned maxChannels; bool isDefault; std::string hwId; std::string key;
+        bool asio = false;      // driver ASIO (Windows): aberto pelo AsioHost, não pelo miniaudio
+        std::string clsid;      // do driver ASIO
+    };
     struct Route { int mode = 0; int a = 0; int b = 1; };  // mode: 0 estéreo, 1 mono, 2 desligado
 
     void refreshDevices();

@@ -1,4 +1,5 @@
 // Testes do reconhecimento de VS. Rodar com: ctest --output-on-failure
+#include "palco/AsioHost.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -822,6 +823,46 @@ static void test_count_voice_folder() {
     { std::error_code ec; fs::remove_all(dir, ec); }
 }
 
+static void test_asio_sample_conversion() {
+    using namespace palco::asio;
+    const float src[] = {0.0f, 9.0f, 1.0f, 9.0f, -1.0f, 9.0f, 0.5f, 9.0f, 2.0f, 9.0f};  // canal 0 de 2 (o 9 é o outro canal)
+    {
+        int16_t o[5];
+        CHECK(writeChannel(src, 2, 5, o, Int16LSB));
+        CHECK(o[0] == 0 && o[1] == 32767 && o[2] == -32767 && o[3] == 16384 && o[4] == 32767);  // 2.0 é cortado
+    }
+    {
+        unsigned char o[15];
+        CHECK(writeChannel(src, 2, 5, o, Int24LSB));
+        auto at = [&](int i) { int32_t v = o[i * 3] | (o[i * 3 + 1] << 8) | (int32_t(int8_t(o[i * 3 + 2])) << 16); return v; };
+        CHECK(at(0) == 0 && at(1) == 8388607 && at(2) == -8388607 && at(4) == 8388607);
+    }
+    {
+        int32_t o[5];
+        CHECK(writeChannel(src, 2, 5, o, Int32LSB));
+        CHECK(o[1] == 2147483647 && o[2] == -2147483647);
+        CHECK(writeChannel(src, 2, 5, o, Int32LSB24));
+        CHECK(o[1] == 8388607 && o[2] == -8388607);
+        CHECK(writeChannel(src, 2, 5, o, Int32LSB16));
+        CHECK(o[1] == 32767);
+    }
+    {
+        float o[5];
+        CHECK(writeChannel(src, 2, 5, o, Float32LSB));
+        CHECK(o[0] == 0.0f && o[2] == -1.0f && o[3] == 0.5f && o[4] == 1.0f);
+        double d[5];
+        CHECK(writeChannel(src, 2, 5, d, Float64LSB));
+        CHECK(d[3] == 0.5 && d[4] == 1.0);
+    }
+    {
+        int32_t o[5] = {7, 7, 7, 7, 7};
+        CHECK(!writeChannel(src, 2, 5, o, 2));  // big-endian (Mac antigo): recusado, nada escrito
+        CHECK(o[0] == 7 && !sampleTypeSupported(2) && sampleTypeBytes(Int24LSB) == 3);
+    }
+#if !defined(_WIN32)
+    CHECK(!supported() && listDrivers().empty());
+#endif
+}
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"contagem falada: vozes 1.wav..N.wav", test_count_voice_folder},
@@ -840,6 +881,7 @@ int main() {
         {"devolve ao sistema o trecho que já tocou", test_release_played_pages},
         {"nomes de seção (PT/EN)", test_section_names},
         {"seções pelas falas da guia e pelos marcadores do WAV", test_sections_from_guide_and_markers},
+        {"ASIO: conversão para os formatos do driver", test_asio_sample_conversion},
         {"export do Logic: marcador de tempo, acentos NFD, __MACOSX, .palco sem seções", test_logic_export_with_tempo_marker},
     };
     for (auto& [name, fn] : tests) {
