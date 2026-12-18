@@ -12,6 +12,13 @@ Roda no **Netlify** (Function + Netlify DB, que é Postgres) e sobe sozinho a ca
 - Cobrança pelo Asaas (Pix, boleto ou cartão): `POST /v1/checkout` e o webhook `/v1/webhooks/asaas`.
 - Excluir a conta pelo app (`DELETE /v1/me`), exigência da Apple.
 
+## Acesso liberado pelo administrador (fase de ensaio)
+- A pessoa cria a conta no site (`conta.html`, e-mail e senha) e fica **aguardando**; sem liberação não baixa e o app não recebe o Palco Pro.
+- O administrador entra em `conta.html` com o e-mail de `ADMIN_EMAILS` e a senha `ADMIN_KEY` e abre `admin.html`: lista de pessoas com **Liberar** e **Remover acesso** (também dá para liberar um e-mail antes de a pessoa criar a conta).
+- A licença do app (`POST /v1/license`) vale `pro` para quem foi liberado. 5 senhas erradas travam o e-mail por 15 minutos.
+- O botão Baixar devolve `DOWNLOAD_URL_WINDOWS` / `DOWNLOAD_URL_MAC` só para quem foi liberado. **Atenção:** enquanto o instalador estiver numa Release pública do GitHub, quem souber o endereço baixa sem passar pelo site; para fechar de verdade é preciso hospedar o instalador num lugar privado.
+- Local: `npm run dev` abre o site com a nuvem em http://127.0.0.1:8888 (admin: `admin@palco.test` / `senha-do-admin`).
+
 ## Testar no computador (sem conta em lugar nenhum)
 ```
 cd cloud
@@ -28,7 +35,8 @@ npm run typecheck
    - `LICENSE_PRIVATE_JWK` = a chave privada (marque como segredo; nunca no Git nem em conversa).
    - `APP_SECRET` = qualquer texto longo e aleatório.
    - `CORTESIA_EMAILS` = e-mails dos testadores, separados por vírgula (Palco Pro sem pagar).
-   - `ADMIN_KEY` = senha curta só sua, para ler o registro de avisos da Kiwify.
+   - `ADMIN_EMAILS` = o seu e-mail (administrador) e `ADMIN_KEY` = a sua senha de administrador (também lê o registro de avisos de pagamento).
+   - `DOWNLOAD_URL_WINDOWS` e `DOWNLOAD_URL_MAC` = endereços dos instaladores.
    - `RESEND_API_KEY` e `EMAIL_FROM` = para o e-mail do código (veja abaixo).
    - Depois, para cobrar: `ASAAS_API_KEY`, `ASAAS_BASE_URL`, `ASAAS_WEBHOOK_TOKEN`.
 5. No GitHub (Settings > Secrets and variables > Actions > **Variables**) crie `PALCO_NUVEM_URL` (o endereço do site no Netlify, sem barra no fim, ex.: `https://palco-aovivo.netlify.app`) e `PALCO_LICENCA_CHAVE` (a chave **pública**). Com as duas, o próximo instalador já exige login e licença; sem elas o app abre livre.

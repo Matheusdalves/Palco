@@ -82,4 +82,22 @@ CREATE TABLE IF NOT EXISTS webhook_log (
   query TEXT NOT NULL,
   body TEXT NOT NULL
 );
+
+-- Login por senha no site (PBKDF2). O admin não tem senha guardada: a senha dele é a variável ADMIN_KEY.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pw_hash TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pw_salt TEXT;
+
+-- Quem o admin liberou para baixar e usar o Palco (por e-mail, pode ser liberado antes de a pessoa criar a conta).
+CREATE TABLE IF NOT EXISTS access (
+  email TEXT PRIMARY KEY,
+  granted_at DOUBLE PRECISION NOT NULL,
+  granted_by TEXT NOT NULL
+);
+
+-- Tentativas erradas de senha (trava 15 minutos depois de 5).
+CREATE TABLE IF NOT EXISTS login_fail (
+  email TEXT PRIMARY KEY,
+  n INTEGER NOT NULL,
+  until DOUBLE PRECISION NOT NULL
+);
 `;

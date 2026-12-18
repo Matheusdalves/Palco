@@ -173,6 +173,50 @@ check((await fetch(tampered)).status === 403, "link adulterado é recusado");
   const logOk = await call("GET", "/v1/admin/webhook-log?chave=chave-de-teste");
   check(logOk.status === 200 && logOk.data.count === 1 && logOk.data.events[0].body.includes("compra_aprovada") && logOk.data.events[0].headers.includes("x-kiwify-algo"), "registro mostra o aviso cru");
 }
+// login por senha, administrador e liberação de acesso
+{
+  env.ADMIN_EMAILS = "admin@palco.test";
+  env.ADMIN_KEY = "senha-do-admin-1";
+  env.DOWNLOAD_URL_WINDOWS = "https://exemplo.test/Palco-Setup.exe";
+  const user = `pessoa+${Date.now()}@exemplo.com`;
+  const short = await call("POST", "/v1/auth/register", { body: { email: user, password: "curta" } });
+  check(short.status === 400, "senha curta é recusada");
+  const reg = await call("POST", "/v1/auth/register", { body: { email: user, password: "minha-senha-1" } });
+  check(reg.status === 200 && reg.data.token && reg.data.account.access === false && reg.data.account.admin === false, "conta criada, sem acesso liberado");
+  const dup = await call("POST", "/v1/auth/register", { body: { email: user, password: "outra-senha-1" } });
+  check(dup.status === 409, "e-mail repetido é recusado");
+  const lock0 = await call("GET", "/v1/download/windows", { token: reg.data.token });
+  check(lock0.status === 403 && lock0.data.error === "sem_acesso", "sem liberação não baixa");
+  const lic0 = await call("POST", "/v1/license", { token: reg.data.token });
+  check(lic0.status === 200 && lic0.data.pro === false, "sem liberação o app fica sem Palco Pro");
+  const adminReg = await call("POST", "/v1/auth/register", { body: { email: "admin@palco.test", password: "tentando-1234" } });
+  check(adminReg.status === 403, "ninguém cria conta com o e-mail do administrador");
+  const adminBad = await call("POST", "/v1/auth/login", { body: { email: "admin@palco.test", password: "errada-errada" } });
+  check(adminBad.status === 401, "admin com senha errada é recusado");
+  const adm = await call("POST", "/v1/auth/login", { body: { email: "admin@palco.test", password: "senha-do-admin-1" } });
+  check(adm.status === 200 && adm.data.account.admin === true && adm.data.account.access === true, "administrador entra com a senha de administrador");
+  check((await call("GET", "/v1/admin/users", { token: reg.data.token })).status === 403, "usuário comum não vê o painel");
+  const list = await call("GET", "/v1/admin/users", { token: adm.data.token });
+  check(list.status === 200 && list.data.users.some((u) => u.email === user && u.granted === false), "admin vê a pessoa sem acesso");
+  check((await call("POST", "/v1/admin/access", { token: adm.data.token, body: { email: user, grant: true } })).status === 200, "admin libera o acesso");
+  const dl = await call("GET", "/v1/download/windows", { token: reg.data.token });
+  check(dl.status === 200 && dl.data.url.endsWith("Palco-Setup.exe"), "liberado, o link de baixar aparece");
+  const lic1 = await call("POST", "/v1/license", { token: reg.data.token });
+  check(lic1.data.pro === true, "liberado, o app recebe o Palco Pro");
+  const again = await call("POST", "/v1/auth/login", { body: { email: user, password: "minha-senha-1" } });
+  check(again.status === 200 && again.data.account.access === true, "a pessoa entra de novo com a senha");
+  const pre = `antes+${Date.now()}@exemplo.com`;
+  await call("POST", "/v1/admin/access", { token: adm.data.token, body: { email: pre, grant: true } });
+  const preReg = await call("POST", "/v1/auth/register", { body: { email: pre, password: "senha-bem-longa" } });
+  check(preReg.data.account.access === true, "liberada antes de criar a conta, já entra com acesso");
+  await call("POST", "/v1/admin/access", { token: adm.data.token, body: { email: user, grant: false } });
+  check((await call("GET", "/v1/download/windows", { token: reg.data.token })).status === 403, "acesso removido volta a bloquear");
+  for (let i = 0; i < 5; i++) await call("POST", "/v1/auth/login", { body: { email: user, password: "errada-errada" } });
+  const locked = await call("POST", "/v1/auth/login", { body: { email: user, password: "minha-senha-1" } });
+  check(locked.status === 429, "5 senhas erradas travam por 15 minutos");
+  delete env.ADMIN_EMAILS;
+}
+
 check((await call("DELETE", `/v1/songs/${created.data.id}`, { token: T })).status === 200, "música removida");
 check((await call("DELETE", "/v1/me", { token: T })).status === 200, "conta excluída");
 check((await call("GET", "/v1/me", { token: T })).status === 401, "sessão some com a conta");
