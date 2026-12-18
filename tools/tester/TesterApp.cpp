@@ -3600,7 +3600,7 @@ void TesterApp::drawFooter() {
         ImGui::SameLine(0, 24 * S);
         std::string v;
         { std::lock_guard<std::mutex> lk(upd_->m); v = upd_->info.version; }
-        ImGui::TextColored(kBlue, "Versão %s disponível: Atualizar", v.c_str());
+        ImGui::TextColored(kBlue, "Versão %s disponível (esta é a %s): Atualizar", v.c_str(), updater::currentVersion().c_str());
         if (ImGui::IsItemHovered()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::SetTooltip("Há uma versão nova do Palco. Clique para ver e atualizar (suas músicas e setlists não mudam).");
