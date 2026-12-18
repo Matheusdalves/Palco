@@ -30,8 +30,14 @@ jobs:
       # Sem -G: o CMake usa o Visual Studio mais novo da máquina (o windows-latest já não tem o 2022).
       - name: Compilar (MSVC)
         run: |
-          cmake -S . -B build -A x64 -DPALCO_DIST=ON -DPALCO_VERSION_CI=${{ env.VERSION }} "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
+          cmake -S . -B build -A x64 -DPALCO_DIST=ON "-DPALCO_VERSION_CI=${{ env.VERSION }}" "-DPALCO_NUVEM_URL=${{ vars.PALCO_NUVEM_URL }}" "-DPALCO_LICENCA_CHAVE=${{ vars.PALCO_LICENCA_CHAVE }}"
           cmake --build build --config Release --target palco_tester palco_tests palco_import_tests palco_license_tests -- /m
+
+      # O PowerShell cortava -DX=38.3.2 no primeiro ponto (versão "38"): confere que o exe tem a versão inteira.
+      - name: Conferir versão embutida
+        shell: bash
+        run: |
+          grep -q -a "$VERSION" build/Release/palco_tester.exe || { echo "versão $VERSION não está no exe"; exit 1; }
 
       - name: Testes
         run: |
