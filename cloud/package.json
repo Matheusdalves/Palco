@@ -1,0 +1,20 @@
+{
+  "name": "palco-nuvem",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx test/e2e.mjs"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20",
+    "@neondatabase/serverless": "^1.0.0"
+  },
+  "devDependencies": {
+    "@netlify/functions": "^4.0.0",
+    "@electric-sql/pglite": "^0.3.0",
+    "typescript": "^5.6.0",
+    "tsx": "^4.19.0",
+    "@types/node": "^22.0.0"
+  }
+}

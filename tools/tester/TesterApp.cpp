@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cfloat>
 #include <cmath>
+#include <ctime>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -146,6 +147,8 @@ TesterApp::TesterApp(std::function<std::string()> pickFolder, std::string settin
     reloadCatalog();
     refreshDevices();
     loadSettings();
+    account_.init();
+    std::snprintf(accEmail_, sizeof accEmail_, "%s", account_.email().c_str());
     // v38: tema e layout pedidos só nesta execução (capturas): PALCO_TEMA=premium|dourado|calmo|aurora|preto, PALCO_LAYOUT=palco|completo
     if (const char* v = std::getenv("PALCO_TEMA")) {
         if (const int ti = palco_theme::themeFind(v); ti >= 0) palco_theme::setTheme(ti);
@@ -473,6 +476,7 @@ void TesterApp::openAudio() {
             palco::Engine* eng = engine_.get();
             midi_->intercept = [this, eng](palco::MidiAction a) {
                 using A = palco::MidiAction;
+                if (locked_.load()) return true;  // sem licença: a pedaleira não toca
                 if ((a == A::PlayPause || a == A::Play) && cue_.load() >= 0 && eng->isPlaying()) {
                     midiCuePlay_ = true;  // a interface faz a troca (fade da atual e começa a escolhida)
                     return true;
@@ -2713,6 +2717,9 @@ void TesterApp::draw() {
             ++step;
         }
     }
+    account_.poll();
+    // Sem licença o app não toca. Nunca tira o som de quem já está tocando (o culto não para).
+    locked_ = account_.enforced() && !account_.unlocked() && !(engine_ && engine_->isPlaying());
     pollPick();
     if (std::getenv("PALCO_TESTE_FALHA") && ImGui::GetTime() > 2.0) {  // teste do relatório de falha
         volatile int* p = nullptr;
@@ -2868,6 +2875,7 @@ void TesterApp::draw() {
         ImGui::OpenPopup("aparencia");
     }
     drawAppearance();
+    drawAccount();
     drawUpdate();
     ImGui::End();
     drawPickVeil();
@@ -3011,6 +3019,7 @@ void TesterApp::livePill(const char* id, ImVec2 a, ImVec2 size) {
 
 // Play/Parar. Com uma música pronta e outra tocando: a atual sai com fade e a pronta começa.
 void TesterApp::togglePlay() {
+    if (locked_.load()) return;
     if (!engine_) return;
     const int cq = cue_.exchange(-1);
     if (cq >= 0 && cq < int(songs_.size()) && cq != engine_->currentSong()) {
@@ -5950,6 +5959,85 @@ void TesterApp::drawUpdate() {
 }
 
 // Aparência: tema (cores e acabamento) e layout da tela Ao vivo. Aplica na hora e salva no config.
+// ---------------- Conta e licença (modelo "tipo Waves") ----------------
+
+void TesterApp::drawAccountPanel(float width) {
+    const float S = ui();
+    const auto& inf = account_.info();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    if (!account_.configured()) {
+        ImGui::TextColored(kMuted, "Esta versão do Palco abre sem conta.");
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    if (account_.loggedIn()) {
+        ImGui::TextColored(kText, "Conta: %s", account_.email().c_str());
+        if (inf.ok && inf.pro) {
+            const int64_t left = (inf.expires - int64_t(std::time(nullptr))) / 86400;
+            ImGui::TextColored(kGreen, "Este computador está ativado (%s).", inf.plan == "cortesia" ? "acesso de teste" : "Palco Pro");
+            ImGui::TextColored(kMuted, "Funciona sem internet por mais %lld dia(s); o Palco renova sozinho quando houver internet.", (long long)std::max<int64_t>(0, left));
+        } else {
+            ImGui::TextColored(kAmber, "%s", inf.why.empty() ? "Este computador ainda não está ativado." : inf.why.c_str());
+        }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        const bool busy = account_.busy();
+        if (button("Renovar agora", BtnSecondary, ImVec2(150 * S, 0), "Pede uma licença nova à nuvem") && !busy) account_.refresh();
+        ImGui::SameLine(0, 10 * S);
+        if (button("Meus computadores", BtnSecondary, ImVec2(180 * S, 0), "Abre o site para ver e remover computadores")) platform::openPath(account_.devicesUrl());
+        ImGui::SameLine(0, 10 * S);
+        if (button("Desativar este computador", BtnDanger, ImVec2(230 * S, 0), "Libera a vaga na conta para usar em outro computador") && !busy)
+            account_.deactivate();
+    } else {
+        ImGui::TextColored(kMuted, "Entre com o e-mail da sua conta. Mandamos um código de 6 números.");
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        const bool busy = account_.busy();
+        if (!account_.codeSent()) {
+            textField("##accemail", "seu@email.com", accEmail_, sizeof accEmail_, std::min(width, 360 * S));
+            ImGui::SameLine(0, 10 * S);
+            if (button("Enviar código", BtnPrimary, ImVec2(150 * S, 0)) && !busy) account_.requestCode(accEmail_);
+        } else {
+            ImGui::TextColored(kMuted, "%s", account_.email().c_str());
+            textField("##acccode", "código de 6 números", accCode_, sizeof accCode_, 220 * S);
+            ImGui::SameLine(0, 10 * S);
+            if (button("Entrar", BtnPrimary, ImVec2(120 * S, 0)) && !busy) account_.verifyCode(accCode_);
+            ImGui::SameLine(0, 10 * S);
+            if (button("Trocar e-mail", BtnSecondary, ImVec2(150 * S, 0)) && !busy) {
+                account_.resetCode();
+                accCode_[0] = 0;
+            }
+        }
+    }
+    if (!account_.message().empty()) {
+        ImGui::Dummy(ImVec2(0, 6 * S));
+        ImGui::TextColored(account_.messageIsError() ? kAmber : kMuted, "%s", account_.message().c_str());
+    }
+    ImGui::PopTextWrapPos();
+}
+
+void TesterApp::drawAccount() {
+    const float S = ui();
+    if (locked_.load() && !ImGui::IsPopupOpen("conta")) ImGui::OpenPopup("conta");
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos + vp->WorkSize * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(560 * S, vp->WorkSize.x - 40 * S), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(26 * S, 24 * S));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kField);
+    if (ImGui::BeginPopupModal("conta", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (!locked_.load()) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            ImGui::PushFont(F(uiFonts().title));
+            ImGui::TextUnformatted("Entrar no Palco");
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0, 6 * S));
+            drawAccountPanel(508 * S);
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
+
 void TesterApp::drawAppearance() {
     const float S = ui();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -10412,7 +10500,8 @@ std::string TesterApp::remoteState() const {
 void TesterApp::pollRemote() {
     if (!remote_.running()) return;
     const auto acts = remote_.takeActions();
-    for (const auto& a : acts) runRemote(a.name, a.arg);
+    for (const auto& a : acts)
+        if (!locked_.load()) runRemote(a.name, a.arg);  // sem licença o celular não manda
     const double now = ImGui::GetTime();
     // Depois de uma ação, o motor leva um bloco de áudio para aplicar: o próximo estado já mostra.
     if (!acts.empty() || now - remoteStateAt_ >= 0.1) {
@@ -10666,6 +10755,11 @@ void TesterApp::drawHelp() {
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(kMuted, "Tema: %s  ·  Ao vivo: %s", palco_theme::theme().name, liveLayout_ ? "Completo" : "Palco");
         ImGui::Dummy(ImVec2(0, 4 * S));
+    }
+    if (account_.configured()) {
+        sectionTitle("Conta e licença");
+        drawAccountPanel(std::min(ImGui::GetContentRegionAvail().x, 900 * S));
+        ImGui::Dummy(ImVec2(0, 14 * S));
     }
     {  // Atualizações: procura versão nova no GitHub
         bool busy;

@@ -25,6 +25,7 @@ struct ImVec2;
 #include "palco/Prefetcher.h"
 #include "palco/SongLoader.h"
 #include "RemoteServer.h"
+#include "Account.h"
 #include "Updater.h"
 
 class RtMidiIn;
@@ -276,6 +277,8 @@ private:
     void drawStageSections(Entry& e, ImVec2 a, ImVec2 b);
     void drawStageFooter(ImVec2 a, ImVec2 b);
     void drawAppearance();
+    void drawAccount();                 // tela de entrar (bloqueia o app sem licença)
+    void drawAccountPanel(float width);  // conta e computadores (também na aba Ajuda)
     void setLiveLayout(int l);
     void selectSong(int i);   // um clique numa música (tocando outra: fica pronta até o Play)
     void togglePlay();        // Play/Parar; com uma música pronta, troca com fade
@@ -299,6 +302,10 @@ private:
     int liveLayout_ = 0;            // 0 Palco (padrão), 1 Completo (Preparar); salvo no config
     bool openAppearance_ = false;
     bool themeSaved_ = false;       // o config já tem um tema escolhido
+    Account account_;                        // conta e licença deste computador (Account.h)
+    std::atomic<bool> locked_{false};        // sem licença: nada de tocar (MIDI e celular também)
+    char accEmail_[200] = {};
+    char accCode_[16] = {};
     bool firstLook_ = false;        // primeira abertura: "Escolha o seu visual"
     bool appearanceShown_ = false;
     int stageScrollSong_ = -2;      // faixa da setlist: rola até a música atual quando ela muda
