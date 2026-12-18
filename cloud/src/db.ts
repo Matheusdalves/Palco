@@ -1,5 +1,5 @@
 // Camada fina de banco: a mesma interface do D1 (prepare/bind/first/all/run/batch) sobre Postgres.
-// Em produção o `query` vem do Postgres do Supabase (driver pg); nos testes, de um Postgres em memória (PGlite).
+// Em produção o `query` vem do Netlify DB (Neon); nos testes, de um Postgres em memória (PGlite).
 import { SCHEMA } from "./schema";
 
 export type Query = (text: string, params: unknown[]) => Promise<Record<string, unknown>[]>;

@@ -7,16 +7,8 @@ import * as mod from "../src/index.ts";
 const handler = mod.default?.fetch ? mod.default : mod.default.default;
 
 const BASE = "http://palco.test";
-// E2E_DATABASE_URL=postgres://... testa num Postgres de verdade (driver pg, como no Supabase); sem ela, PGlite em memória.
-let query;
-if (process.env.E2E_DATABASE_URL) {
-  const { default: pgDriver } = await import("pg");
-  const pool = new pgDriver.Pool({ connectionString: process.env.E2E_DATABASE_URL });
-  query = async (text, params) => (await pool.query(text, params)).rows;
-} else {
-  const pg = new PGlite();
-  query = async (text, params) => (await pg.query(text, params)).rows;
-}
+const pg = new PGlite();
+const query = async (text, params) => (await pg.query(text, params)).rows;
 await ensureSchema(query);
 
 // armazenamento de arquivos em memória (só nos testes; em produção os links vão para um S3)
@@ -87,9 +79,9 @@ check(noPlan.status === 402, "sem plano não envia");
 
 // simula a assinatura criada pelo checkout (Asaas não configurado no teste) e o aviso de pagamento
 const uid = (await call("GET", "/v1/me", { token: T })).data;
-const userId = (await query("SELECT id FROM palco_users WHERE email = $1", [email]))[0].id;
+const userId = (await query("SELECT id FROM users WHERE email = $1", [email]))[0].id;
 await query(
-  "INSERT INTO palco_subscriptions (user_id, plan, period, extra_devices, status, paid_until, asaas_subscription_id, updated_at) VALUES ($1, 'nuvem20', 'mensal', 0, 'pendente', 0, $2, 0)",
+  "INSERT INTO subscriptions (user_id, plan, period, extra_devices, status, paid_until, asaas_subscription_id, updated_at) VALUES ($1, 'nuvem20', 'mensal', 0, 'pendente', 0, $2, 0)",
   [userId, `sub_${userId}`],
 );
 const wrongHook = await fetch(BASE + "/v1/webhooks/asaas", { method: "POST", body: "{}", headers: { "asaas-access-token": "x" } });

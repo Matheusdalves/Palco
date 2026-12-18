@@ -1,21 +1,16 @@
 // Nuvem do Palco no Netlify: uma Function que atende /v1/* e /dispositivos.
-import pg from "pg";
+import { getDatabase } from "@netlify/database";
 import type { Config, Context } from "@netlify/functions";
 import { ensureSchema, makeDb, noStore, type Query } from "../../src/db";
 import handler, { type Env } from "../../src/index";
 
 let query: Query | null = null;
 
-// Banco: Postgres do Supabase, pela variável DATABASE_URL (use o endereço "Transaction pooler", porta 6543).
-let pool: pg.Pool | null = null;
-
+// Banco: Netlify Database (Postgres). O Netlify cria o banco no deploy e entrega a conexão sozinho.
 function getQuery(): Query {
   if (query) return query;
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("Banco não configurado: falta a variável DATABASE_URL.");
-  pool = new pg.Pool({ connectionString: url, max: 3, ssl: { rejectUnauthorized: false } });
-  const p = pool;
-  query = async (text, params) => (await p.query(text, params as unknown[])).rows as Record<string, unknown>[];
+  const db = getDatabase();
+  query = async (text, params) => (await db.pool.query(text, params as unknown[])).rows as Record<string, unknown>[];
   return query;
 }
 

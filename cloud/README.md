@@ -1,7 +1,7 @@
 # Nuvem do Palco
 
 Servidor do login, da licença do computador, dos planos e dos aparelhos do Palco.
-Roda no **Netlify** (Function) com banco **Postgres no Supabase** e sobe sozinho a cada push no GitHub.
+Roda no **Netlify** (Function + Netlify Database, que é Postgres) e sobe sozinho a cada push no GitHub.
 **Os preços em `src/plans.ts` seguem os aprovados pelo Matheus em 16/12/2026.**
 
 ## O que faz
@@ -24,13 +24,12 @@ Roda no **Netlify** (Function) com banco **Postgres no Supabase** e sobe sozinho
 cd cloud
 npm install
 npm test        # Postgres em memória (PGlite): TODOS OS TESTES PASSARAM
-# com um Postgres de verdade: E2E_DATABASE_URL=postgres://... npm test
 npm run typecheck
 ```
 
 ## Publicar no Netlify (uma vez)
 1. **Projeto único:** o `netlify.toml` da raiz já publica o site (`site/`) e esta nuvem na mesma URL (projeto `palco-aovivo`); não precisa de outro projeto. (Para rodar a nuvem sozinha, use Base directory `cloud`.)
-2. **Banco (Supabase):** crie um projeto no Supabase (de preferência um novo só para o Palco) e copie o endereço de conexão: **Connect > Transaction pooler** (porta 6543), trocando `[YOUR-PASSWORD]` pela senha do banco. Cole no Netlify como a variável `DATABASE_URL`. As tabelas (prefixo `palco_`, com RLS ligado) são criadas sozinhas na primeira chamada.
+2. **Banco:** não precisa instalar nada. O pacote `@netlify/database` (no `package.json` da raiz) faz o Netlify criar o banco sozinho no primeiro deploy e aplicar `netlify/database/migrations/`. (Em Data & storage > Database você vê o banco depois do deploy.)
 3. Gere as chaves da licença no seu computador: `node scripts/gerar-chave.mjs`. Ele imprime uma chave **pública** e uma **privada**.
 4. Em **Project configuration > Environment variables** crie:
    - `LICENSE_PRIVATE_JWK` = a chave privada (marque como segredo; nunca no Git nem em conversa).
