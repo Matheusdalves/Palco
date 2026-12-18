@@ -128,14 +128,14 @@ async function auth(req: Request, env: Env): Promise<Session> {
   const token = h.startsWith("Bearer ") ? h.slice(7).trim() : "";
   if (!token) throw new HttpError(401, "sem_login", "Entre na sua conta.");
   const row = await env.DB.prepare(
-    "SELECT s.user_id, s.device_id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
+    "SELECT s.user_id, s.device_id, u.email FROM palco_sessions s JOIN palco_users u ON u.id = s.user_id WHERE s.token_hash = ?",
   )
     .bind(await sha256(token))
     .first<{ user_id: string; device_id: string; email: string }>();
   if (!row) throw new HttpError(401, "sessao_expirada", "Sessão expirada. Entre de novo.");
   await env.DB.batch([
-    env.DB.prepare("UPDATE sessions SET last_seen = ? WHERE token_hash = ?").bind(now(), await sha256(token)),
-    env.DB.prepare("UPDATE devices SET last_seen = ? WHERE user_id = ? AND id = ?").bind(now(), row.user_id, row.device_id),
+    env.DB.prepare("UPDATE palco_sessions SET last_seen = ? WHERE token_hash = ?").bind(now(), await sha256(token)),
+    env.DB.prepare("UPDATE palco_devices SET last_seen = ? WHERE user_id = ? AND id = ?").bind(now(), row.user_id, row.device_id),
   ]);
   return { userId: row.user_id, deviceId: row.device_id, email: row.email };
 }
@@ -152,7 +152,7 @@ interface Entitlement {
 }
 
 async function entitlement(env: Env, userId: string): Promise<Entitlement> {
-  const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE user_id = ?").bind(userId).first<{
+  const sub = await env.DB.prepare("SELECT * FROM palco_subscriptions WHERE user_id = ?").bind(userId).first<{
     plan: string;
     period: string;
     extra_devices: number;
@@ -197,7 +197,7 @@ async function authCode(req: Request, env: Env): Promise<Response> {
   const email = normEmail(raw);
   const code = randomCode();
   await env.DB.prepare(
-    "INSERT INTO codes (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0",
+    "INSERT INTO palco_codes (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0",
   )
     .bind(email, await sha256(`${email}:${code}`), now() + CODE_TTL)
     .run();
@@ -213,27 +213,27 @@ async function authVerify(req: Request, env: Env): Promise<Response> {
   if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) throw new HttpError(400, "aparelho_invalido", "Identificação do aparelho inválida.");
   if (!["windows", "mac", "linux", "ios", "android", "web"].includes(platform)) throw new HttpError(400, "plataforma_invalida", "Plataforma inválida.");
 
-  const row = await env.DB.prepare("SELECT code_hash, expires_at, attempts FROM codes WHERE email = ?").bind(email).first<{
+  const row = await env.DB.prepare("SELECT code_hash, expires_at, attempts FROM palco_codes WHERE email = ?").bind(email).first<{
     code_hash: string;
     expires_at: number;
     attempts: number;
   }>();
   if (!row || row.expires_at < now() || row.attempts >= 5) throw new HttpError(400, "codigo_expirado", "Código expirado. Peça outro.");
   if (row.code_hash !== (await sha256(`${email}:${String(b.code ?? "").trim()}`))) {
-    await env.DB.prepare("UPDATE codes SET attempts = attempts + 1 WHERE email = ?").bind(email).run();
+    await env.DB.prepare("UPDATE palco_codes SET attempts = attempts + 1 WHERE email = ?").bind(email).run();
     throw new HttpError(400, "codigo_errado", "Código errado.");
   }
-  await env.DB.prepare("DELETE FROM codes WHERE email = ?").bind(email).run();
+  await env.DB.prepare("DELETE FROM palco_codes WHERE email = ?").bind(email).run();
 
   const user = await getOrCreateUser(env, email);
   return openSession(env, req, user.id, deviceId, String(b.device_name ?? platform), platform);
 }
 
 async function getOrCreateUser(env: Env, email: string): Promise<{ id: string }> {
-  let user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
+  let user = await env.DB.prepare("SELECT id FROM palco_users WHERE email = ?").bind(email).first<{ id: string }>();
   if (!user) {
     user = { id: crypto.randomUUID() };
-    await env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)").bind(user.id, email, now()).run();
+    await env.DB.prepare("INSERT INTO palco_users (id, email, created_at) VALUES (?, ?, ?)").bind(user.id, email, now()).run();
   }
   return user;
 }
@@ -243,10 +243,10 @@ async function openSession(env: Env, req: Request, userId: string, deviceId: str
   const user = { id: userId };
   // Limite de aparelhos: um aparelho novo além do limite não entra; o cliente remove um no site.
   if (!UNCOUNTED_PLATFORMS.has(platform)) {
-    const known = await env.DB.prepare("SELECT 1 FROM devices WHERE user_id = ? AND id = ?").bind(user.id, deviceId).first();
+    const known = await env.DB.prepare("SELECT 1 FROM palco_devices WHERE user_id = ? AND id = ?").bind(user.id, deviceId).first();
     if (!known) {
       const ent = await entitlement(env, user.id);
-      const used = await env.DB.prepare("SELECT COUNT(*)::int AS n FROM devices WHERE user_id = ? AND platform <> 'web'").bind(user.id).first<{ n: number }>();
+      const used = await env.DB.prepare("SELECT COUNT(*)::int AS n FROM palco_devices WHERE user_id = ? AND platform <> 'web'").bind(user.id).first<{ n: number }>();
       if ((used?.n ?? 0) >= ent.deviceLimit) {
         const url = devicesUrl(env, req);
         throw new HttpError(
@@ -260,12 +260,12 @@ async function openSession(env: Env, req: Request, userId: string, deviceId: str
   }
   const name = deviceName.slice(0, 80);
   await env.DB.prepare(
-    "INSERT INTO devices (user_id, id, name, platform, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen",
+    "INSERT INTO palco_devices (user_id, id, name, platform, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen",
   )
     .bind(user.id, deviceId, name, platform, now(), now())
     .run();
   const token = randomHex(32);
-  await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, device_id, created_at, last_seen) VALUES (?, ?, ?, ?, ?)")
+  await env.DB.prepare("INSERT INTO palco_sessions (token_hash, user_id, device_id, created_at, last_seen) VALUES (?, ?, ?, ?, ?)")
     .bind(await sha256(token), user.id, deviceId, now(), now())
     .run();
   return json({ token, account: await accountInfo(env, user.id, deviceId) });
@@ -273,7 +273,7 @@ async function openSession(env: Env, req: Request, userId: string, deviceId: str
 
 // Aparelhos liberados: os mais antigos, até o limite do plano (se o plano diminuir, os mais novos ficam bloqueados).
 async function liveDevices(env: Env, userId: string, limit: number) {
-  const { results } = await env.DB.prepare("SELECT id, name, platform, created_at, last_seen FROM devices WHERE user_id = ? ORDER BY created_at, id")
+  const { results } = await env.DB.prepare("SELECT id, name, platform, created_at, last_seen FROM palco_devices WHERE user_id = ? ORDER BY created_at, id")
     .bind(userId)
     .all<{ id: string; name: string; platform: string; created_at: number; last_seen: number }>();
   let used = 0;
@@ -287,9 +287,9 @@ async function liveDevices(env: Env, userId: string, limit: number) {
 
 async function accountInfo(env: Env, userId: string, deviceId: string) {
   const ent = await entitlement(env, userId);
-  const user = await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(userId).first<{ email: string }>();
+  const user = await env.DB.prepare("SELECT email FROM palco_users WHERE id = ?").bind(userId).first<{ email: string }>();
   const devices = await liveDevices(env, userId, ent.deviceLimit);
-  const songs = await env.DB.prepare("SELECT COUNT(*)::int AS n, COALESCE(SUM(total_bytes), 0) AS b FROM songs WHERE user_id = ?")
+  const songs = await env.DB.prepare("SELECT COUNT(*)::int AS n, COALESCE(SUM(total_bytes), 0) AS b FROM palco_songs WHERE user_id = ?")
     .bind(userId)
     .first<{ n: number; b: number }>();
   const me = devices.find((d) => d.id === deviceId);
@@ -315,17 +315,17 @@ async function accountInfo(env: Env, userId: string, deviceId: string) {
 
 // Exclui a conta e tudo o que está na nuvem (exigência da Apple: apagar a conta pelo app).
 async function deleteAccount(env: Env, s: Session): Promise<Response> {
-  const { results } = await env.DB.prepare("SELECT id FROM songs WHERE user_id = ?").bind(s.userId).all<{ id: string }>();
+  const { results } = await env.DB.prepare("SELECT id FROM palco_songs WHERE user_id = ?").bind(s.userId).all<{ id: string }>();
   for (const song of results) await deleteSongObjects(env, s.userId, song.id);
-  const sub = await env.DB.prepare("SELECT asaas_subscription_id FROM subscriptions WHERE user_id = ?").bind(s.userId).first<{ asaas_subscription_id: string | null }>();
+  const sub = await env.DB.prepare("SELECT asaas_subscription_id FROM palco_subscriptions WHERE user_id = ?").bind(s.userId).first<{ asaas_subscription_id: string | null }>();
   if (sub?.asaas_subscription_id && env.ASAAS_API_KEY) await asaas(env, "DELETE", `/subscriptions/${sub.asaas_subscription_id}`).catch(() => null);
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM files WHERE song_id IN (SELECT id FROM songs WHERE user_id = ?)").bind(s.userId),
-    env.DB.prepare("DELETE FROM songs WHERE user_id = ?").bind(s.userId),
-    env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(s.userId),
-    env.DB.prepare("DELETE FROM devices WHERE user_id = ?").bind(s.userId),
-    env.DB.prepare("DELETE FROM subscriptions WHERE user_id = ?").bind(s.userId),
-    env.DB.prepare("DELETE FROM users WHERE id = ?").bind(s.userId),
+    env.DB.prepare("DELETE FROM palco_files WHERE song_id IN (SELECT id FROM palco_songs WHERE user_id = ?)").bind(s.userId),
+    env.DB.prepare("DELETE FROM palco_songs WHERE user_id = ?").bind(s.userId),
+    env.DB.prepare("DELETE FROM palco_sessions WHERE user_id = ?").bind(s.userId),
+    env.DB.prepare("DELETE FROM palco_devices WHERE user_id = ?").bind(s.userId),
+    env.DB.prepare("DELETE FROM palco_subscriptions WHERE user_id = ?").bind(s.userId),
+    env.DB.prepare("DELETE FROM palco_users WHERE id = ?").bind(s.userId),
   ]);
   return json({ ok: true });
 }
@@ -377,12 +377,12 @@ interface FileIn {
 
 async function listSongs(env: Env, s: Session): Promise<Response> {
   const { results: songs } = await env.DB.prepare(
-    "SELECT id, title, artist, song_key, bpm, total_bytes, status, updated_at FROM songs WHERE user_id = ? ORDER BY title",
+    "SELECT id, title, artist, song_key, bpm, total_bytes, status, updated_at FROM palco_songs WHERE user_id = ? ORDER BY title",
   )
     .bind(s.userId)
     .all();
   const { results: files } = await env.DB.prepare(
-    "SELECT f.song_id, f.path, f.size, f.sha256 FROM files f JOIN songs s ON s.id = f.song_id WHERE s.user_id = ?",
+    "SELECT f.song_id, f.path, f.size, f.sha256 FROM palco_files f JOIN palco_songs s ON s.id = f.song_id WHERE s.user_id = ?",
   )
     .bind(s.userId)
     .all<{ song_id: string; path: string; size: number; sha256: string }>();
@@ -413,27 +413,27 @@ async function createSong(req: Request, env: Env, s: Session): Promise<Response>
 
   let songId = b.replace_id ? String(b.replace_id) : "";
   if (songId) {
-    const own = await env.DB.prepare("SELECT id FROM songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first();
+    const own = await env.DB.prepare("SELECT id FROM palco_songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first();
     if (!own) throw new HttpError(404, "nao_encontrada", "Música não encontrada.");
     await deleteSongObjects(env, s.userId, songId);
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM files WHERE song_id = ?").bind(songId),
-      env.DB.prepare("UPDATE songs SET title = ?, artist = ?, song_key = ?, bpm = ?, total_bytes = ?, status = 'enviando', updated_at = ? WHERE id = ?")
+      env.DB.prepare("DELETE FROM palco_files WHERE song_id = ?").bind(songId),
+      env.DB.prepare("UPDATE palco_songs SET title = ?, artist = ?, song_key = ?, bpm = ?, total_bytes = ?, status = 'enviando', updated_at = ? WHERE id = ?")
         .bind(title, String(b.artist ?? ""), String(b.key ?? ""), Number(b.bpm) || 0, total, now(), songId),
     ]);
   } else {
-    const n = await env.DB.prepare("SELECT COUNT(*)::int AS n FROM songs WHERE user_id = ?").bind(s.userId).first<{ n: number }>();
+    const n = await env.DB.prepare("SELECT COUNT(*)::int AS n FROM palco_songs WHERE user_id = ?").bind(s.userId).first<{ n: number }>();
     if ((n?.n ?? 0) >= ent.songLimit)
       throw new HttpError(409, "limite_musicas", `Seu plano guarda ${ent.songLimit} músicas. Remova uma ou mude de plano.`);
     songId = crypto.randomUUID();
     await env.DB.prepare(
-      "INSERT INTO songs (id, user_id, title, artist, song_key, bpm, total_bytes, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'enviando', ?, ?)",
+      "INSERT INTO palco_songs (id, user_id, title, artist, song_key, bpm, total_bytes, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'enviando', ?, ?)",
     )
       .bind(songId, s.userId, title, String(b.artist ?? ""), String(b.key ?? ""), Number(b.bpm) || 0, total, now(), now())
       .run();
   }
   await env.DB.batch(
-    files.map((f) => env.DB.prepare("INSERT INTO files (song_id, path, size, sha256) VALUES (?, ?, ?, ?)").bind(songId, f.path, f.size, f.sha256)),
+    files.map((f) => env.DB.prepare("INSERT INTO palco_files (song_id, path, size, sha256) VALUES (?, ?, ?, ?)").bind(songId, f.path, f.size, f.sha256)),
   );
   const uploads = await Promise.all(
     files.map(async (f) => ({ path: f.path, url: await signedUrl(env, req, "PUT", objectKey(s.userId, songId, f.path)) })),
@@ -443,16 +443,16 @@ async function createSong(req: Request, env: Env, s: Session): Promise<Response>
 
 // Fim do envio: confere se todos os arquivos chegaram com o tamanho certo.
 async function completeSong(env: Env, s: Session, songId: string): Promise<Response> {
-  const own = await env.DB.prepare("SELECT id FROM songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first();
+  const own = await env.DB.prepare("SELECT id FROM palco_songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first();
   if (!own) throw new HttpError(404, "nao_encontrada", "Música não encontrada.");
-  const { results } = await env.DB.prepare("SELECT path, size FROM files WHERE song_id = ?").bind(songId).all<{ path: string; size: number }>();
+  const { results } = await env.DB.prepare("SELECT path, size FROM palco_files WHERE song_id = ?").bind(songId).all<{ path: string; size: number }>();
   const missing: string[] = [];
   for (const f of results) {
     const head = await env.VS.head(objectKey(s.userId, songId, f.path));
     if (!head || head.size !== f.size) missing.push(f.path);
   }
   if (missing.length) return json({ ok: false, missing }, 409);
-  await env.DB.prepare("UPDATE songs SET status = 'pronta', updated_at = ? WHERE id = ?").bind(now(), songId).run();
+  await env.DB.prepare("UPDATE palco_songs SET status = 'pronta', updated_at = ? WHERE id = ?").bind(now(), songId).run();
   return json({ ok: true });
 }
 
@@ -466,12 +466,12 @@ async function deleteSongObjects(env: Env, userId: string, songId: string) {
 }
 
 async function deleteSong(env: Env, s: Session, songId: string): Promise<Response> {
-  const own = await env.DB.prepare("SELECT id FROM songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first();
+  const own = await env.DB.prepare("SELECT id FROM palco_songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first();
   if (!own) throw new HttpError(404, "nao_encontrada", "Música não encontrada.");
   await deleteSongObjects(env, s.userId, songId);
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM files WHERE song_id = ?").bind(songId),
-    env.DB.prepare("DELETE FROM songs WHERE id = ?").bind(songId),
+    env.DB.prepare("DELETE FROM palco_files WHERE song_id = ?").bind(songId),
+    env.DB.prepare("DELETE FROM palco_songs WHERE id = ?").bind(songId),
   ]);
   return json({ ok: true });
 }
@@ -484,10 +484,10 @@ async function downloadSong(req: Request, env: Env, s: Session, songId: string):
     throw new HttpError(403, "limite_aparelhos", `Capacidade máxima de dispositivos excedida (${info.device_limit}). Remova um dispositivo no site: ${devicesUrl(env, req)}`, {
       url: devicesUrl(env, req),
     });
-  const song = await env.DB.prepare("SELECT status FROM songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first<{ status: string }>();
+  const song = await env.DB.prepare("SELECT status FROM palco_songs WHERE id = ? AND user_id = ?").bind(songId, s.userId).first<{ status: string }>();
   if (!song) throw new HttpError(404, "nao_encontrada", "Música não encontrada.");
   if (song.status !== "pronta") throw new HttpError(409, "enviando", "Esta música ainda está sendo enviada.");
-  const { results } = await env.DB.prepare("SELECT path, size, sha256 FROM files WHERE song_id = ?").bind(songId).all<FileIn>();
+  const { results } = await env.DB.prepare("SELECT path, size, sha256 FROM palco_files WHERE song_id = ?").bind(songId).all<FileIn>();
   const files = await Promise.all(
     results.map(async (f) => ({ ...f, url: await signedUrl(env, req, "GET", objectKey(s.userId, songId, f.path)) })),
   );
@@ -510,19 +510,19 @@ const sameText = async (a: string, b: string) => (await sha256(a)) === (await sh
 // Quem pode baixar e usar o Palco: administradores, testadores (CORTESIA_EMAILS) e quem o admin liberou.
 async function hasAccess(env: Env, email: string): Promise<boolean> {
   if (isAdminEmail(env, email) || isCortesia(env, email)) return true;
-  return !!(await env.DB.prepare("SELECT 1 FROM access WHERE email = ?").bind(email.toLowerCase()).first());
+  return !!(await env.DB.prepare("SELECT 1 FROM palco_access WHERE email = ?").bind(email.toLowerCase()).first());
 }
 
 // Trava de tentativas erradas: 5 erros seguidos bloqueiam o e-mail por 15 minutos.
 async function checkLocked(env: Env, email: string) {
-  const f = await env.DB.prepare("SELECT n, until FROM login_fail WHERE email = ?").bind(email).first<{ n: number; until: number }>();
+  const f = await env.DB.prepare("SELECT n, until FROM palco_login_fail WHERE email = ?").bind(email).first<{ n: number; until: number }>();
   if (f && f.until > now()) throw new HttpError(429, "bloqueado", "Muitas tentativas erradas. Espere 15 minutos e tente de novo.");
 }
 async function registerFail(env: Env, email: string) {
-  const f = await env.DB.prepare("SELECT n, until FROM login_fail WHERE email = ?").bind(email).first<{ n: number; until: number }>();
+  const f = await env.DB.prepare("SELECT n, until FROM palco_login_fail WHERE email = ?").bind(email).first<{ n: number; until: number }>();
   const n = (f && !(f.until > 0 && f.until <= now()) ? f.n : 0) + 1;
   const until = n >= 5 ? now() + 15 * 60 : 0;
-  await env.DB.prepare("INSERT INTO login_fail (email, n, until) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET n = excluded.n, until = excluded.until")
+  await env.DB.prepare("INSERT INTO palco_login_fail (email, n, until) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET n = excluded.n, until = excluded.until")
     .bind(email, n, until)
     .run();
 }
@@ -542,11 +542,11 @@ async function authRegister(req: Request, env: Env): Promise<Response> {
   if (password.length < 8 || password.length > 200) throw new HttpError(400, "senha_curta", "A senha precisa ter pelo menos 8 caracteres.");
   if (isAdminEmail(env, email)) throw new HttpError(403, "email_reservado", "Este e-mail é do administrador: entre com a senha de administrador.");
   const dev = webDevice(b);
-  const existing = await env.DB.prepare("SELECT id, pw_hash FROM users WHERE email = ?").bind(email).first<{ id: string; pw_hash: string | null }>();
+  const existing = await env.DB.prepare("SELECT id, pw_hash FROM palco_users WHERE email = ?").bind(email).first<{ id: string; pw_hash: string | null }>();
   if (existing?.pw_hash) throw new HttpError(409, "conta_existe", "Já existe uma conta com este e-mail. Entre com a sua senha.");
   const user = existing ?? (await getOrCreateUser(env, email));
   const salt = randomHex(16);
-  await env.DB.prepare("UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?").bind(await pbkdf2(password, salt), salt, user.id).run();
+  await env.DB.prepare("UPDATE palco_users SET pw_hash = ?, pw_salt = ? WHERE id = ?").bind(await pbkdf2(password, salt), salt, user.id).run();
   return openSession(env, req, user.id, dev.deviceId, dev.name, dev.platform);
 }
 
@@ -563,7 +563,7 @@ async function authLogin(req: Request, env: Env): Promise<Response> {
     ok = !!env.ADMIN_KEY && (await sameText(password, env.ADMIN_KEY));
     if (ok) userId = (await getOrCreateUser(env, email)).id;
   } else {
-    const u = await env.DB.prepare("SELECT id, pw_hash, pw_salt FROM users WHERE email = ?").bind(email).first<{ id: string; pw_hash: string | null; pw_salt: string | null }>();
+    const u = await env.DB.prepare("SELECT id, pw_hash, pw_salt FROM palco_users WHERE email = ?").bind(email).first<{ id: string; pw_hash: string | null; pw_salt: string | null }>();
     if (u?.pw_hash && u.pw_salt) {
       ok = (await pbkdf2(password, u.pw_salt)) === u.pw_hash;
       userId = u.id;
@@ -575,7 +575,7 @@ async function authLogin(req: Request, env: Env): Promise<Response> {
     await registerFail(env, email);
     throw new HttpError(401, "senha_errada", "E-mail ou senha incorretos.");
   }
-  await env.DB.prepare("DELETE FROM login_fail WHERE email = ?").bind(email).run();
+  await env.DB.prepare("DELETE FROM palco_login_fail WHERE email = ?").bind(email).run();
   return openSession(env, req, userId, dev.deviceId, dev.name, dev.platform);
 }
 
@@ -587,7 +587,7 @@ async function requireAdmin(env: Env, s: Session) {
 async function adminUsers(env: Env, s: Session): Promise<Response> {
   await requireAdmin(env, s);
   const { results } = await env.DB.prepare(
-    "SELECT u.email AS email, u.created_at AS created_at, (SELECT MAX(last_seen) FROM sessions WHERE user_id = u.id) AS last_seen, (a.email IS NOT NULL) AS granted, a.granted_at AS granted_at FROM users u LEFT JOIN access a ON a.email = u.email UNION ALL SELECT a.email, 0, NULL, TRUE, a.granted_at FROM access a WHERE a.email NOT IN (SELECT email FROM users) ORDER BY 2 DESC",
+    "SELECT u.email AS email, u.created_at AS created_at, (SELECT MAX(last_seen) FROM palco_sessions WHERE user_id = u.id) AS last_seen, (a.email IS NOT NULL) AS granted, a.granted_at AS granted_at FROM palco_users u LEFT JOIN palco_access a ON a.email = u.email UNION ALL SELECT a.email, 0, NULL, TRUE, a.granted_at FROM palco_access a WHERE a.email NOT IN (SELECT email FROM palco_users) ORDER BY 2 DESC",
   ).all<{ email: string; created_at: number; last_seen: number | null; granted: boolean; granted_at: number | null }>();
   return json({
     users: results.map((r) => ({
@@ -606,9 +606,9 @@ async function adminAccess(req: Request, env: Env, s: Session): Promise<Response
   const b = await body<{ email: string; grant: boolean }>(req);
   const email = normEmail(b.email);
   if (b.grant) {
-    await env.DB.prepare("INSERT INTO access (email, granted_at, granted_by) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING").bind(email, now(), s.email).run();
+    await env.DB.prepare("INSERT INTO palco_access (email, granted_at, granted_by) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING").bind(email, now(), s.email).run();
   } else {
-    await env.DB.prepare("DELETE FROM access WHERE email = ?").bind(email).run();
+    await env.DB.prepare("DELETE FROM palco_access WHERE email = ?").bind(email).run();
   }
   return json({ ok: true, email, granted: !!b.grant });
 }
@@ -674,10 +674,10 @@ async function kiwifyLog(req: Request, env: Env): Promise<Response> {
   const headers: Record<string, string> = {};
   for (const [k, v] of req.headers) if (/^(x-kiwify|content-type|user-agent|x-signature|signature)/i.test(k)) headers[k] = v.slice(0, 500);
   const u = new URL(req.url);
-  await env.DB.prepare("INSERT INTO webhook_log (id, received_at, source, headers, query, body) VALUES (?, ?, ?, ?, ?, ?)")
+  await env.DB.prepare("INSERT INTO palco_webhook_log (id, received_at, source, headers, query, body) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(crypto.randomUUID(), now(), "kiwify", JSON.stringify(headers), u.search.slice(0, 500), raw)
     .run();
-  await env.DB.prepare("DELETE FROM webhook_log WHERE id NOT IN (SELECT id FROM webhook_log ORDER BY received_at DESC LIMIT 100)").run();
+  await env.DB.prepare("DELETE FROM palco_webhook_log WHERE id NOT IN (SELECT id FROM palco_webhook_log ORDER BY received_at DESC LIMIT 100)").run();
   return json({ ok: true });
 }
 
@@ -685,14 +685,14 @@ async function webhookLog(req: Request, env: Env): Promise<Response> {
   const given = new URL(req.url).searchParams.get("chave") ?? "";
   if (!env.ADMIN_KEY || given.length !== env.ADMIN_KEY.length || (await sha256(given)) !== (await sha256(env.ADMIN_KEY)))
     throw new HttpError(403, "sem_permissao", "Chave inválida.");
-  const { results } = await env.DB.prepare("SELECT id, received_at, source, headers, query, body FROM webhook_log ORDER BY received_at DESC LIMIT 20").all();
+  const { results } = await env.DB.prepare("SELECT id, received_at, source, headers, query, body FROM palco_webhook_log ORDER BY received_at DESC LIMIT 20").all();
   return json({ count: results.length, events: results });
 }
 
 async function removeDevice(env: Env, s: Session, deviceId: string): Promise<Response> {
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM devices WHERE user_id = ? AND id = ?").bind(s.userId, deviceId),
-    env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND device_id = ?").bind(s.userId, deviceId),
+    env.DB.prepare("DELETE FROM palco_devices WHERE user_id = ? AND id = ?").bind(s.userId, deviceId),
+    env.DB.prepare("DELETE FROM palco_sessions WHERE user_id = ? AND device_id = ?").bind(s.userId, deviceId),
   ]);
   return json({ ok: true });
 }
@@ -720,7 +720,7 @@ async function checkout(req: Request, env: Env, s: Session): Promise<Response> {
   const extra = Math.max(0, Math.min(MAX_DEVICES - plan.devices, Math.floor(Number(b.extra_devices) || 0)));
   const value = priceCents(plan, b.period, extra) / 100;
 
-  const user = await env.DB.prepare("SELECT email, asaas_customer_id FROM users WHERE id = ?").bind(s.userId).first<{
+  const user = await env.DB.prepare("SELECT email, asaas_customer_id FROM palco_users WHERE id = ?").bind(s.userId).first<{
     email: string;
     asaas_customer_id: string | null;
   }>();
@@ -730,9 +730,9 @@ async function checkout(req: Request, env: Env, s: Session): Promise<Response> {
     if (cpf.length !== 11 && cpf.length !== 14) throw new HttpError(400, "cpf", "Informe o CPF ou CNPJ para a nota da cobrança.");
     const c = await asaas(env, "POST", "/customers", { name: String(b.name ?? user?.email), email: user?.email, cpfCnpj: cpf, externalReference: s.userId });
     customer = c.id as string;
-    await env.DB.prepare("UPDATE users SET asaas_customer_id = ? WHERE id = ?").bind(customer, s.userId).run();
+    await env.DB.prepare("UPDATE palco_users SET asaas_customer_id = ? WHERE id = ?").bind(customer, s.userId).run();
   }
-  const old = await env.DB.prepare("SELECT asaas_subscription_id FROM subscriptions WHERE user_id = ?").bind(s.userId).first<{ asaas_subscription_id: string | null }>();
+  const old = await env.DB.prepare("SELECT asaas_subscription_id FROM palco_subscriptions WHERE user_id = ?").bind(s.userId).first<{ asaas_subscription_id: string | null }>();
   if (old?.asaas_subscription_id) await asaas(env, "DELETE", `/subscriptions/${old.asaas_subscription_id}`).catch(() => null);
 
   const today = new Date().toISOString().slice(0, 10);
@@ -747,7 +747,7 @@ async function checkout(req: Request, env: Env, s: Session): Promise<Response> {
   });
   // O plano novo vale quando o pagamento cair; até lá, o anterior segue até a data paga.
   await env.DB.prepare(
-    `INSERT INTO subscriptions (user_id, plan, period, extra_devices, status, paid_until, asaas_subscription_id, updated_at)
+    `INSERT INTO palco_subscriptions (user_id, plan, period, extra_devices, status, paid_until, asaas_subscription_id, updated_at)
      VALUES (?, ?, ?, ?, 'pendente', 0, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, period = excluded.period, extra_devices = excluded.extra_devices,
        status = CASE WHEN subscriptions.paid_until > ? THEN subscriptions.status ELSE 'pendente' END,
@@ -766,7 +766,7 @@ async function asaasWebhook(req: Request, env: Env): Promise<Response> {
   const ev = await body<{ event: string; payment?: any; subscription?: any }>(req);
   const subId: string | undefined = ev.payment?.subscription ?? ev.subscription?.id;
   if (!subId) return json({ ok: true, ignored: true });
-  const row = await env.DB.prepare("SELECT user_id, period FROM subscriptions WHERE asaas_subscription_id = ?").bind(subId).first<{
+  const row = await env.DB.prepare("SELECT user_id, period FROM palco_subscriptions WHERE asaas_subscription_id = ?").bind(subId).first<{
     user_id: string;
     period: string;
   }>();
@@ -774,13 +774,13 @@ async function asaasWebhook(req: Request, env: Env): Promise<Response> {
   if (ev.event === "PAYMENT_CONFIRMED" || ev.event === "PAYMENT_RECEIVED") {
     const due = Date.parse(ev.payment?.dueDate ?? "") / 1000 || now();
     const until = due + (row.period === "anual" ? 366 : 31) * DAY;
-    await env.DB.prepare("UPDATE subscriptions SET status = 'ativa', paid_until = GREATEST(paid_until, ?), updated_at = ? WHERE asaas_subscription_id = ?")
+    await env.DB.prepare("UPDATE palco_subscriptions SET status = 'ativa', paid_until = GREATEST(paid_until, ?), updated_at = ? WHERE asaas_subscription_id = ?")
       .bind(until, now(), subId)
       .run();
   } else if (ev.event === "PAYMENT_OVERDUE") {
-    await env.DB.prepare("UPDATE subscriptions SET status = 'atrasada', updated_at = ? WHERE asaas_subscription_id = ?").bind(now(), subId).run();
+    await env.DB.prepare("UPDATE palco_subscriptions SET status = 'atrasada', updated_at = ? WHERE asaas_subscription_id = ?").bind(now(), subId).run();
   } else if (ev.event === "SUBSCRIPTION_DELETED" || ev.event === "SUBSCRIPTION_INACTIVATED") {
-    await env.DB.prepare("UPDATE subscriptions SET status = 'cancelada', updated_at = ? WHERE asaas_subscription_id = ?").bind(now(), subId).run();
+    await env.DB.prepare("UPDATE palco_subscriptions SET status = 'cancelada', updated_at = ? WHERE asaas_subscription_id = ?").bind(now(), subId).run();
   }
   return json({ ok: true });
 }
@@ -817,7 +817,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/v1/me" && m === "GET") return json(await accountInfo(env, s.userId, s.deviceId));
   if (p === "/v1/me" && m === "DELETE") return deleteAccount(env, s);
   if (p === "/v1/logout" && m === "POST") {
-    await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256((req.headers.get("authorization") ?? "").slice(7).trim())).run();
+    await env.DB.prepare("DELETE FROM palco_sessions WHERE token_hash = ?").bind(await sha256((req.headers.get("authorization") ?? "").slice(7).trim())).run();
     return json({ ok: true });
   }
   if (p === "/v1/license" && m === "POST") return issueLicense(env, req, s);
