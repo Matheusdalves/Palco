@@ -4531,7 +4531,7 @@ void TesterApp::drawShiftPanel(Entry& e, int si0) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Mover");
     ImGui::SameLine(0, 12 * S);
-    stepper("shiftbars", &secShiftBars_, 1, 8, "Quantos compassos");
+    stepper("shiftbars", &secShiftBars_, 1, 64, "Quantos compassos");
     ImGui::SameLine(0, 12 * S);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(secShiftBars_ == 1 ? "compasso" : "compassos");
@@ -4547,37 +4547,67 @@ void TesterApp::drawShiftPanel(Entry& e, int si0) {
     ImGui::PopTextWrapPos();
 }
 
-// Desloca o começo de uma seção (ou de todas, menos a primeira) em d compassos; não mexe se não couber.
+// Desloca o começo de uma seção (ou de todas, menos a primeira) em d compassos, para qualquer quantidade:
+// os começos nunca saem da música nem se cruzam (cada seção guarda ao menos 1 compasso). Mover a primeira
+// seção para depois abre uma seção "Contagem" antes dela.
 void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
     auto secs = e.master->sections;
-    if (secs.size() < 2) {
-        message_ = "Esta música tem uma seção só: crie as seções antes de mover o começo.";
-        return;
-    }
-    if (i < 0 || i >= int(secs.size())) return;
-    if (!all && i == 0) {
-        message_ = "A primeira seção sempre começa no compasso 1; escolha outra seção.";
-        return;
-    }
-    if (all) {
-        const int end = secs.back().startBar + secs.back().lengthBars;
-        for (size_t k = 1; k < secs.size(); ++k) secs[k].startBar += d;
-        for (size_t k = 0; k + 1 < secs.size(); ++k) secs[k].lengthBars = secs[k + 1].startBar - secs[k].startBar;
-        secs.back().lengthBars = end - secs.back().startBar;
-    } else {
-        if (i == 0) return;
-        const int end = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars;
-        secs[size_t(i)].startBar += d;
-        secs[size_t(i)].lengthBars = end - secs[size_t(i)].startBar;
-        secs[size_t(i - 1)].lengthBars = secs[size_t(i)].startBar - secs[size_t(i - 1)].startBar;
-    }
-    for (size_t k = 0; k < secs.size(); ++k)
-        if (secs[k].lengthBars < 1 || secs[k].startBar < 1) {
-            message_ = "Não deu para mover " + std::string(d > 0 ? "para depois" : "para antes") + ": a seção \"" + secs[k].name +
-                       "\" ficaria sem compassos. Tente mover só uma seção ou menos compassos.";
+    if (secs.empty() || i < 0 || i >= int(secs.size()) || d == 0) return;
+    const int total = secs.back().startBar + secs.back().lengthBars - 1;  // último compasso
+    const int n = int(secs.size());
+    std::vector<int> st(static_cast<size_t>(n), 0);
+    for (int k = 0; k < n; ++k) st[size_t(k)] = secs[size_t(k)].startBar;
+    bool clamped = false;
+    auto move = [&](int k) {
+        const int want = st[size_t(k)] + d;
+        const int lo = st[size_t(k - 1)] + 1;  // as de trás já foram ajustadas
+        const int hi = total - (n - 1 - k);    // deixa 1 compasso para cada seção seguinte
+        const int v = std::max(lo, std::min(hi, want));
+        if (v != want) clamped = true;
+        st[size_t(k)] = v;
+    };
+    bool addLead = false;
+    if (i == 0 && !all) {
+        if (d < 0) {
+            message_ = "A primeira seção já começa no compasso 1: não dá para puxar mais para trás.";
             return;
         }
+        // Para depois: o começo da música fica d compassos adiante e os compassos de antes viram "Contagem".
+        const int room = (n > 1 ? st[1] : total + 1) - 1 - 1;  // compassos que a seção pode ceder
+        const int dd = std::min(d, room);
+        if (dd < 1) {
+            message_ = "A primeira seção só tem 1 compasso: não tem como empurrar o começo.";
+            return;
+        }
+        if (dd != d) clamped = true;
+        st[0] = 1 + dd;
+        addLead = true;
+        d = dd;
+    } else if (all) {
+        for (int k = 1; k < n; ++k) move(k);
+    } else {
+        move(i);
+        // as seções depois da escolhida só se ajustam se a escolhida passou do começo delas
+        for (int k = i + 1; k < n; ++k)
+            if (st[size_t(k)] <= st[size_t(k - 1)]) { st[size_t(k)] = st[size_t(k - 1)] + 1; clamped = true; }
+    }
+    for (int k = 0; k < n; ++k) {
+        secs[size_t(k)].startBar = st[size_t(k)];
+        secs[size_t(k)].lengthBars = (k + 1 < n ? st[size_t(k + 1)] : total + 1) - st[size_t(k)];
+    }
+    if (addLead) {
+        secs.insert(secs.begin(), palco::Section{"Contagem", 1, d});
+        // os arranjos apontam para seções por número: tudo desce um lugar; a Contagem fica fora deles
+        for (auto& a : e.master->arrangements)
+            for (auto& it : a.items) ++it.section;
+        for (auto& r : e.master->reviewSections) ++r;
+    }
     setSections(e, secs);
+    {  // os arranjos no arquivo acham a seção pelo compasso inicial: regrava com os compassos novos
+        std::string aerr;
+        if (!e.master->arrangements.empty() && !saveArrangements(e, aerr)) message_ = "Não consegui gravar os arranjos: " + aerr;
+    }
+    if (clamped && message_.empty()) message_ = "Moveu o máximo que coube: cada seção guarda pelo menos 1 compasso.";
 }
 
 // Aplica as seções editadas: na música da interface, no arquivo .palco e (parado) no motor.
