@@ -7958,7 +7958,7 @@ void TesterApp::pollLibrary() {
         }
     }
     const bool wantLib = view_ == 6 || ImGui::IsPopupOpen("libpicker", ImGuiPopupFlags_AnyPopupId) || !libLoaded_;
-    if (!libScanning_ && wantLib && now - libScanAt_ > 10.0) {
+    if (!libScanning_ && !picking_ && wantLib && now - libScanAt_ > 10.0) {  // com a janela de escolher pasta aberta, não varre (disputava disco e CPU com ela)
         libScanAt_ = now;
         if (libMissing_) {
             lib_.clear();
