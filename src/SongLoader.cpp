@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <thread>
 
 #include "palco/Speech.h"
 
@@ -1046,20 +1047,57 @@ void splitTitleArtist(const std::string& text, std::string& title, std::string& 
     if (title.empty()) title = clean;
 }
 
+namespace {
+// Cache da varredura: a assinatura (nomes, tamanhos e datas dos arquivos da pasta) não muda,
+// então não reabre os WAV nem relê o .palco (lento em OneDrive/SSD externo).
+struct ScanCacheEntry {
+    std::string sig;
+    VsInfo info;
+    bool ok = false;
+};
+std::mutex g_scanCacheMutex;
+std::map<std::string, ScanCacheEntry> g_scanCache;
+}  // namespace
+
 bool scanVs(const std::string& folder, VsInfo& out) {
     out = VsInfo{};
     std::error_code ec;
     const fs::path dir = vsContentDir(pathFromUtf8(folder));
     const fs::path nameDir = nameDirFor(dir, pathFromUtf8(folder));
     std::vector<fs::path> audio, palcos;
+    std::string sig;
     for (const auto& e : fs::directory_iterator(dir, ec)) {
         if (!e.is_regular_file(ec)) continue;
         const std::string name = utf8(e.path().filename());
         if (name.rfind("._", 0) == 0) continue;
+        {
+            std::error_code sec;
+            const auto sz = e.file_size(sec);
+            const auto tm = e.last_write_time(sec).time_since_epoch().count();
+            sig += name + '|' + std::to_string(sec ? 0 : sz) + '|' + std::to_string(sec ? 0 : tm) + '\n';
+        }
         if (isAudioFile(e.path())) audio.push_back(e.path());
         else if (e.path().extension() == ".palco") palcos.push_back(e.path());
     }
     if (audio.empty() && palcos.empty()) return false;
+    const std::string cacheKey = utf8(dir);
+    {
+        std::lock_guard<std::mutex> lk(g_scanCacheMutex);
+        auto it = g_scanCache.find(cacheKey);
+        if (it != g_scanCache.end() && it->second.sig == sig) {
+            out = it->second.info;
+            return it->second.ok;
+        }
+    }
+    struct CacheStore {
+        const std::string& key;
+        const std::string& sig;
+        VsInfo& out;
+        ~CacheStore() {
+            std::lock_guard<std::mutex> lk(g_scanCacheMutex);
+            g_scanCache[key] = ScanCacheEntry{sig, out, true};
+        }
+    } cacheStore{cacheKey, sig, out};
     out.folder = utf8(dir);
     const std::string folderName = composeAccents(utf8(nameDir.filename()));
     std::string nameText = folderName;
@@ -1139,13 +1177,25 @@ std::vector<VsInfo> scanLibrary(const std::string& root) {
         for (const auto& e : fs::directory_iterator(dir, ec))
             if (e.is_directory(ec) && !ignoredSubfolder(utf8(e.path().filename()))) subs.push_back(e.path());
     }
-    for (const auto& s : subs) {
-        VsInfo v;
-        try {
-            if (scanVs(utf8(s), v)) list.push_back(std::move(v));
-        } catch (const std::exception&) {
+    // varre as pastas em paralelo (a leitura é dominada pela espera do disco)
+    std::vector<VsInfo> found(subs.size());
+    std::vector<char> okv(subs.size(), 0);
+    std::atomic<size_t> next{0};
+    auto worker = [&] {
+        for (size_t i; (i = next++) < subs.size();) {
+            try {
+                okv[i] = scanVs(utf8(subs[i]), found[i]) ? 1 : 0;
+            } catch (const std::exception&) {
+            }
         }
-    }
+    };
+    const unsigned nth = std::max(1u, std::min(8u, subs.size() > 1 ? 8u : 1u));
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < nth; ++t) pool.emplace_back(worker);
+    worker();
+    for (auto& t : pool) t.join();
+    for (size_t i = 0; i < subs.size(); ++i)
+        if (okv[i]) list.push_back(std::move(found[i]));
     std::sort(list.begin(), list.end(), [](const VsInfo& a, const VsInfo& b) { return foldForCompare(a.title) < foldForCompare(b.title); });
     return list;
 }
