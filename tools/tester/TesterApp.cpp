@@ -10577,6 +10577,60 @@ void TesterApp::runRemote(const std::string& action, int arg) {
         runLearned(action);
     } else if (action == "pad") {
         engine_->setPadEnabled(!engine_->isPadEnabled());
+    } else if (action.rfind("vol_", 0) == 0) {
+        // Faders: arg = dB + 60 (0..66); 0 = mudo. Mesma faixa do mixer do Palco (−60..+6).
+        const float db = float(std::clamp(arg, 0, 66)) - 60.0f;
+        float* target = nullptr;
+        if (action == "vol_banda") target = &busDb_[palco::BusBand];
+        else if (action == "vol_click") target = &busDb_[palco::BusClick];
+        else if (action == "vol_guia") target = &busDb_[palco::BusGuide];
+        else if (action == "vol_pad") target = &busDb_[palco::BusPad];
+        else if (action == "vol_master") target = &masterDb_;
+        if (!target) return;
+        *target = db;
+        applyBusGains();
+    } else if (action == "tom_mais" || action == "tom_menos" || action == "tom_zero") {
+        const int v = viewSong();
+        if (v < 0 || v >= int(songs_.size())) return;
+        Entry& e = songs_[size_t(v)];
+        const int nt = action == "tom_zero" ? 0 : std::clamp(e.master->transpose + (action == "tom_mais" ? 1 : -1), -12, 12);
+        if (nt == e.master->transpose) return;
+        e.master->transpose = nt;
+        viewTranspose(nt);
+        std::string err;
+        if (!saveTranspose(e, err)) message_ = "Não consegui gravar o tom: " + err;
+    } else if (action == "andam_mais" || action == "andam_menos" || action == "andam_zero") {
+        // Como no Palco: só parado (a música recarrega), e não vale para só click nem medley.
+        if (engine_->isPlaying()) return;
+        const int v = viewSong();
+        if (v < 0 || v >= int(songs_.size())) return;
+        Entry& e = songs_[size_t(v)];
+        const int np = action == "andam_zero" ? 0 : std::clamp(e.master->tempoPct + (action == "andam_mais" ? 1 : -1), -20, 20);
+        if (np == e.master->tempoPct || e.isClick || e.isMedley) return;
+        e.master->setTempoPct(np);
+        pushSetlist();
+        engine_->goToSong(v);
+        std::string err;
+        if (!rewritePalcoLines(e, {"tempo_pct "}, np ? std::vector<std::string>{"tempo_pct " + std::to_string(np) + "     # andamento ajustado (%)"}
+                                                    : std::vector<std::string>{}, err))
+            message_ = "Não consegui gravar o andamento: " + err;
+    } else if (action == "arranjo") {
+        // arg 0 = Original; i+1 = i-ésimo arranjo da música. Só parado (o motor recarrega a ordem).
+        if (engine_->isPlaying()) return;
+        const int v = viewSong();
+        if (v < 0 || v >= int(songs_.size())) return;
+        Entry& e = songs_[size_t(v)];
+        palco::Song& s = *e.master;
+        if (arg < 0 || arg > int(s.arrangements.size())) return;
+        const std::string nome = arg == 0 ? std::string() : s.arrangements[size_t(arg - 1)].name;
+        if (nome == s.activeArrangement) return;
+        s.activeArrangement = nome;
+        s.applyArrangement();
+        std::string err;
+        saveFailed_ = !saveArrangements(e, err);
+        if (saveFailed_) message_ = "Não consegui gravar o arranjo: " + err;
+        pushSetlist();
+        engine_->goToSong(v);
     } else if (action == "musica") {
         selectSong(arg);  // parado: vira a atual; tocando outra: fica pronta até o Play
     } else if (action == "secao") {
@@ -10668,6 +10722,19 @@ std::string TesterApp::remoteState() const {
         o << "]";
     } else {
         o << ",\"secoes\":[]";
+    }
+    // Mixer geral (dB), andamento e arranjos para a página do celular.
+    o << ",\"vol\":[" << busDb_[palco::BusBand] << "," << busDb_[palco::BusClick] << "," << busDb_[palco::BusGuide] << "," << busDb_[palco::BusPad]
+      << "," << masterDb_ << "]";
+    {
+        const int v = viewSong();
+        if (v >= 0 && v < int(songs_.size())) {
+            const Entry& e = songs_[size_t(v)];
+            o << ",\"tomVista\":" << e.master->transpose << ",\"andamento\":" << e.master->tempoPct
+              << ",\"andamOk\":" << ((e.isClick || e.isMedley || engine_->isPlaying()) ? "false" : "true") << ",\"arranjos\":[";
+            for (size_t i = 0; i < e.master->arrangements.size(); ++i) o << (i ? "," : "") << jsonStr(e.master->arrangements[i].name);
+            o << "],\"arranjoAtivo\":" << jsonStr(e.master->activeArrangement);
+        }
     }
     o << ",\"repetir\":" << (engine_->isLoopEnabled() ? "true" : "false") << ",\"fade\":" << engine_->fadeState()
       << ",\"fadeNivel\":" << engine_->fadeLevel() << ",\"pad\":" << (engine_->isPadEnabled() ? "true" : "false") << ",\"padTom\":\""

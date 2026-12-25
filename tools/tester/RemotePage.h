@@ -90,6 +90,19 @@ h2 small{text-transform:none;letter-spacing:0;font-weight:500}
 #code:focus{border-color:var(--accent)}
 #go{background:var(--accent);color:#fff;font-weight:600;padding:14px 40px;border-radius:14px;font-size:17px}
 #err{color:var(--red);font-size:14px;min-height:18px}
+.mx{display:flex;align-items:center;gap:10px;margin-bottom:6px;background:var(--surf);border-radius:14px;padding:6px 12px}
+.mx label{width:54px;font-size:14px;font-weight:600}
+.mx input[type=range]{flex:1;height:34px;accent-color:var(--accent)}
+.mx output{width:48px;text-align:right;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.stp{display:flex;align-items:center;gap:8px;background:var(--surf);border-radius:14px;padding:8px 10px;margin-bottom:6px}
+.stp .lb{flex:1;font-size:14px}.stp .lb b{display:block;font-size:17px}
+.stp button{width:52px;height:46px;border-radius:12px;background:var(--surf2);font-size:24px;font-weight:600}
+.stp button:active{background:var(--accent);color:#fff}
+.stp button.rs{font-size:13px;width:auto;padding:0 12px}
+.stp.off{opacity:.45;pointer-events:none}
+#arrs{display:flex;flex-wrap:wrap;gap:8px}
+.arr{padding:12px 16px;border-radius:14px;background:var(--surf);font-size:15px;font-weight:550;border:2px solid transparent}
+.arr.on{border-color:var(--accent);background:var(--surf2)}
 #toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 18px);transform:translateX(-50%);background:var(--surf2);color:var(--text);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:6;max-width:90vw;text-align:center}
 #toast.show{opacity:1}
 </style>
@@ -126,6 +139,15 @@ h2 small{text-transform:none;letter-spacing:0;font-weight:500}
   <button class="tg" id="tgPad"><svg viewBox="0 0 24 24"><path d="M2 13h2c1.5-6 3.5-6 5 0s3.5 6 5 0 3.5-6 5 0h3v-2h-1.6c-2-6.8-6.8-6.8-8.4 0-1.2 5-2.2 5-3.4 0C6.6 4.2 2.6 5.2 2 11z"/></svg><span id="padLbl">Pad</span></button>
   <button class="tg" id="tgClick"><svg viewBox="0 0 24 24"><path d="M12 2 6 22h12L12 2zm1 4.6 1.3 4.4H12.6l-1.8 2.6 1.6 1.2 2.3-3.3 2.4 8.5H7.9z"/></svg><span id="clickLbl">Click</span></button>
 </div>
+
+<h2><span>Tom e andamento</span></h2>
+<div class="stp" id="stTom"><button id="tomM">−</button><div class="lb">Tom<b id="tomV"></b></div><button class="rs" id="tomZ">Original</button><button id="tomP">+</button></div>
+<div class="stp" id="stAnd"><button id="andM">−</button><div class="lb">Andamento<b id="andV"></b></div><button class="rs" id="andZ">Original</button><button id="andP">+</button></div>
+
+<div id="arrBox" class="hidden"><h2><span>Arranjo</span><small>só parado</small></h2><div id="arrs"></div></div>
+
+<h2><span>Mixer</span></h2>
+<div id="mixer"></div>
 
 <h2><span>Setlist</span><small id="count"></small></h2>
 <div id="list"></div>
@@ -204,8 +226,30 @@ function render(){
       (c?'<span class="badge g">PRONTA</span>':cur&&playing?'<span class="badge a">TOCANDO</span>':'<span class="k">'+esc(s.tom||"")+'</span>')+'</button>'});
   list.innerHTML=lh;$("empty").classList.toggle("hidden",!!(st.setlist&&st.setlist.length));
   $("count").textContent=st.setlist&&st.setlist.length?st.setlist.length+" músicas":"";
+  renderExtra();
 }
 )PALCOHTML") + std::string(R"PALCOHTML(
+
+var MX=[["banda","Banda"],["click","Click"],["guia","Guia"],["pad","Pad"],["master","Master"]],mxDrag=0,mxLast=0;
+(function(){var h="";MX.forEach(function(m,i){h+='<div class="mx"><label>'+m[1]+'</label><input type="range" min="0" max="66" step="1" data-k="'+m[0]+'" data-i="'+i+'"><output></output></div>'});
+  $("mixer").innerHTML=h;
+  $("mixer").addEventListener("input",function(e){var r=e.target;if(r.type!=="range")return;mxDrag=Date.now();dbTxt(r);
+    if(Date.now()-mxLast>90){mxLast=Date.now();act("vol_"+r.dataset.k,+r.value)}});
+  $("mixer").addEventListener("change",function(e){var r=e.target;if(r.type==="range"){act("vol_"+r.dataset.k,+r.value);mxDrag=Date.now()}});
+})();
+function dbTxt(r){var v=+r.value-60;r.nextSibling.textContent=v<=-59.5?"mudo":(v>0?"+":"")+v+" dB"}
+function stp(id,a,b,z){$(id+"M").onclick=function(){act(a)};$(id+"P").onclick=function(){act(b)};$(id+"Z").onclick=function(){act(z)}}
+stp("tom","tom_menos","tom_mais","tom_zero");stp("and","andam_menos","andam_mais","andam_zero");
+function renderExtra(){
+  if(st.vol&&Date.now()-mxDrag>1200){var rs=document.querySelectorAll("#mixer input");for(var i=0;i<rs.length&&i<st.vol.length;i++){rs[i].value=Math.round(st.vol[i]+60);dbTxt(rs[i])}}
+  var t=st.tomVista||0;$("tomV").textContent=(st.tom?st.tom+" ":"")+(t?"("+(t>0?"+":"")+t+")":"original");
+  var p=st.andamento||0;$("andV").textContent=(st.bpm?Math.round(st.bpm)+" BPM ":"")+(p?"("+(p>0?"+":"")+p+"%)":"original");
+  $("stAnd").classList.toggle("off",st.andamOk===false);$("stTom").classList.toggle("off",st.musica<0);
+  var ar=st.arranjos||[];$("arrBox").classList.toggle("hidden",!ar.length);
+  var h='<button class="arr'+(st.arranjoAtivo?"":" on")+'" data-i="0">Original</button>';
+  ar.forEach(function(n,i){h+='<button class="arr'+(st.arranjoAtivo===n?" on":"")+'" data-i="'+(i+1)+'">'+esc(n)+'</button>'});
+  $("arrs").innerHTML=h;$("arrBox").style.opacity=st.tocando?".45":"1"}
+$("arrs").addEventListener("click",function(e){var b=e.target.closest(".arr");if(!b)return;if(st&&st.tocando){toast("Troque o arranjo com a música parada.");return}act("arranjo",+b.dataset.i)});
 $("secs").addEventListener("click",function(e){var b=e.target.closest(".sec");if(b)act("secao",+b.dataset.i)});
 $("list").addEventListener("click",function(e){var b=e.target.closest(".song");if(!b)return;var i=+b.dataset.i;
   if(st&&st.tocando&&i!==st.musica&&i!==st.pronta)toast("Pronta. Toque em Tocar para trocar.");act("musica",i)});
