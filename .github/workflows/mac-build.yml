@@ -1,4 +1,5 @@
-# Confere que o Palco compila no Mac em cada pull request. Não publica nada.
+# Confere que o Palco compila no Mac em cada pull request e guarda um app de teste (universal: Apple e Intel).
+# Não publica nada nem cria Release.
 name: mac-build
 
 on:
@@ -14,16 +15,27 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compilar (arm64)
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DGGML_NATIVE=OFF
-          cmake --build build --target palco_tester palco_tests palco_import_tests -j 4
+          cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DGGML_NATIVE=OFF
+          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests -j 4
       - name: Testes
         run: |
-          build/palco_tests
-          build/palco_import_tests
-      # Só um .zip do app para testar no Mac (artifact do PR; não cria Release). Sem assinatura: abrir com botão direito > Abrir.
-      - name: Guardar o app para teste
+          build-arm64/palco_tests
+          build-arm64/palco_import_tests
+      - name: Compilar (x86_64, Mac Intel)
         run: |
-          cd build && ditto -c -k --sequesterRsrc --keepParent Palco.app ../Palco-teste-mac.zip
+          cmake -S . -B build-x86_64 -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+            -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64
+          cmake --build build-x86_64 --target palco_tester -j 4
+      # Sem assinatura de desenvolvedor: abrir com botão direito > Abrir (assinatura ad-hoc, como na release).
+      - name: Juntar (universal) e guardar o app para teste
+        run: |
+          APP=build-arm64/Palco.app
+          lipo -create "$APP/Contents/MacOS/Palco" build-x86_64/Palco.app/Contents/MacOS/Palco -output Palco-universal
+          mv Palco-universal "$APP/Contents/MacOS/Palco"
+          lipo -info "$APP/Contents/MacOS/Palco"
+          lipo "$APP/Contents/MacOS/Palco" -verify_arch arm64 x86_64
+          codesign --force --deep -s - "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" Palco-teste-mac.zip
       - uses: actions/upload-artifact@v4
         with:
           name: Palco-teste-mac
