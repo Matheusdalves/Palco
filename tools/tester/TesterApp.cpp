@@ -4550,7 +4550,15 @@ void TesterApp::drawShiftPanel(Entry& e, int si0) {
 // Desloca o começo de uma seção (ou de todas, menos a primeira) em d compassos; não mexe se não couber.
 void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
     auto secs = e.master->sections;
-    if (secs.size() < 2 || i < 0 || i >= int(secs.size())) return;
+    if (secs.size() < 2) {
+        message_ = "Esta música tem uma seção só: crie as seções antes de mover o começo.";
+        return;
+    }
+    if (i < 0 || i >= int(secs.size())) return;
+    if (!all && i == 0) {
+        message_ = "A primeira seção sempre começa no compasso 1; escolha outra seção.";
+        return;
+    }
     if (all) {
         const int end = secs.back().startBar + secs.back().lengthBars;
         for (size_t k = 1; k < secs.size(); ++k) secs[k].startBar += d;
@@ -4563,8 +4571,12 @@ void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
         secs[size_t(i)].lengthBars = end - secs[size_t(i)].startBar;
         secs[size_t(i - 1)].lengthBars = secs[size_t(i)].startBar - secs[size_t(i - 1)].startBar;
     }
-    for (const auto& x : secs)
-        if (x.lengthBars < 1 || x.startBar < 1) return;
+    for (size_t k = 0; k < secs.size(); ++k)
+        if (secs[k].lengthBars < 1 || secs[k].startBar < 1) {
+            message_ = "Não deu para mover " + std::string(d > 0 ? "para depois" : "para antes") + ": a seção \"" + secs[k].name +
+                       "\" ficaria sem compassos. Tente mover só uma seção ou menos compassos.";
+            return;
+        }
     setSections(e, secs);
 }
 
