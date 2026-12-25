@@ -955,6 +955,65 @@ static void test_click_tempo_map_and_guide_lead() {
     { std::error_code ec; fs::remove_all(base, ec); }
 }
 
+// Guia que fala o nome e depois conta "1, 2, 3, 4" no compasso antes da seção; a banda muda de volume
+// 1 compasso ANTES (virada/preparação). A seção tem de começar depois da contagem, não no meio dela.
+static void guideCountFloor(int numbers) {
+    const double sr = 48000;
+    const int bars = 44;
+    const double beat = 0.5, bar = 2.0;  // 120 bpm
+    const double total = bars * bar + 2.0;
+    std::vector<float> click(size_t(sr * total), 0.0f);
+    for (int k = 0; k <= bars * 4; ++k) {
+        const int64_t start = int64_t(std::llround(double(k) * beat * sr));
+        for (int64_t i = 0; i < int64_t(sr * 0.03) && start + i < int64_t(click.size()); ++i)
+            click[size_t(start + i)] = (k % 4 == 0 ? 0.9f : 0.5f) * float(std::sin(2 * 3.14159265 * 1200 * double(i) / sr) * std::exp(-double(i) / (sr * 0.008)));
+    }
+    const fs::path base = fs::temp_directory_path() / "palco_count_floor_test";
+    { std::error_code ec; fs::remove_all(base, ec); }
+    const fs::path dir = base / "Contagem - E";
+    fs::create_directories(dir);
+    writeWav(dir / "Click.wav", click, sr);
+    auto barTime = [&](int b) { return double(b - 1) * bar; };
+    std::vector<float> guide(click.size(), 0.0f);
+    for (size_t i = 0; i < guide.size(); ++i) guide[i] = float((i * 2654435761u) % 1000) / 1000.0f * 0.002f;
+    for (int b : {9, 21, 33}) {
+        addSpeech(guide, sr, barTime(b) + 0.05, 0.6);                                                  // o nome da seção
+        for (int k = 0; k < numbers; ++k) addSpeech(guide, sr, barTime(b + 1) + double(k) * beat + 0.05, 0.2);  // 1, 2, 3, 4
+    }
+    writeWav(dir / "Guide.wav", guide, sr);
+    uint32_t rnd = 777;
+    auto next = [&] { rnd = rnd * 1664525u + 1013904223u; return float(rnd >> 8) / float(1u << 24); };
+    std::vector<float> drums(click.size(), 0.0f), bass(click.size(), 0.0f);
+    for (size_t i = 0; i < drums.size(); ++i) {
+        const double tt = double(i) / sr;
+        const float lvl = tt < barTime(10) ? 0.03f : tt < barTime(22) ? 0.3f : tt < barTime(34) ? 0.08f : 0.4f;
+        drums[i] = lvl * float(std::exp(-std::fmod(tt, 0.41) * 8.0)) * (next() * 2.0f - 1.0f);
+        bass[i] = lvl * 0.5f * float(std::sin(2 * 3.14159265 * 55 * tt));
+    }
+    writeWav(dir / "Drums.wav", drums, sr);
+    writeWav(dir / "Bass.wav", bass, sr);
+    std::string err;
+    ImportReport rep;
+    const auto u = dir.u8string();
+    auto song = importFolder(std::string(u.begin(), u.end()), sr, err, &rep);
+    CHECK(song != nullptr);
+    if (!song) return;
+    std::vector<int> got;
+    for (const auto& sec : song->sections) got.push_back(sec.startBar);
+    const bool ok = got.size() == 4 && got[1] == 11 && got[2] == 23 && got[3] == 35;
+    if (!ok) {
+        std::printf("  seções:");
+        for (int b : got) std::printf(" %d", b);
+        std::printf("\n");
+    }
+    CHECK(ok);
+    { std::error_code ec; fs::remove_all(base, ec); }
+}
+
+static void test_guide_count_floor() { guideCountFloor(4); }
+// O app só reconhece "1, 2" (o "3" e o "4" ficam baixos): a seção continua no tempo 1 seguinte.
+static void test_guide_count_partial() { guideCountFloor(2); }
+
 static void test_guide_lead_from_energy() {
     // 3 avisos; a banda muda 2 compassos depois de cada um (um deles, 1 compasso depois).
     std::vector<float> e(40, -40.0f);
@@ -978,6 +1037,8 @@ int main() {
         {"BPM, início e compasso pelo click", test_analyze_click},
         {"click sem acento com contagem mais rápida: compasso 1 certo e mapa de andamento", test_click_tempo_map_and_guide_lead},
         {"guia que fala antes: seção onde a banda muda", test_guide_lead_from_energy},
+        {"contagem da guia: a seção começa depois dela, mesmo que a banda mude antes", test_guide_count_floor},
+        {"contagem da guia só com o 1 e o 2 reconhecidos: seção no tempo 1 seguinte", test_guide_count_partial},
         {"importa pasta de VS, grava e reabre .palco, setlist", test_import_folder},
         {"arranjos: grava, lê e sobrevive a reimportação", test_arrangements_roundtrip},
         {"VS com click próprio: só contagem", test_engine_click_off_counts_in_only},
