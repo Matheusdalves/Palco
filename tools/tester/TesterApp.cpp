@@ -10650,6 +10650,20 @@ std::string TesterApp::remoteState() const {
             }
         }
         o << ",\"pos\":" << std::min(p, d) << ",\"dur\":" << d;
+        // Para o Verso (letras): a seção que está soando e quantos tempos já passaram desde o
+        // começo dela (com fração; negativo na contagem). Repetições da mesma seção recomeçam do 0.
+        {
+            const int sec = engine_->currentSection();
+            o << ",\"compasso\":" << s->beatsPerBar;
+            if (sec >= 0 && sec < int(s->sections.size())) {
+                const int64_t k = s->beatAt(pos);
+                const int64_t f0 = s->beatToFrame(k), f1 = s->beatToFrame(k + 1);
+                const double frac = f1 > f0 ? std::clamp(double(pos - f0) / double(f1 - f0), 0.0, 1.0) : 0.0;
+                const double batida = double(k - s->barToBeat(s->sections[size_t(sec)].startBar)) + frac;
+                o << ",\"secNome\":" << jsonStr(s->sections[size_t(sec)].name) << ",\"batida\":" << std::setprecision(3) << batida
+                  << std::setprecision(2);
+            }
+        }
         o << ",\"secao\":" << (arr ? engine_->currentItem() : engine_->currentSection())
           << ",\"pendente\":" << (arr ? engine_->pendingItem() : engine_->pendingSection()) << ",\"secoes\":[";
         const palco::Arrangement* a = arr ? s->findArrangement(s->activeArrangement) : nullptr;
