@@ -3,8 +3,23 @@ cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
 project(palco_engine LANGUAGES C CXX)
 
-# Versão do Palco (instalador do Windows, Info.plist do Mac). Ex.: -DPALCO_VERSION=38.0.1
-set(PALCO_VERSION "38.3.0" CACHE STRING "Versão do Palco (X.Y.Z)")
+# Versão do Palco (instalador do Windows, Info.plist do Mac, aviso de atualização). É a linha abaixo, sempre.
+# Não é mais variável de cache: uma pasta build antiga guardava a versão velha e o app novo se achava
+# desatualizado ("Versão X disponível" para a própria X). Só o CI de tag troca: -DPALCO_VERSION_CI=38.0.1
+set(PALCO_VERSION_ARQUIVO "38.3.6")
+if(PALCO_VERSION_CI)
+  set(PALCO_VERSION "${PALCO_VERSION_CI}")
+else()
+  set(PALCO_VERSION "${PALCO_VERSION_ARQUIVO}")
+endif()
+string(REGEX MATCHALL "[0-9]+" _pv "${PALCO_VERSION}")
+list(APPEND _pv 0 0 0)
+list(GET _pv 0 _pv0)
+list(GET _pv 1 _pv1)
+list(GET _pv 2 _pv2)
+set(PALCO_VERSION_RC "${_pv0},${_pv1},${_pv2},0")  # para o recurso de versão do .exe
+# A versão entra no programa por um cabeçalho gerado (não por -D com aspas, que o MSVC pode perder).
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/tools/tester/PalcoVersion.h.in ${CMAKE_BINARY_DIR}/generated/PalcoVersion.h @ONLY)
 # Build para distribuir (instalador / .dmg): sem otimizações só do processador desta máquina.
 option(PALCO_DIST "Build para distribuir em outras máquinas" OFF)
 # Interface com GLFW + OpenGL 3 (no Mac é sempre assim; no Windows só para testar o port).
@@ -222,20 +237,19 @@ elseif(PALCO_UI_GLFW)
   endif()
 endif()
 if(TARGET palco_tester)
-  target_include_directories(palco_tester PRIVATE third_party/qrcodegen)
+  target_include_directories(palco_tester PRIVATE third_party/qrcodegen ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(palco_tester PRIVATE palco_license)
   if(WIN32)
     target_link_libraries(palco_tester PRIVATE winhttp)
   endif()
   target_compile_definitions(palco_tester PRIVATE PALCO_NUVEM_URL="${PALCO_NUVEM_URL}" PALCO_LICENCA_CHAVE="${PALCO_LICENCA_CHAVE}"
                              PALCO_EXIGIR_LICENCA=$<BOOL:${PALCO_EXIGIR_LICENCA}>)
-  target_compile_definitions(palco_tester PRIVATE PALCO_VERSION_STR="${PALCO_VERSION}")  # aviso de atualização
 endif()
 
 # Teste do aviso de atualização (comparar versões e ler a Release do GitHub; sem rede).
 add_executable(palco_update_tests tests/update_tests.cpp tools/tester/Updater.cpp)
 target_include_directories(palco_update_tests PRIVATE tools/tester)
-target_compile_definitions(palco_update_tests PRIVATE PALCO_VERSION_STR="${PALCO_VERSION}")
+target_include_directories(palco_update_tests PRIVATE ${CMAKE_BINARY_DIR}/generated)
 if(WIN32)
   target_link_libraries(palco_update_tests PRIVATE winhttp shell32)
 endif()

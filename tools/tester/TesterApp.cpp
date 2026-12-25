@@ -2309,7 +2309,8 @@ bool button(const char* label, BtnKind kind = BtnSecondary, ImVec2 size = ImVec2
     const float S = ui();
     ImFont* f = F(uiFonts().mid);
     const float fs = FS(uiFonts().mid);
-    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, label);
+    const char* labelEnd = std::strstr(label, "##");  // "-##id": só "-" aparece
+    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, label, labelEnd);
     if (size.y <= 0) size.y = 34 * S;
     if (size.x < 0) size.x = ImGui::GetContentRegionAvail().x;
     else if (size.x == 0) size.x = ts.x + 32 * S;
@@ -2331,7 +2332,7 @@ bool button(const char* label, BtnKind kind = BtnSecondary, ImVec2 size = ImVec2
         dl->AddRectFilled(p, p + size, col(held ? lighten(kBtnHover, 0.05f) : mix(kBtn, kBtnHover, h)), r);
     }
     focusRing(p, p + size, r);
-    dl->AddText(f, fs, ImVec2(std::floor(p.x + (size.x - ts.x) / 2), std::floor(p.y + (size.y - ts.y) / 2) - 1 * S), col(fg), label);
+    dl->AddText(f, fs, ImVec2(std::floor(p.x + (size.x - ts.x) / 2), std::floor(p.y + (size.y - ts.y) / 2) - 1 * S), col(fg), label, labelEnd);
     if (tip && hovered) ImGui::SetTooltip("%s", tip);
     return pressed;
 }
@@ -3090,7 +3091,36 @@ void TesterApp::drawRail() {
 
 void TesterApp::drawHeader() {
     const float S = ui();
-    const float H = 80 * S;
+    // Largura disponível: a barra se adapta (sem "a seguir", seção menor, blocos menores, duas linhas)
+    // em vez de um passar por cima do outro.
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float timeW = std::max(textSize(uiFonts().big, "contagem").x, textSize(uiFonts().label, "compasso 128.4  \xC2\xB7  de 12:34").x);
+    const float rS = 26 * S, rP = 33 * S, gap = 12 * S;  // anterior/próxima com 52 px; tocar com 66
+    const float groupW = rS * 2 * 2 + rP * 2 + gap * 2;  // anterior · tocar/parar · próxima
+    const float bgap = 6 * S;
+    bool showNext = true, twoRow = false;
+    float secW = 240 * S, blockW = 50 * S;
+    auto rightWOf = [&](float b) { return 5 * b + 4 * bgap; };
+    const float left0 = 130 * S + timeW + 44 * S;
+    auto secArea = [&]() { return secW + (showNext ? 18 * S + 180 * S : 0) + (secW > 0 || showNext ? 16 * S : 0); };
+    auto needOne = [&]() { return left0 + secArea() + 14 * S + groupW + 24 * S + rightWOf(blockW) + 20 * S; };
+    auto needTop = [&]() { return left0 + secArea() + 20 * S; };
+    auto needBottom = [&]() { return 34 * S + groupW + 24 * S + rightWOf(blockW) + 20 * S; };
+    if (needOne() > availW) showNext = false;
+    if (needOne() > availW) secW = 170 * S;
+    if (needOne() > availW) secW = 120 * S;
+    if (needOne() > availW) blockW = 44 * S;
+    if (needOne() > availW) {
+        twoRow = true;
+        secW = 240 * S;
+        blockW = 50 * S;
+    }
+    if (twoRow && needTop() > availW) secW = 150 * S;
+    if (twoRow && needTop() > availW) secW = 100 * S;
+    if (twoRow && needTop() > availW) secW = 0;
+    if (twoRow && needBottom() > availW) blockW = 42 * S;
+    const float rowH = 80 * S;
+    const float H = twoRow ? rowH * 2 : rowH;
     const int cur = engine_ ? viewSong() : -1;
     const palco::Song* s = cur >= 0 && cur < int(songs_.size()) ? songs_[size_t(cur)].master.get() : nullptr;
     const bool playing = engine_ && viewPlaying();
@@ -3105,7 +3135,9 @@ void TesterApp::drawHeader() {
     const float hdrR = palco_theme::theme().rCard * S;
     dl->ChannelsSplit(2);  // o display (atrás) é desenhado depois de medir o conteúdo
     dl->ChannelsSetCurrent(1);
-    const float cy = wp.y + ws.y / 2;
+    const float cy = twoRow ? wp.y + rowH / 2 : wp.y + ws.y / 2;       // linha do visor (BPM, tempo, seção)
+    const float cyT = twoRow ? wp.y + rowH + rowH / 2 : cy;            // linha do transporte e dos blocos
+    const float rowTop2 = twoRow ? rowH : 0;
     float x = wp.x + 22 * S;
 
     // BPM
@@ -3117,7 +3149,7 @@ void TesterApp::drawHeader() {
     std::snprintf(sub, sizeof sub, "BPM  ·  %d/4", s ? s->beatsPerBar : 4);
     text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + bs.y / 2 - 8 * S), kMuted, sub);
     x += 64 * S + 22 * S;  // largura fixa: o conteúdo nunca empurra o resto
-    dl->AddLine(ImVec2(x, wp.y + 22 * S), ImVec2(x, wp.y + ws.y - 22 * S), col(1, 1, 1, 0.05f));  // divisor bem discreto
+    dl->AddLine(ImVec2(x, wp.y + 22 * S), ImVec2(x, wp.y + (twoRow ? rowH : ws.y) - 22 * S), col(1, 1, 1, 0.05f));  // divisor bem discreto
     x += 22 * S;
 
     // Tempo
@@ -3146,21 +3178,18 @@ void TesterApp::drawHeader() {
         std::snprintf(sub, sizeof sub, "sem música");
     }
     // largura reservada para o pior caso (algarismos do Segoe UI já têm a mesma largura)
-    const float timeW = std::max(textSize(uiFonts().big, "contagem").x, textSize(uiFonts().label, "compasso 128.4  ·  de 12:34").x);
     const ImVec2 ts = textSize(uiFonts().big, big);
     text(dl, uiFonts().big, ImVec2(x, cy - ts.y / 2 - 9 * S), tc, big);
     text(dl, uiFonts().label, ImVec2(x + 1 * S, cy + ts.y / 2 - 8 * S), kMuted, sub);
     x += timeW + 22 * S;
-    dl->AddLine(ImVec2(x, wp.y + 22 * S), ImVec2(x, wp.y + ws.y - 22 * S), col(1, 1, 1, 0.05f));  // divisor bem discreto
+    dl->AddLine(ImVec2(x, wp.y + 22 * S), ImVec2(x, wp.y + (twoRow ? rowH : ws.y) - 22 * S), col(1, 1, 1, 0.05f));  // divisor bem discreto
     x += 22 * S;
 
-    const float rS = 26 * S, rP = 33 * S, gap = 12 * S;  // anterior/próxima com 52 px; tocar com 66
-    const float groupW = rS * 2 * 2 + rP * 2 + gap * 2;  // anterior · tocar/parar · próxima
-    const float rightW = 4 * 64 * S + 3 * 6 * S;  // largura fixa da área dos blocos (o Play não anda)
+    const float rightW = rightWOf(blockW);  // largura da área dos blocos (o Play não anda em uma mesma largura de janela)
 
     // Seção atual: nome, um bloco por compasso e o cartão "a seguir"
-    const float leftEnd = x + 240 * S + 18 * S + 180 * S + 16 * S;  // fixo: com ou sem música, o transporte não anda
-    if (s && engine_) {
+    const float leftEnd = x + secArea();  // fixo para uma largura de janela: com ou sem música, o transporte não anda
+    if (s && engine_ && (secW > 0 || showNext)) {
         const int ns = int(s->sections.size());
         const int curSec = viewSection();
         int pend = viewPending();
@@ -3170,7 +3199,7 @@ void TesterApp::drawHeader() {
         // Larguras FIXAS (não dependem do nome da seção nem da música): seção atual 240 px,
         // "a seguir" 180 px. Assim o transporte e os botões da direita nunca mudam de lugar.
         const float cardW = 180 * S;
-        const float blocksMax = 240 * S;
+        const float blocksMax = secW;
         const bool hasSec = curSec >= 0 && curSec < ns;
         const palco::Section* sec = hasSec ? &s->sections[size_t(curSec)] : nullptr;
         const ImVec4 sc = sec ? sectionColor(sec->name) : kMuted;
@@ -3215,6 +3244,7 @@ void TesterApp::drawHeader() {
             else ImGui::SetTooltip("%s", nm);
         }
         // Cartão "a seguir": tracejado com a próxima seção; com pulo agendado, verde-água com o destino.
+        if (showNext) {
         const float cx0 = x + usedW + 18 * S;
         const ImVec2 ca(cx0, cy - 24 * S), cb(cx0 + cardW, cy + 24 * S);
         int next = -1;
@@ -3269,12 +3299,13 @@ void TesterApp::drawHeader() {
         if (ImGui::IsMouseHoveringRect(ca, cb))
             ImGui::SetTooltip(pend >= 0 ? "Pulo agendado para %s\nClique em outra seção na linha do tempo para trocar" : "Depois desta seção: %s",
                               nextName.c_str());
+        }  // showNext
     }
 
     // Display LCD embutido atrás de BPM, tempo, seção e "a seguir"
     {
         dl->ChannelsSetCurrent(0);
-        const ImVec2 la(wp.x + 10 * S, wp.y + 8 * S), lb(leftEnd - 4 * S, wp.y + ws.y - 8 * S);
+        const ImVec2 la(wp.x + 10 * S, wp.y + 8 * S), lb(leftEnd - 4 * S, wp.y + (twoRow ? rowH : ws.y) - 8 * S);
         dl->AddRectFilled(la, lb, col(kLcd), hdrR);  // visor escuro
         gradRect(dl, la, ImVec2(lb.x, la.y + 14 * S), ImVec4(0, 0, 0, 0.30f), ImVec4(0, 0, 0, 0), hdrR, ImDrawFlags_RoundCornersTop);
         const ImVec4 vb = palco_theme::theme().cardBorder;
@@ -3284,16 +3315,17 @@ void TesterApp::drawHeader() {
     // Transporte (centralizado quando couber): grupo segmentado anterior · tocar · próxima
     float gx = std::max(leftEnd, wp.x + (ws.x - groupW) / 2);
     if (gx + groupW + 24 * S + rightW > wp.x + ws.x - 20 * S) gx = std::max(leftEnd, wp.x + ws.x - 20 * S - rightW - 24 * S - groupW);
+    if (twoRow) gx = wp.x + 34 * S;  // segunda linha: transporte à esquerda, blocos à direita
     {
-        const ImVec2 ga(std::max(gx - 14 * S, std::min(gx - 4 * S, leftEnd + 4 * S)), wp.y + 8 * S), gb(gx + groupW + 14 * S, wp.y + ws.y - 8 * S);
+        const ImVec2 ga(twoRow ? gx - 14 * S : std::max(gx - 14 * S, std::min(gx - 4 * S, leftEnd + 4 * S)), wp.y + rowTop2 + 8 * S), gb(gx + groupW + 14 * S, wp.y + ws.y - 8 * S);
         stageCard(dl, ga, gb, hdrR);  // cartão do transporte, Play grande no meio
     }
     float cx = gx + rS;
-    if (roundButton("prev", ImVec2(cx, cy), rS, kIcoPrev, IconPrev, false, kAccent, "Música anterior", false, true) && engine_) engine_->previousSong();
+    if (roundButton("prev", ImVec2(cx, cyT), rS, kIcoPrev, IconPrev, false, kAccent, "Música anterior", false, true) && engine_) engine_->previousSong();
     cx += rS + gap + rP;
     {
         // TOCAR (v36): círculo escuro igual aos outros, com o play verde em traço; tocando, play cheio + borda verde
-        const ImVec2 c(cx, cy);
+        const ImVec2 c(cx, cyT);
         ImGui::SetCursorScreenPos(ImVec2(c.x - rP, c.y - rP));
         const bool pressed = ImGui::InvisibleButton("play", ImVec2(rP * 2, rP * 2));
         const bool hovered = ImGui::IsItemHovered();
@@ -3305,15 +3337,15 @@ void TesterApp::drawHeader() {
         if (pressed) togglePlay();
     }
     cx += rP + gap + rS;
-    if (roundButton("next", ImVec2(cx, cy), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
+    if (roundButton("next", ImVec2(cx, cyT), rS, kIcoNext, IconNext, false, kAccent, "Próxima música", false, true) && engine_) engine_->nextSong();
 
     // Controles da música: blocos de 64×52 (raio 10, 6 px entre eles) com ícone de 24 px,
     // alinhados à direita numa linha, no meio da altura do topo. O nome e o estado ficam na dica.
-    const float bgap = 6 * S, bw = std::floor((rightW - 4 * bgap) / 5), bh = 52 * S;  // 5 blocos: PAD, CLICK, repetir, parar no fim, fade
+    const float bw = std::floor((rightW - 4 * bgap) / 5), bh = 52 * S;  // 5 blocos: PAD, CLICK, repetir, parar no fim, fade
     float rx = wp.x + ws.x - 20 * S - rightW;
-    const float by = std::floor(cy - bh / 2);
+    const float by = std::floor(cyT - bh / 2);
     dl->ChannelsSetCurrent(0);
-    stageCard(dl, ImVec2(rx - 10 * S, wp.y + 8 * S), ImVec2(rx + rightW + 10 * S, wp.y + ws.y - 8 * S), hdrR);  // cartão dos blocos
+    stageCard(dl, ImVec2(rx - 10 * S, wp.y + rowTop2 + 8 * S), ImVec2(rx + rightW + 10 * S, wp.y + ws.y - 8 * S), hdrR);  // cartão dos blocos
     dl->ChannelsSetCurrent(1);
     drawSongBlocks(dl, rx, by, bw, bh, bgap);
     dl->ChannelsMerge();
@@ -3600,7 +3632,7 @@ void TesterApp::drawFooter() {
         ImGui::SameLine(0, 24 * S);
         std::string v;
         { std::lock_guard<std::mutex> lk(upd_->m); v = upd_->info.version; }
-        ImGui::TextColored(kBlue, "Versão %s disponível: Atualizar", v.c_str());
+        ImGui::TextColored(kBlue, "Versão %s disponível (esta é a %s): Atualizar", v.c_str(), updater::currentVersion().c_str());
         if (ImGui::IsItemHovered()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::SetTooltip("Há uma versão nova do Palco. Clique para ver e atualizar (suas músicas e setlists não mudam).");
@@ -4326,6 +4358,11 @@ void TesterApp::drawTimeline(Entry& e) {
                     setSections(e, secs);
                 }
             }
+            // Deslocar o começo: todas as seções ou só esta, em 1, 2... compassos.
+            if (!playing && s.sections.size() > 1) {
+                ImGui::Separator();
+                drawShiftPanel(e, i);
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Renomear...")) {
                 std::snprintf(secName_, sizeof secName_, "%s", sec.name.c_str());
@@ -4450,6 +4487,85 @@ void TesterApp::applyGrid(Entry& e, double bpm, int beats, double offsetSec) {
     e.report.bpmSource = "acertado à mão";
     setSections(e, secs);
     if (message_.empty()) message_ = "Grade acertada e gravada no .palco.";
+}
+
+// Painel "Começo da seção": escolhe entre todas as seções ou só a escolhida e quantos compassos mover.
+void TesterApp::drawShiftPanel(Entry& e, int si0) {
+    const float S = ui();
+    const int nsec = int(e.master->sections.size());
+    // A seção vem do item selecionado (ou da seção clicada na onda), mas dá para trocar aqui mesmo,
+    // sem fechar o painel (um clique fora fecharia o painel sem selecionar nada).
+    if (ImGui::IsWindowAppearing() || shiftSecFor_ != si0) {
+        shiftSec_ = si0;
+        shiftSecFor_ = si0;
+    }
+    int si = shiftSec_;
+    if (si >= nsec) si = shiftSec_ = nsec - 1;
+    const bool one = si >= 0 && si < nsec;
+    if (!one) secAllShift_ = true;
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted("Começo da seção");
+    ImGui::PopFont();
+    ImGui::TextColored(kMuted, "Mova quando a guia avisa antes de a banda entrar.");
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    const float w = 300 * S;
+    const char* items[2] = {"Todas as seções", "Só uma seção"};
+    int cur = secAllShift_ ? 0 : 1;
+    if (segmented("shiftscope", items, 2, &cur, w)) secAllShift_ = cur == 0 || !one;
+    if (!secAllShift_ && one) {
+        ImGui::Dummy(ImVec2(0, 8 * S));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Seção");
+        ImGui::SameLine(0, 12 * S);
+        pushFieldStyle(36);
+        ImGui::SetNextItemWidth(w - 64 * S);
+        if (ImGui::BeginCombo("##shiftsec", e.master->sections[size_t(si)].name.c_str())) {
+            for (int k = 0; k < nsec; ++k)
+                if (ImGui::Selectable((e.master->sections[size_t(k)].name + "##s" + std::to_string(k)).c_str(), k == si)) shiftSec_ = k;
+            ImGui::EndCombo();
+        }
+        popFieldStyle();
+        si = shiftSec_;
+    }
+    ImGui::Dummy(ImVec2(0, 8 * S));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Mover");
+    ImGui::SameLine(0, 12 * S);
+    stepper("shiftbars", &secShiftBars_, 1, 8, "Quantos compassos");
+    ImGui::SameLine(0, 12 * S);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(secShiftBars_ == 1 ? "compasso" : "compassos");
+    ImGui::Dummy(ImVec2(0, 8 * S));
+    const float bw = (w - 8 * S) / 2;
+    if (button("Começar antes", BtnSecondary, ImVec2(bw, 36 * S), "Puxa o começo para trás")) shiftSectionStart(e, si, secAllShift_, -secShiftBars_);
+    ImGui::SameLine(0, 8 * S);
+    if (button("Começar depois", BtnPrimary, ImVec2(bw, 36 * S), "Empurra o começo para a frente")) shiftSectionStart(e, si, secAllShift_, +secShiftBars_);
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+    ImGui::TextColored(kMuted, secAllShift_ ? "A primeira seção fica onde está. Vale para o áudio da música (todos os arranjos)."
+                                            : "Vale para o áudio da música (todos os arranjos).");
+    ImGui::PopTextWrapPos();
+}
+
+// Desloca o começo de uma seção (ou de todas, menos a primeira) em d compassos; não mexe se não couber.
+void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
+    auto secs = e.master->sections;
+    if (secs.size() < 2 || i < 0 || i >= int(secs.size())) return;
+    if (all) {
+        const int end = secs.back().startBar + secs.back().lengthBars;
+        for (size_t k = 1; k < secs.size(); ++k) secs[k].startBar += d;
+        for (size_t k = 0; k + 1 < secs.size(); ++k) secs[k].lengthBars = secs[k + 1].startBar - secs[k].startBar;
+        secs.back().lengthBars = end - secs.back().startBar;
+    } else {
+        if (i == 0) return;
+        const int end = secs[size_t(i)].startBar + secs[size_t(i)].lengthBars;
+        secs[size_t(i)].startBar += d;
+        secs[size_t(i)].lengthBars = end - secs[size_t(i)].startBar;
+        secs[size_t(i - 1)].lengthBars = secs[size_t(i)].startBar - secs[size_t(i - 1)].startBar;
+    }
+    for (const auto& x : secs)
+        if (x.lengthBars < 1 || x.startBar < 1) return;
+    setSections(e, secs);
 }
 
 // Aplica as seções editadas: na música da interface, no arquivo .palco e (parado) no motor.
@@ -6626,6 +6742,8 @@ void TesterApp::drawGuards() {
     drawRouteWizard();
     drawMakeProfile();
     drawLinkAsk();
+    drawReviewAsk();
+    drawReimportAsk();
     drawCatalog();
     drawOutputsBox();
     ImGui::PopStyleColor(2);
@@ -6927,6 +7045,12 @@ void TesterApp::drawArrangementEditor(Entry& e) {
         beginEdit(e);
         std::swap(editItems_[size_t(editSel_)], editItems_[size_t(editSel_ + 1)]);
         ++editSel_;
+    }
+    ImGui::SameLine(0, 6 * S);
+    if (button("Começo (compassos)", BtnSecondary, ImVec2(0, 32 * S), "Mover o começo da seção selecionada (ou de todas) 1 ou 2 compassos") && hasSel) ImGui::OpenPopup("arrshift");
+    if (ImGui::BeginPopup("arrshift")) {
+        drawShiftPanel(e, hasSel ? editItems_[size_t(editSel_)].section : -1);
+        ImGui::EndPopup();
     }
     ImGui::SameLine(0, 18 * S);
     const bool addSec = button("+ Seção", BtnSecondary, ImVec2(0, 32 * S), "Escolha uma seção do original para inserir depois do item selecionado");
@@ -8128,6 +8252,13 @@ bool TesterApp::drawVsList(bool picker) {
                         if (button("Preparar", BtnSecondary, ImVec2(92 * S, bh), "Importa agora (seções, guia…) e grava o .palco na pasta, em segundo plano"))
                             startPrepare(v.folder);
                     }
+                    if (st == "Pronto" && !v.palcoFile.empty()) {
+                        ImGui::SetCursorScreenPos(ImVec2(bx, cyMid - bh / 2));
+                        if (button("Reimportar", BtnSecondary, ImVec2(92 * S, bh), "Reimportar do zero: guarda o .palco atual como cópia e importa de novo (os áudios não mudam)")) {
+                            reimportFolder_ = v.folder;
+                            reimportPalco_ = v.palcoFile;
+                        }
+                    }
                     bx += 98 * S;
                 }
                 ImGui::SetCursorScreenPos(ImVec2(bx, cyMid - bh / 2));
@@ -8762,22 +8893,57 @@ void TesterApp::drawSongDetails() {
     if (isVirtualSource(e.source)) return;
     ImGui::Dummy(ImVec2(0, 10 * S));
     sectionTitle("O que o Palco reconheceu");
-    ImGui::PushFont(F(uiFonts().label));
-    ImGui::TextColored(kMuted, "%s", toNfc(e.report.folder.empty() ? e.source : e.report.folder).c_str());
-    ImGui::PopFont();
-    if (e.report.fromPalcoFile) ImGui::TextUnformatted("Usando o arquivo .palco da pasta.");
-    ImGui::Text("Tom %s  (%s)   ·   BPM %g  (%s)", e.master->key >= 0 ? kKeys[e.master->key] : "?",
-                e.report.keySource.empty() ? "-" : e.report.keySource.c_str(), e.master->bpm,
-                e.report.bpmSource.empty() ? "-" : e.report.bpmSource.c_str());
-    ImGui::Text("Compasso %d/4   ·   início em %.2f s   ·   click %s", e.master->beatsPerBar,
-                double(e.master->gridOffset) / e.master->sampleRate, e.master->generateClick ? "gerado pelo app" : "do VS");
-    ImGui::Text("Seções: %d   (%s)", int(e.master->sections.size()),
-                e.report.fromPalcoFile ? "do arquivo .palco"
-                : e.report.sectionSource.empty() ? "-"
-                                                 : e.report.sectionSource.c_str());
-    if (!e.report.fromPalcoFile && !speechModel_)
-        ImGui::TextColored(kMuted, "Sem o modelo de voz: as seções vêm só das pausas da guia, com nomes provisórios.");
-    for (const auto& w : e.report.warnings) ImGui::TextColored(kAmber, "Aviso: %s", w.c_str());
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 10 * S));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, mix(kBg, kSurf, 0.45f));
+    ImGui::PushStyleColor(ImGuiCol_Border, kLine);
+    if (ImGui::BeginChild("reconhecido", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar)) {
+        const float rw = ImGui::GetContentRegionAvail().x;
+        ImGui::PushFont(F(uiFonts().label));
+        ImGui::TextColored(kMuted, "%s", ellipsize(uiFonts().label, toNfc(e.report.folder.empty() ? e.source : e.report.folder), rw).c_str());
+        ImGui::PopFont();
+        auto row = [&](const char* lab, const std::string& val, const std::string& src, bool last) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(kMuted, "%s", lab);
+            ImGui::SameLine(110 * S);
+            ImGui::TextUnformatted(val.c_str());
+            if (!src.empty()) {
+                const float cw = textSize(uiFonts().label, src.c_str()).x + 16 * S;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8 * S, rw - cw));
+                inlineChip(src.c_str(), kMuted);
+            }
+            if (!last) {
+                const ImVec2 q = ImGui::GetCursorScreenPos();
+                ImGui::GetWindowDrawList()->AddLine(ImVec2(q.x, q.y + 1 * S), ImVec2(q.x + rw, q.y + 1 * S), col(kLine, 0.7f));
+                ImGui::Dummy(ImVec2(0, 3 * S));
+            }
+        };
+        char tb[96];
+        if (e.report.fromPalcoFile) {
+            ImGui::TextUnformatted("Usando o arquivo .palco da pasta.");
+        }
+        row("Tom", e.master->key >= 0 ? kKeys[e.master->key] : "?", e.report.keySource.empty() ? "" : e.report.keySource, false);
+        std::snprintf(tb, sizeof tb, "%g", e.master->bpm);
+        row("BPM", tb, e.report.bpmSource.empty() ? "" : e.report.bpmSource, false);
+        std::snprintf(tb, sizeof tb, "%d/4  ·  início em %.2f s", e.master->beatsPerBar, double(e.master->gridOffset) / e.master->sampleRate);
+        row("Compasso", tb, e.master->generateClick ? "click gerado pelo app" : "click do VS", false);
+        std::snprintf(tb, sizeof tb, "%d", int(e.master->sections.size()));
+        row("Seções", tb,
+            e.report.fromPalcoFile ? "arquivo .palco" : e.report.sectionSource.empty() ? "" : e.report.sectionSource, true);
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        if (!e.report.fromPalcoFile && !speechModel_)
+            ImGui::TextColored(kMuted, "Sem o modelo de voz: as seções vêm só das pausas da guia, com nomes provisórios.");
+        for (const auto& w : e.report.warnings) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + rw);
+            ImGui::TextColored(kAmber, "Aviso: %s", w.c_str());
+            ImGui::PopTextWrapPos();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
     if (!e.isClick && !e.isMedley && e.master) {
         // Acertar a grade: quando o BPM ou o início do compasso 1 vieram errados (ex.: click
         // em colcheias lido como o dobro), as seções caem no meio do compasso.
@@ -8787,10 +8953,19 @@ void TesterApp::drawSongDetails() {
             gridBeats_ = e.master->beatsPerBar;
             gridOffset_ = double(e.master->tempoPct ? e.master->baseOffset : e.master->gridOffset) / e.master->sampleRate;
         }
-        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImGui::Dummy(ImVec2(0, 12 * S));
+        sectionTitle("Acertar a grade");
         ImGui::PushFont(F(uiFonts().label));
-        ImGui::TextColored(kMuted, "Acertar a grade (se as seções caem fora do compasso)");
+        ImGui::TextColored(kMuted, "Use se as seções caem fora do compasso.");
         ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * S);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 14 * S));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, mix(kBg, kSurf, 0.45f));
+        ImGui::PushStyleColor(ImGuiCol_Border, kLine);
+        ImGui::BeginChild("gradecard", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar);
+        pushFieldStyle(36);
         const bool playingNow = engine_ && engine_->isPlaying();
         ImGui::BeginDisabled(playingNow || e.master->tempoPct != 0);
         ImGui::AlignTextToFramePadding();
@@ -8827,11 +9002,18 @@ void TesterApp::drawSongDetails() {
         if (button("Aplicar", BtnPrimary, ImVec2(100 * S, 0), "Grava no .palco; as seções ficam no mesmo ponto da música")) applyGrid(e, gridBpm_, gridBeats_, gridOffset_);
         ImGui::EndDisabled();
         ImGui::EndDisabled();
+        popFieldStyle();
+        ImGui::Dummy(ImVec2(0, 4 * S));
         ImGui::PushFont(F(uiFonts().label));
         if (e.master->tempoPct != 0) ImGui::TextColored(kMuted, "Volte o andamento para 0%% para acertar a grade.");
         else if (playingNow) ImGui::TextColored(kMuted, "Pare a música para acertar a grade.");
+        ImGui::PushTextWrapPos(0);
         ImGui::TextColored(kMuted, "Início de cada seção: arraste a borda dela na faixa da música, ou botão direito na seção.");
+        ImGui::PopTextWrapPos();
         ImGui::PopFont();
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
     }
     if (!e.report.fromPalcoFile && !e.report.stems.empty() && button("Gravar .palco na pasta (para marcar seções)", BtnSecondary)) {
         std::string err;
@@ -8841,7 +9023,10 @@ void TesterApp::drawSongDetails() {
                        ? "Gravado: " + std::string(u.begin(), u.end())
                        : err;
     }
-    ImGui::Dummy(ImVec2(0, 6 * S));
+    ImGui::Dummy(ImVec2(0, 12 * S));
+    sectionTitle("Faixas");
+    ImGui::Dummy(ImVec2(0, 2 * S));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(14 * S, 9 * S));
     if (ImGui::BeginTable("stemroles", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("Faixa", ImGuiTableColumnFlags_WidthStretch, 3);
         ImGui::TableSetupColumn("Tipo", ImGuiTableColumnFlags_WidthStretch, 2);
@@ -8866,6 +9051,7 @@ void TesterApp::drawSongDetails() {
         }
         ImGui::EndTable();
     }
+    ImGui::PopStyleVar();
 }
 
 // ---------- Saídas, MIDI e Ajuda ----------
@@ -11374,6 +11560,176 @@ void TesterApp::drawLinkAsk() {
         askedKeys_.insert(askKey_);  // não pergunta de novo até desconectar
         askKey_.clear();
         newDevBadge_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// ---------------- 38.3.1: conferência depois de preparar um VS ----------------
+// Se o click muda de andamento: seguir o click (mapa de tempo) ou tempo fixo. Se alguma seção ficou
+// em dúvida (a fala da guia é só pista; a banda muda uns compassos depois): ajustar ±1 compasso.
+void TesterApp::drawReviewAsk() {
+    const bool playing = engine_ && engine_->isPlaying();
+    if (!reviewOpen_) {
+        if (playing || !reimportFolder_.empty()) return;
+        bool any = false;
+        for (const auto& e : songs_)
+            if (!e.isMedley && e.master && (e.master->tempoReviewBpm > 0 || !e.master->reviewSections.empty()) && !reviewSkip_.count(e.source)) any = true;
+        if (!any) return;
+        reviewOpen_ = true;
+    }
+    int idx = -1;
+    for (size_t i = 0; i < songs_.size(); ++i) {
+        const auto& e = songs_[i];
+        if (!e.isMedley && e.master && (e.master->tempoReviewBpm > 0 || !e.master->reviewSections.empty()) && !reviewSkip_.count(e.source)) {
+            idx = int(i);
+            break;
+        }
+    }
+    if (idx < 0) {
+        reviewOpen_ = false;
+        return;
+    }
+    const float S = ui();
+    Entry& e = songs_[size_t(idx)];
+    palco::Song& s = *e.master;
+    if (!ImGui::IsPopupOpen("##conferir")) ImGui::OpenPopup("##conferir");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!beginModal("##conferir", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::Text("Conferir \"%s\"", s.title.c_str());
+    ImGui::PopFont();
+    std::string err;
+    // reaplica no motor (parado) mantendo a música atual
+    auto reapply = [&] {
+        if (!engine_ || engine_->isPlaying()) return;
+        const int cur = engine_->currentSong();
+        pushSetlist();
+        if (cur >= 0) engine_->goToSong(cur);
+    };
+    if (s.tempoReviewBpm > 0) {
+        ImGui::TextUnformatted("O click deste VS muda de andamento no meio da música.");
+        ImGui::TextColored(kMuted, "Seguir o click acompanha as mudanças; tempo fixo usa um BPM só.");
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        if (button("Seguir o click", BtnPrimary, ImVec2(180 * S, 36 * S), "A grade (compassos, seções, click gerado) acompanha o andamento real do click")) {
+            s.tempoReviewBpm = 0;
+            if (!rewritePalcoLines(e, {"#@revisar_andamento"}, {}, err)) message_ = "Não consegui gravar o .palco: " + err;
+        }
+        ImGui::SameLine(0, 8 * S);
+        char lb[64];
+        std::snprintf(lb, sizeof lb, "Tempo fixo (%.1f BPM)", s.tempoReviewBpm);
+        if (button(lb, BtnSecondary, ImVec2(0, 36 * S), "Um andamento só para a música inteira")) {
+            const double fixed = s.tempoReviewBpm;
+            s.barTempos.clear();
+            s.tempoMap.clear();
+            s.bpm = fixed;
+            s.tempoReviewBpm = 0;
+            s.finalize();
+            char bl[64];
+            std::snprintf(bl, sizeof bl, "bpm %.6g        # tempo fixo (escolhido ao conferir)", fixed);
+            if (!rewritePalcoLines(e, {"bpm ", "tempo_bar ", "#@revisar_andamento"}, {bl}, err)) message_ = "Não consegui gravar o .palco: " + err;
+            reapply();
+        } 
+        ImGui::SameLine(0, 8 * S);
+        if (button("Depois", BtnSecondary, ImVec2(0, 36 * S))) {
+            reviewSkip_.insert(e.source);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        return;
+    }
+    // seções em dúvida
+    ImGui::TextUnformatted("A guia avisa antes da mudança; confira onde a banda entra de verdade.");
+    ImGui::TextColored(kMuted, "Use − e + para mover o começo da seção 1 compasso. \"Ouvir\" toca a partir de 1 compasso antes.");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    auto shiftSection = [&](int si, int d) {
+        auto secs = s.sections;
+        if (si < 0 || si >= int(secs.size())) return;
+        auto& cur = secs[size_t(si)];
+        const int prevLen = si > 0 ? secs[size_t(si - 1)].lengthBars + d : 1;
+        if (cur.startBar + d < 1 || cur.lengthBars - d < 1 || prevLen < 1) return;
+        cur.startBar += d;
+        cur.lengthBars -= d;
+        if (si > 0) secs[size_t(si - 1)].lengthBars = prevLen;
+        setSections(e, secs);
+    };
+    for (int si : std::vector<int>(s.reviewSections)) {
+        if (si < 0 || si >= int(s.sections.size())) continue;
+        ImGui::PushID(si);
+        const auto& sec = s.sections[size_t(si)];
+        ImGui::Text("%s", sec.name.c_str());
+        ImGui::SameLine(190 * S);
+        ImGui::Text("compasso %d", sec.startBar);
+        ImGui::SameLine(320 * S);
+        if (button("−", BtnSecondary, ImVec2(34 * S, 30 * S), "Começa 1 compasso antes")) shiftSection(si, -1);
+        ImGui::SameLine(0, 4 * S);
+        if (button("+", BtnSecondary, ImVec2(34 * S, 30 * S), "Começa 1 compasso depois")) shiftSection(si, +1);
+        ImGui::SameLine(0, 8 * S);
+        if (button("Ouvir", BtnSecondary, ImVec2(70 * S, 30 * S), "Toca a partir de 1 compasso antes do começo")) {
+            if (engine_ && !engine_->isPlaying()) {
+                if (engine_->currentSong() != idx) engine_->goToSong(idx);
+                engine_->seek(std::max<int64_t>(0, s.sectionStart(si) - int64_t(s.framesPerBar())));
+                engine_->play();
+            }
+        }
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    if (playing) {
+        if (button("Parar", BtnSecondary, ImVec2(90 * S, 34 * S))) engine_->pause();
+        ImGui::SameLine(0, 8 * S);
+    }
+    if (button("Está certo", BtnPrimary, ImVec2(150 * S, 34 * S))) {
+        if (playing) engine_->pause();
+        s.reviewSections.clear();
+        if (!rewritePalcoLines(e, {"#@revisar_secoes"}, {}, err)) message_ = "Não consegui gravar o .palco: " + err;
+    }
+    ImGui::SameLine(0, 8 * S);
+    if (button("Depois", BtnSecondary, ImVec2(0, 34 * S))) {
+        if (playing) engine_->pause();
+        reviewSkip_.insert(e.source);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// "Reimportar do zero": o .palco atual vira cópia (.palco.anterior-AAAAMMDD-HHMMSS, nada é apagado) e o VS
+// volta a "Novo" na Biblioteca; os áudios não são tocados. Em seguida o Palco prepara de novo.
+void TesterApp::drawReimportAsk() {
+    if (reimportFolder_.empty()) return;
+    const float S = ui();
+    if (!ImGui::IsPopupOpen("##reimportar")) ImGui::OpenPopup("##reimportar");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!beginModal("##reimportar", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) return;
+    ImGui::PushFont(F(uiFonts().title));
+    ImGui::TextUnformatted("Reimportar do zero?");
+    ImGui::PopFont();
+    ImGui::TextUnformatted("O Palco guarda o .palco atual como cópia e analisa o VS de novo");
+    ImGui::TextUnformatted("(grade, andamento, seções). Seus áudios não mudam.");
+    ImGui::TextColored(kMuted, "Seções, arranjos e mixagem editados à mão voltam ao que o Palco detectar.");
+    ImGui::Dummy(ImVec2(0, 4 * S));
+    if (button("Reimportar", BtnDanger, ImVec2(150 * S, 36 * S))) {
+        std::error_code ec;
+        const fs::path pf = fs::u8path(reimportPalco_);
+        if (fs::exists(pf, ec)) {
+            const std::time_t t = std::time(nullptr);
+            char stamp[32];
+            std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&t));
+            fs::path bak = fs::path(pf).concat(std::string(".anterior-") + stamp);
+            fs::rename(pf, bak, ec);
+            if (ec) libMessage_ = "Não consegui guardar o .palco antigo: " + ec.message();
+            else {
+                startPrepare(reimportFolder_);
+                libScanAt_ = -100;
+                libMessage_ = "Reimportando… Se esta música está na setlist, tire e coloque de novo quando terminar.";
+            }
+        }
+        reimportFolder_.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, 8 * S);
+    if (button("Cancelar", BtnSecondary, ImVec2(0, 36 * S))) {
+        reimportFolder_.clear();
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();

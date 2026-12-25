@@ -138,6 +138,8 @@ private:
     void collectLoads();
     void setSections(Entry& e, const std::vector<palco::Section>& secs);
     bool saveSections(Entry& e, std::string& err);
+    void drawShiftPanel(Entry& e, int si);
+    void shiftSectionStart(Entry& e, int i, bool all, int d);
     bool saveTranspose(Entry& e, std::string& err);
     // Troca linhas do .palco (com cópia .antes-fix11): andamento ("tempo_pct") e mix ("mix").
     bool rewritePalcoLines(Entry& e, const std::vector<std::string>& prefixes, const std::vector<std::string>& lines, std::string& err);
@@ -626,6 +628,15 @@ private:
     void useAsPrimary(int devIdx);
     void stopSecondary();
     void drawLinkAsk();
+    void drawReviewAsk();    // 38.3.1: conferir andamento do click e seções incertas de um VS recém-preparado
+    void drawReimportAsk();  // 38.3.1: "Reimportar do zero"
+    std::string reimportFolder_;       // pasta do VS a reimportar (pergunta aberta)
+    std::string reimportPalco_;
+    bool reviewOpen_ = false;
+    bool secAllShift_ = true;  // menu da seção: deslocar todas (caixinha) ou só a escolhida
+    int shiftSec_ = -1, shiftSecFor_ = -2;  // seção escolhida no painel do começo da seção
+    int secShiftBars_ = 1;     // quantos compassos
+    std::set<std::string> reviewSkip_;  // "Depois": não pergunta de novo nesta execução
     void addDevice(int idx);
     void removeProfile(int pi);
     void setProfileImage(int pi, const std::string& file);

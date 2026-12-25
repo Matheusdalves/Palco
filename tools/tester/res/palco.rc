@@ -1,3 +1,28 @@
 // Recursos do Palco: ícone do programa (1) e logo da barra lateral (2, PNG 256 px).
 1 ICON "palco.ico"
 2 RCDATA "palco-icon-256.png"
+
+// Versão do arquivo (Propriedades > Detalhes do palco_tester.exe), a mesma do aviso de atualização.
+#include "PalcoVersion.h"
+1 VERSIONINFO
+FILEVERSION PALCO_VERSION_RC
+PRODUCTVERSION PALCO_VERSION_RC
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041604b0"
+    BEGIN
+      VALUE "ProductName", "Palco"
+      VALUE "FileDescription", "Palco"
+      VALUE "OriginalFilename", "palco_tester.exe"
+      VALUE "FileVersion", PALCO_VERSION_STR
+      VALUE "ProductVersion", PALCO_VERSION_STR
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x416, 1200
+  END
+END
