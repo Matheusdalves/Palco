@@ -373,8 +373,16 @@ std::string dataDir() {
 
 void setOwnerWindow(void*) {}
 
+#ifdef __APPLE__
+bool pickFolderNative(const std::string& title, std::string& out);  // PlatformMac.mm
+#endif
+
 std::string pickFolder(const std::string& title) {
 #ifdef __APPLE__
+    {
+        std::string nat;
+        if (pickFolderNative(title, nat)) return nat;  // false = a thread principal não atendeu: usa o osascript
+    }
     std::string r = osascript("POSIX path of (choose folder with prompt " + asq(title) + ")");
 #else
     std::string r = run("zenity --file-selection --directory --title=" + shq(title) + " 2>/dev/null");

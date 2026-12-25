@@ -1,0 +1,22 @@
+# Confere que o Palco compila no Mac em cada pull request. Não publica nada.
+name: mac-build
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar (arm64)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DGGML_NATIVE=OFF
+          cmake --build build --target palco_tester palco_tests palco_import_tests -j 4
+      - name: Testes
+        run: |
+          build/palco_tests
+          build/palco_import_tests

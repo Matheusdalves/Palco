@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.20)
 # Mac: roda do macOS 11 em diante (precisa vir antes do project()).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Versão mínima do macOS")
 project(palco_engine LANGUAGES C CXX)
+if(APPLE)
+  enable_language(OBJCXX)  # janela nativa de escolher pasta (PlatformMac.mm)
+  set(CMAKE_OBJCXX_STANDARD 17)
+endif()
 
 # Versão do Palco (instalador do Windows, Info.plist do Mac, aviso de atualização). É a linha abaixo, sempre.
 # Não é mais variável de cache: uma pasta build antiga guardava a versão velha e o app novo se achava
@@ -225,7 +229,8 @@ elseif(PALCO_UI_GLFW)
       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/tools/tester/res/palco-icon-256.png $<TARGET_FILE_DIR:palco_tester>/)
   endif()
   if(APPLE)
-    target_link_libraries(palco_tester PRIVATE "-framework CoreFoundation")
+    target_link_libraries(palco_tester PRIVATE "-framework CoreFoundation" "-framework Cocoa")
+    target_sources(palco_tester PRIVATE tools/tester/PlatformMac.mm)
     set_target_properties(palco_tester PROPERTIES
       OUTPUT_NAME "Palco"
       MACOSX_BUNDLE_INFO_PLIST ${PALCO_RES}/mac/Info.plist.in
