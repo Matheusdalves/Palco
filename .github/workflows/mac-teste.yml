@@ -1,0 +1,53 @@
+# Só para teste: app universal do Mac (Apple + Intel) COM o modelo de voz, para medir a preparação.
+# Não publica nada nem cria Release; o zip fica como artifact por 7 dias.
+name: mac-teste
+
+on:
+  push:
+    branches: ["teste/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Modelo de voz
+        run: |
+          mkdir -p modelos
+          curl -sSfL -o modelos/ggml-base-q5_1.bin "$MODEL_URL"
+      - name: Compilar arm64
+        run: |
+          cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
+          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests -j 4
+      - name: Testes
+        run: |
+          build-arm64/palco_tests
+          build-arm64/palco_import_tests
+      - name: Compilar x86_64 (Mac Intel)
+        run: |
+          cmake -S . -B build-x86_64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
+            -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
+          cmake --build build-x86_64 --target palco_tester -j 4
+      - name: Juntar (universal) e guardar
+        run: |
+          APP=build-arm64/Palco.app
+          lipo -create "$APP/Contents/MacOS/Palco" build-x86_64/Palco.app/Contents/MacOS/Palco -output Palco-universal
+          mv Palco-universal "$APP/Contents/MacOS/Palco"
+          lipo "$APP/Contents/MacOS/Palco" -verify_arch arm64 x86_64
+          ls "$APP/Contents/Resources/modelos"
+          codesign --force --deep -s - "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" Palco-teste-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Palco-teste-mac
+          path: Palco-teste-mac.zip
+          retention-days: 7
