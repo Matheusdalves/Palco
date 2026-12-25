@@ -225,7 +225,10 @@ elseif(PALCO_UI_GLFW)
       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/tools/tester/res/palco-icon-256.png $<TARGET_FILE_DIR:palco_tester>/)
   endif()
   if(APPLE)
-    target_link_libraries(palco_tester PRIVATE "-framework CoreFoundation")
+    target_link_libraries(palco_tester PRIVATE "-framework CoreFoundation" "-framework Cocoa")
+    # janela nativa de escolher pasta: compila como C++ com -x objective-c++ (enable_language(OBJCXX) faria o GLFW compilar seus .m como C++)
+    set_source_files_properties(tools/tester/PlatformMac.mm PROPERTIES LANGUAGE CXX COMPILE_FLAGS "-x objective-c++")
+    target_sources(palco_tester PRIVATE tools/tester/PlatformMac.mm)
     set_target_properties(palco_tester PROPERTIES
       OUTPUT_NAME "Palco"
       MACOSX_BUNDLE_INFO_PLIST ${PALCO_RES}/mac/Info.plist.in
