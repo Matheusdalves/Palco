@@ -957,7 +957,7 @@ static void test_click_tempo_map_and_guide_lead() {
 
 // Guia que fala o nome e depois conta "1, 2, 3, 4" no compasso antes da seção; a banda muda de volume
 // 1 compasso ANTES (virada/preparação). A seção tem de começar depois da contagem, não no meio dela.
-static void test_guide_count_floor() {
+static void guideCountFloor(int numbers) {
     const double sr = 48000;
     const int bars = 44;
     const double beat = 0.5, bar = 2.0;  // 120 bpm
@@ -978,7 +978,7 @@ static void test_guide_count_floor() {
     for (size_t i = 0; i < guide.size(); ++i) guide[i] = float((i * 2654435761u) % 1000) / 1000.0f * 0.002f;
     for (int b : {9, 21, 33}) {
         addSpeech(guide, sr, barTime(b) + 0.05, 0.6);                                                  // o nome da seção
-        for (int k = 0; k < 4; ++k) addSpeech(guide, sr, barTime(b + 1) + double(k) * beat + 0.05, 0.2);  // 1, 2, 3, 4
+        for (int k = 0; k < numbers; ++k) addSpeech(guide, sr, barTime(b + 1) + double(k) * beat + 0.05, 0.2);  // 1, 2, 3, 4
     }
     writeWav(dir / "Guide.wav", guide, sr);
     uint32_t rnd = 777;
@@ -1010,6 +1010,10 @@ static void test_guide_count_floor() {
     { std::error_code ec; fs::remove_all(base, ec); }
 }
 
+static void test_guide_count_floor() { guideCountFloor(4); }
+// O app só reconhece "1, 2" (o "3" e o "4" ficam baixos): a seção continua no tempo 1 seguinte.
+static void test_guide_count_partial() { guideCountFloor(2); }
+
 static void test_guide_lead_from_energy() {
     // 3 avisos; a banda muda 2 compassos depois de cada um (um deles, 1 compasso depois).
     std::vector<float> e(40, -40.0f);
@@ -1034,6 +1038,7 @@ int main() {
         {"click sem acento com contagem mais rápida: compasso 1 certo e mapa de andamento", test_click_tempo_map_and_guide_lead},
         {"guia que fala antes: seção onde a banda muda", test_guide_lead_from_energy},
         {"contagem da guia: a seção começa depois dela, mesmo que a banda mude antes", test_guide_count_floor},
+        {"contagem da guia só com o 1 e o 2 reconhecidos: seção no tempo 1 seguinte", test_guide_count_partial},
         {"importa pasta de VS, grava e reabre .palco, setlist", test_import_folder},
         {"arranjos: grava, lê e sobrevive a reimportação", test_arrangements_roundtrip},
         {"VS com click próprio: só contagem", test_engine_click_off_counts_in_only},
