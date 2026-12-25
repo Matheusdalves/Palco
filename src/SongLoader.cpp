@@ -1072,8 +1072,8 @@ bool scanVs(const std::string& folder, VsInfo& out) {
         if (name.rfind("._", 0) == 0) continue;
         {
             std::error_code sec;
-            const auto sz = e.file_size(sec);
-            const auto tm = e.last_write_time(sec).time_since_epoch().count();
+            const unsigned long long sz = (unsigned long long)e.file_size(sec);
+            const long long tm = (long long)e.last_write_time(sec).time_since_epoch().count();
             sig += name + '|' + std::to_string(sec ? 0 : sz) + '|' + std::to_string(sec ? 0 : tm) + '\n';
         }
         if (isAudioFile(e.path())) audio.push_back(e.path());
