@@ -20,3 +20,12 @@ jobs:
         run: |
           build/palco_tests
           build/palco_import_tests
+      # Só um .zip do app para testar no Mac (artifact do PR; não cria Release). Sem assinatura: abrir com botão direito > Abrir.
+      - name: Guardar o app para teste
+        run: |
+          cd build && ditto -c -k --sequesterRsrc --keepParent Palco.app ../Palco-teste-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Palco-teste-mac
+          path: Palco-teste-mac.zip
+          retention-days: 7
