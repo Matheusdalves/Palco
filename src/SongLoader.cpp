@@ -557,7 +557,10 @@ static void detectSections(Song& song, int totalBars, ImportReport& report,
                 if (gl.lead >= 0) {
                     int prev = 1;
                     for (size_t k = 0; k < idx.size(); ++k) {
-                        int bar = gl.bars[k];
+                        // A seção nunca começa antes de a guia terminar o aviso (a contagem "1, 2, 3, 4" inclusive):
+                        // o primeiro tempo 1 depois da fala é o piso, mesmo que a banda mude um compasso antes
+                        // (virada de bateria, compasso de preparação).
+                        int bar = std::max(gl.bars[k], starts[idx[k]].first);
                         const bool fits = bar > prev && bar <= totalBars && (idx[k] + 1 >= starts.size() || k + 1 >= idx.size() || bar < gl.bars[k + 1]);
                         if (!fits) bar = starts[idx[k]].first;  // não cabe: fica no aviso
                         if (bar <= prev) continue;
