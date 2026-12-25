@@ -4548,8 +4548,7 @@ void TesterApp::drawShiftPanel(Entry& e, int si0) {
 }
 
 // Desloca o começo de uma seção (ou de todas, menos a primeira) em d compassos, para qualquer quantidade:
-// os começos nunca saem da música nem se cruzam (cada seção guarda ao menos 1 compasso). Mover a primeira
-// seção para depois abre uma seção "Contagem" antes dela.
+// os começos nunca saem da música nem se cruzam (cada seção guarda ao menos 1 compasso).
 void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
     auto secs = e.master->sections;
     if (secs.empty() || i < 0 || i >= int(secs.size()) || d == 0) return;
@@ -4566,23 +4565,9 @@ void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
         if (v != want) clamped = true;
         st[size_t(k)] = v;
     };
-    bool addLead = false;
     if (i == 0 && !all) {
-        if (d < 0) {
-            message_ = "A primeira seção já começa no compasso 1: não dá para puxar mais para trás.";
-            return;
-        }
-        // Para depois: o começo da música fica d compassos adiante e os compassos de antes viram "Contagem".
-        const int room = (n > 1 ? st[1] : total + 1) - 1 - 1;  // compassos que a seção pode ceder
-        const int dd = std::min(d, room);
-        if (dd < 1) {
-            message_ = "A primeira seção só tem 1 compasso: não tem como empurrar o começo.";
-            return;
-        }
-        if (dd != d) clamped = true;
-        st[0] = 1 + dd;
-        addLead = true;
-        d = dd;
+        message_ = "A primeira seção (a contagem) fica no compasso 1; escolha outra seção.";
+        return;
     } else if (all) {
         for (int k = 1; k < n; ++k) move(k);
     } else {
@@ -4594,13 +4579,6 @@ void TesterApp::shiftSectionStart(Entry& e, int i, bool all, int d) {
     for (int k = 0; k < n; ++k) {
         secs[size_t(k)].startBar = st[size_t(k)];
         secs[size_t(k)].lengthBars = (k + 1 < n ? st[size_t(k + 1)] : total + 1) - st[size_t(k)];
-    }
-    if (addLead) {
-        secs.insert(secs.begin(), palco::Section{"Contagem", 1, d});
-        // os arranjos apontam para seções por número: tudo desce um lugar; a Contagem fica fora deles
-        for (auto& a : e.master->arrangements)
-            for (auto& it : a.items) ++it.section;
-        for (auto& r : e.master->reviewSections) ++r;
     }
     setSections(e, secs);
     {  // os arranjos no arquivo acham a seção pelo compasso inicial: regrava com os compassos novos
