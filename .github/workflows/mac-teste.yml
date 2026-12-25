@@ -26,17 +26,17 @@ jobs:
         run: |
           cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
-          cmake --build build-arm64 --target palco_tester palco_tests palco_import_tests -j 4
-      - name: Testes
-        run: |
-          build-arm64/palco_tests
-          build-arm64/palco_import_tests
+          cmake --build build-arm64 --target palco_tester -j 4
       - name: Compilar x86_64 (Mac Intel)
         run: |
           cmake -S . -B build-x86_64 -DCMAKE_BUILD_TYPE=Release -DPALCO_DIST=ON -DGGML_NATIVE=OFF \
             -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DPALCO_WHISPER_MODEL=$PWD/modelos/ggml-base-q5_1.bin
-          cmake --build build-x86_64 --target palco_tester -j 4
+          cmake --build build-x86_64 --target palco_tester palco_tests palco_import_tests -j 4
+      - name: Testes (x86_64, nativos nesta máquina)
+        run: |
+          build-x86_64/palco_tests
+          build-x86_64/palco_import_tests
       - name: Juntar (universal) e guardar
         run: |
           APP=build-arm64/Palco.app
